@@ -1,0 +1,9 @@
+# /etc/caddy/Caddyfile: Caddy gets the HTTPS certificate by itself.
+forum.example.org {
+	encode zstd gzip
+	# Photos kept at full quality can be large.
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

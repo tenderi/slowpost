@@ -1,0 +1,216 @@
+//! Sign-in by emailed link, joining by invite, signing out.
+//!
+//! Opening a link from an email shows a page with a button; only pressing it
+//! (a POST) spends the link. Mail scanners that fetch every link in a message
+//! would otherwise use up sign-in links before their owner could.
+
+use super::{COOKIE, WebError, WebResult, cookie_value, layout};
+use crate::service::{App, AppError, auth, members, settings};
+use axum::Router;
+use axum::extract::{Form, Path, State};
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use maud::html;
+use serde::Deserialize;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/login", get(login_page).post(login_request))
+        .route("/login/{token}", get(confirm_page).post(confirm))
+        .route("/logout", post(logout))
+        .route("/invite/{token}", get(invite_page).post(invite_join))
+}
+
+async fn site(app: &App) -> String {
+    settings::load(app)
+        .await
+        .map(|s| s.instance_name)
+        .unwrap_or_else(|_| "Slowpost".into())
+}
+
+fn login_form(email: &str, error: Option<&str>) -> maud::Markup {
+    html! {
+        @if let Some(e) = error { p.errors role="alert" { (e) } }
+        form.stack method="post" action="/login" {
+            label { "Your email address" input type="email" name="email" value=(email) required autocomplete="email" autofocus; }
+            button.primary type="submit" { "Email me a sign-in link" }
+        }
+    }
+}
+
+async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
+    if let Some(raw) = cookie_value(&headers, COOKIE)
+        && auth::session(&app, &raw, app.now()).await?.is_some()
+    {
+        return Ok(Redirect::to("/").into_response());
+    }
+    let site = site(&app).await;
+    Ok(layout::bare_site(
+        "Sign in",
+        &site,
+        html! {
+            main.narrow {
+                h1 { (site) }
+                p { "A private forum. Members sign in with a link sent to their email; there are no passwords." }
+                (login_form("", None))
+                p.muted.small { "New here? You need an invite link from a member." }
+            }
+        },
+    )
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct EmailForm {
+    email: String,
+}
+
+async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebResult {
+    let site = site(&app).await;
+    match auth::request_login(&app, &f.email, app.now()).await {
+        Ok(()) => Ok(layout::bare_site(
+            "Check your email",
+            &site,
+            html! {
+                main.narrow {
+                    h1 { "Check your email" }
+                    p { "If " b { (f.email.trim()) } " belongs to a member here, a sign-in link is on its way. It works once, within 20 minutes." }
+                    p.muted.small { "Nothing arriving? Check the spam folder, or " a href="/login" { "try again" } "." }
+                }
+            },
+        )
+        .into_response()),
+        Err(AppError::Invalid(msg)) => Ok((
+            axum::http::StatusCode::BAD_REQUEST,
+            layout::bare_site(
+                "Sign in",
+                &site,
+                html! { main.narrow { h1 { (site) } (login_form(&f.email, Some(&msg))) } },
+            ),
+        )
+            .into_response()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let site = site(&app).await;
+    Ok(layout::bare_site(
+        "Sign in",
+        &site,
+        html! {
+            main.narrow {
+                h1 { (site) }
+                form method="post" action={"/login/" (token)} {
+                    button.primary.big type="submit" autofocus { "Sign in" }
+                }
+            }
+        },
+    )
+    .into_response())
+}
+
+async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let s = auth::redeem(&app, &token, app.now())
+        .await
+        .map_err(|e| match e {
+            AppError::Forbidden(m) | AppError::Invalid(m) => {
+                WebError(AppError::Forbidden(format!("{m} (Sign in at /login.)")))
+            }
+            e => WebError(e),
+        })?;
+    let secure = if app.cfg.https() { "; Secure" } else { "" };
+    let cookie = format!(
+        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        s.raw_id,
+        auth::SESSION_TTL.num_seconds()
+    );
+    let to = if s.joined {
+        "/profile?notice=Welcome!%20Add%20a%20few%20words%20about%20yourself%20if%20you%20like."
+    } else {
+        "/"
+    };
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(to)).into_response())
+}
+
+async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Some(raw) = cookie_value(&headers, COOKIE) {
+        let _ = auth::logout(&app, &raw).await;
+    }
+    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
+}
+
+fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Markup {
+    html! {
+        @if let Some(e) = error { p.errors role="alert" { (e) } }
+        form.stack method="post" action={"/invite/" (token)} {
+            label { "Your name, as others will see it" input type="text" name="display_name" value=(name) maxlength="40" required autofocus; }
+            label { "Your email address " span.hint { "for sign-in links and the digest; never shown to others" }
+                input type="email" name="email" value=(email) required autocomplete="email"; }
+            button.primary type="submit" { "Join" }
+        }
+    }
+}
+
+async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let inv = auth::check_invite(&app, &token, app.now()).await?;
+    let site = site(&app).await;
+    let inviter = match inv.created_by {
+        Some(id) => Some(members::get(&app, id).await?.display_name),
+        None => None,
+    };
+    Ok(layout::bare_site(
+        "You're invited",
+        &site,
+        html! {
+            main.narrow {
+                h1 { "You're invited to " (site) }
+                p {
+                    @if let Some(n) = &inviter { b { (n) } " invited you. " }
+                    "This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds."
+                }
+                (join_form(&token, "", "", None))
+            }
+        },
+    )
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct JoinForm {
+    display_name: String,
+    email: String,
+}
+
+async fn invite_join(
+    State(app): State<App>,
+    Path(token): Path<String>,
+    Form(f): Form<JoinForm>,
+) -> WebResult {
+    let site = site(&app).await;
+    match auth::start_join(&app, &token, &f.email, &f.display_name, app.now()).await {
+        Ok(()) => Ok(layout::bare_site(
+            "Check your email",
+            &site,
+            html! {
+                main.narrow {
+                    h1 { "One more step" }
+                    p { "We sent a link to " b { (f.email.trim()) } ". Open it to confirm the address and you're in." }
+                }
+            },
+        )
+        .into_response()),
+        Err(AppError::Invalid(msg)) => Ok((
+            axum::http::StatusCode::BAD_REQUEST,
+            layout::bare_site(
+                "You're invited",
+                &site,
+                html! { main.narrow { h1 { "Join " (site) } (join_form(&token, &f.display_name, &f.email, Some(&msg))) } },
+            ),
+        )
+            .into_response()),
+        Err(e) => Err(e.into()),
+    }
+}

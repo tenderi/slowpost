@@ -1,0 +1,39 @@
+name: Release binary
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build a static binary
+        run: cargo build --release --target x86_64-unknown-linux-musl
+      - name: Package
+        run: |
+          mkdir -p dist/slowpost
+          cp target/x86_64-unknown-linux-musl/release/slowpost dist/slowpost/
+          cp -r deploy config.example.toml README.md LICENSE dist/slowpost/
+          mkdir -p dist/slowpost/docs && cp docs/*.md dist/slowpost/docs/
+          tar -C dist -czf slowpost-x86_64-linux.tar.gz slowpost
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slowpost-x86_64-linux
+          path: slowpost-x86_64-linux.tar.gz
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --generate-notes || gh release upload "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --clobber

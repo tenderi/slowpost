@@ -1,0 +1,417 @@
+//! Invitations, passwordless sign-in by emailed link, and sessions. Only
+//! SHA-256 hashes of tokens are stored, so a copy of the database can't be
+//! used to sign in or to join.
+
+use super::members::{self, Member};
+use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
+use crate::db::{parse_ts, ts};
+use crate::domain::text;
+use chrono::{DateTime, Duration, Utc};
+
+pub const LOGIN_TTL: Duration = Duration::minutes(20);
+pub const JOIN_TTL: Duration = Duration::hours(24);
+pub const INVITE_TTL: Duration = Duration::days(7);
+pub const SESSION_TTL: Duration = Duration::days(90);
+
+// ---------------------------------------------------------------- invites
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Invite {
+    pub id: i64,
+    pub created_by: Option<i64>,
+    pub role: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub used_by: Option<i64>,
+    pub revoked_at: Option<String>,
+}
+
+impl Invite {
+    pub fn is_open(&self, now: DateTime<Utc>) -> bool {
+        self.used_by.is_none() && self.revoked_at.is_none() && parse_ts(&self.expires_at) > now
+    }
+}
+
+macro_rules! invite_cols {
+    () => {
+        "id, created_by, role, created_at, expires_at, used_by, revoked_at"
+    };
+}
+
+pub fn invite_url(app: &App, raw: &str) -> String {
+    app.cfg.url(&format!("/invite/{raw}"))
+}
+
+/// A new single-use invite. `by` is None for one made on the command line.
+/// Returns the invite and its raw token, which is shown once and never stored.
+pub async fn create_invite(
+    app: &App,
+    by: Option<&Member>,
+    role: &str,
+    now: DateTime<Utc>,
+) -> Result<(Invite, String)> {
+    if let Some(m) = by {
+        if role == "admin" && !m.is_admin() {
+            return forbidden("Only admins can invite admins.");
+        }
+        let quota = settings::load(app).await?.invite_quota;
+        if quota > 0 && !m.is_admin() {
+            let open = open_invites(app, m, now).await?.len() as i64;
+            if open >= quota {
+                return invalid(format!(
+                    "You have {open} open invite(s), the most this forum allows. Revoke one or wait for it to be used."
+                ));
+            }
+        }
+    }
+    let raw = random_token();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO invites (token_hash, created_by, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(sha256_hex(&raw))
+    .bind(by.map(|m| m.id))
+    .bind(role)
+    .bind(ts(now))
+    .bind(ts(now + INVITE_TTL))
+    .fetch_one(&app.db)
+    .await?;
+    let inv = sqlx::query_as(concat!(
+        "SELECT ",
+        invite_cols!(),
+        " FROM invites WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_one(&app.db)
+    .await?;
+    Ok((inv, raw))
+}
+
+pub async fn open_invites(app: &App, m: &Member, now: DateTime<Utc>) -> Result<Vec<Invite>> {
+    let all: Vec<Invite> = sqlx::query_as(concat!("SELECT ", invite_cols!(), " FROM invites WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL ORDER BY id DESC"))
+    .bind(m.id)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(all.into_iter().filter(|i| i.is_open(now)).collect())
+}
+
+pub async fn revoke_invite(app: &App, me: &Member, id: i64, now: DateTime<Utc>) -> Result<()> {
+    let n = sqlx::query(
+        "UPDATE invites SET revoked_at = ? WHERE id = ? AND (created_by = ? OR ?) AND used_by IS NULL AND revoked_at IS NULL",
+    )
+    .bind(ts(now))
+    .bind(id)
+    .bind(me.id)
+    .bind(me.is_admin())
+    .execute(&app.db)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// The invite behind a raw token, if it can still be used.
+pub async fn check_invite(app: &App, raw: &str, now: DateTime<Utc>) -> Result<Invite> {
+    let inv: Option<Invite> = sqlx::query_as(concat!(
+        "SELECT ",
+        invite_cols!(),
+        " FROM invites WHERE token_hash = ?"
+    ))
+    .bind(sha256_hex(raw))
+    .fetch_optional(&app.db)
+    .await?;
+    match inv {
+        Some(i) if i.is_open(now) => Ok(i),
+        Some(_) => forbidden(
+            "This invite has expired or was used already. Ask the person who sent it for a new one.",
+        ),
+        None => forbidden("This invite link isn't valid. Check that you copied all of it."),
+    }
+}
+
+/// Someone with an invite chose a name and gave their address: email them a
+/// link that confirms the address and creates the account.
+pub async fn start_join(
+    app: &App,
+    raw_invite: &str,
+    email: &str,
+    display_name: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let inv = check_invite(app, raw_invite, now).await?;
+    let email = text::email(email).map_err(AppError::Invalid)?;
+    let name = text::display_name(display_name).map_err(AppError::Invalid)?;
+    if members::by_email(app, &email).await?.is_some() {
+        return invalid("That address already belongs to a member here. Sign in instead.");
+    }
+    let raw = random_token();
+    sqlx::query(
+        "INSERT INTO login_tokens (token_hash, invite_id, email, display_name, expires_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&raw))
+    .bind(inv.id)
+    .bind(&email)
+    .bind(&name)
+    .bind(ts(now + JOIN_TTL))
+    .execute(&app.db)
+    .await?;
+    let s = settings::load(app).await?;
+    let url = login_url(app, &raw);
+    app.mailer
+        .send(Email {
+            to: email,
+            subject: format!("Confirm your address to join {}", s.instance_name),
+            text: format!(
+                "Hello {name},\n\nOpen this link to confirm your address and join {}:\n\n{url}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
+                s.instance_name
+            ),
+            html: None,
+        })
+        .await
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- sign-in
+
+pub fn login_url(app: &App, raw: &str) -> String {
+    app.cfg.url(&format!("/login/{raw}"))
+}
+
+/// Emails a sign-in link to an active member. Says nothing about whether the
+/// address belongs to anyone: the caller shows the same page either way.
+pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result<()> {
+    let email = text::email(email).map_err(AppError::Invalid)?;
+    let Some(m) = members::by_email(app, &email)
+        .await?
+        .filter(Member::is_active)
+    else {
+        tracing::info!("sign-in requested for an address that isn't an active member");
+        return Ok(());
+    };
+    let raw = random_token();
+    sqlx::query("INSERT INTO login_tokens (token_hash, member_id, expires_at) VALUES (?, ?, ?)")
+        .bind(sha256_hex(&raw))
+        .bind(m.id)
+        .bind(ts(now + LOGIN_TTL))
+        .execute(&app.db)
+        .await?;
+    let s = settings::load(app).await?;
+    let url = login_url(app, &raw);
+    app.mailer
+        .send(Email {
+            to: m.email.clone(),
+            subject: format!("Sign in to {}", s.instance_name),
+            text: format!(
+                "Hello {},\n\nOpen this link to sign in to {}:\n\n{url}\n\nThe link works once, within 20 minutes. If you didn't ask for it, you can ignore this email.\n",
+                m.display_name, s.instance_name
+            ),
+            html: None,
+        })
+        .await
+        .map_err(|e| AppError::Other(e.context("sending the sign-in email")))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewSession {
+    pub raw_id: String,
+    pub member_id: i64,
+    pub joined: bool,
+}
+
+/// Spends a sign-in link: opens a session, creating the member first if the
+/// link came from an invite.
+pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSession> {
+    type Row = (
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+    );
+    let mut tx = app.db.begin().await?;
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT member_id, invite_id, email, display_name, expires_at, used_at FROM login_tokens WHERE token_hash = ?",
+    )
+    .bind(sha256_hex(raw))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((member_id, invite_id, email, name, expires, used)) = row else {
+        return forbidden("That link isn't valid. Ask for a new one below.");
+    };
+    if used.is_some() || parse_ts(&expires) <= now {
+        return forbidden("That link has expired or was used already. Ask for a new one below.");
+    }
+    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE token_hash = ?")
+        .bind(ts(now))
+        .bind(sha256_hex(raw))
+        .execute(&mut *tx)
+        .await?;
+
+    let (member_id, joined) = match (member_id, invite_id) {
+        (Some(id), _) => {
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM members WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if status.as_deref() != Some("active") {
+                return forbidden("This account isn't active.");
+            }
+            (id, false)
+        }
+        (None, Some(invite_id)) => {
+            let inv: Invite = sqlx::query_as(concat!(
+                "SELECT ",
+                invite_cols!(),
+                " FROM invites WHERE id = ?"
+            ))
+            .bind(invite_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            // The confirmation link outlives the check made when it was sent.
+            if inv.used_by.is_some() || inv.revoked_at.is_some() {
+                return forbidden(
+                    "This invite was used or revoked in the meantime. Ask for a new one.",
+                );
+            }
+            let email = email.unwrap_or_default();
+            let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE email = ?")
+                .bind(&email)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if taken.is_some() {
+                return invalid("That address already belongs to a member here. Sign in instead.");
+            }
+            let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+                .fetch_one(&mut *tx)
+                .await?;
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO members (email, display_name, role, invited_by, last_digest_seq, joined_seq, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            )
+            .bind(&email)
+            .bind(name.unwrap_or_default())
+            .bind(&inv.role)
+            .bind(inv.created_by)
+            .bind(max_seq)
+            .bind(max_seq)
+            .bind(ts(now))
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE invites SET used_by = ? WHERE id = ?")
+                .bind(id)
+                .bind(invite_id)
+                .execute(&mut *tx)
+                .await?;
+            (id, true)
+        }
+        (None, None) => return Err(AppError::NotFound),
+    };
+
+    let raw_id = random_token();
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, member_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&raw_id))
+    .bind(member_id)
+    .bind(ts(now))
+    .bind(ts(now))
+    .bind(ts(now + SESSION_TTL))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(NewSession {
+        raw_id,
+        member_id,
+        joined,
+    })
+}
+
+/// The member behind a session cookie, if the session is live and the
+/// member active. Using a session keeps it alive for another SESSION_TTL.
+pub async fn session(app: &App, raw_id: &str, now: DateTime<Utc>) -> Result<Option<Member>> {
+    let hash = sha256_hex(raw_id);
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT member_id, last_seen_at, expires_at FROM sessions WHERE id_hash = ?",
+    )
+    .bind(&hash)
+    .fetch_optional(&app.db)
+    .await?;
+    let Some((member_id, seen, expires)) = row else {
+        return Ok(None);
+    };
+    if parse_ts(&expires) <= now {
+        logout(app, raw_id).await?;
+        return Ok(None);
+    }
+    let m = members::get(app, member_id).await?;
+    if !m.is_active() {
+        return Ok(None);
+    }
+    // At most one write an hour per session.
+    if now - parse_ts(&seen) >= Duration::hours(1) {
+        sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?")
+            .bind(ts(now))
+            .bind(ts(now + SESSION_TTL))
+            .bind(&hash)
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(Some(m))
+}
+
+pub async fn logout(app: &App, raw_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE id_hash = ?")
+        .bind(sha256_hex(raw_id))
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+/// Forgets expired links and sessions.
+pub async fn cleanup(app: &App, now: DateTime<Utc>) -> Result<()> {
+    let n = ts(now);
+    sqlx::query("DELETE FROM login_tokens WHERE expires_at < ?")
+        .bind(&n)
+        .execute(&app.db)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE expires_at < ?")
+        .bind(&n)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+/// Who invited whom: (member, inviter's id), for the admin tree.
+pub async fn invite_tree(app: &App) -> Result<Vec<(Member, Vec<i64>)>> {
+    let all = members::list(app).await?;
+    let mut out = Vec::new();
+    // Depth-first from the roots (members nobody invited, or whose inviter is gone).
+    let ids: std::collections::HashSet<i64> = all.iter().map(|m| m.id).collect();
+    fn walk(
+        all: &[Member],
+        parent: Option<i64>,
+        path: &mut Vec<i64>,
+        out: &mut Vec<(Member, Vec<i64>)>,
+        ids: &std::collections::HashSet<i64>,
+    ) {
+        for m in all.iter().filter(|m| match parent {
+            None => m.invited_by.is_none_or(|p| !ids.contains(&p)),
+            Some(p) => m.invited_by == Some(p),
+        }) {
+            if path.contains(&m.id) {
+                continue;
+            }
+            out.push((m.clone(), path.clone()));
+            path.push(m.id);
+            walk(all, Some(m.id), path, out, ids);
+            path.pop();
+        }
+    }
+    walk(&all, None, &mut Vec::new(), &mut out, &ids);
+    Ok(out)
+}

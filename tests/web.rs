@@ -1,0 +1,672 @@
+//! The web app over HTTP, through the real router.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use common::{H, h, hel};
+use http_body_util::BodyExt;
+use slowpost::service::members::Member;
+use slowpost::service::{auth, posts};
+use tower::ServiceExt;
+
+struct Res {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: String,
+    bytes: Vec<u8>,
+}
+
+impl Res {
+    fn location(&self) -> &str {
+        self.headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+}
+
+async fn send(h: &H, req: Request<Body>) -> Res {
+    let res = slowpost::web::router(h.app.clone())
+        .oneshot(req)
+        .await
+        .unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Res {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).to_string(),
+        bytes,
+    }
+}
+
+fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut b = Request::get(path);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, format!("slowpost_session={c}"));
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+fn form(path: &str, cookie: Option<&str>, body: &str) -> Request<Body> {
+    let mut b = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("sec-fetch-site", "same-origin");
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, format!("slowpost_session={c}"));
+    }
+    b.body(Body::from(body.to_string())).unwrap()
+}
+
+const BOUNDARY: &str = "----slowposttestboundary";
+
+fn multipart(
+    path: &str,
+    cookie: &str,
+    fields: &[(&str, &str)],
+    file: Option<&[u8]>,
+) -> Request<Body> {
+    let mut body = Vec::new();
+    for (k, v) in fields {
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    if let Some(f) = file {
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(f);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    Request::post(path)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .header(header::COOKIE, format!("slowpost_session={cookie}"))
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Signs a member in through the real pages and returns their session cookie.
+async fn sign_in(h: &H, m: &Member) -> String {
+    auth::request_login(&h.app, &m.email, h.now())
+        .await
+        .unwrap();
+    let token = h.last_link_token();
+    let r = send(h, form(&format!("/login/{token}"), None, "")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let cookie = r
+        .headers
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string()
+}
+
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb([20, 90, 160]));
+    let mut b = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 85)
+        .encode_image(&img)
+        .unwrap();
+    b
+}
+
+#[tokio::test]
+async fn nothing_is_visible_without_signing_in() {
+    let h = h().await;
+    for path in [
+        "/",
+        "/boards",
+        "/t/1",
+        "/members",
+        "/uploads/1",
+        "/admin/settings",
+        "/about",
+    ] {
+        let r = send(&h, get(path, None)).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(r.location(), "/login", "{path}");
+    }
+    let r = send(&h, get("/login", None)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // Asset URLs carry a content hash, so upgrades never run stale scripts.
+    let v = &*slowpost::web::ASSET_VERSION;
+    assert!(r.body.contains(&format!("/static/app.js?v={v}")));
+    assert!(r.body.contains(&format!("/static/app.css?v={v}")));
+    assert!(
+        r.headers
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self'")
+    );
+    assert!(
+        r.headers
+            .get("x-robots-tag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("noindex")
+    );
+    let r = send(&h, get("/robots.txt", None)).await;
+    assert_eq!(r.body, "User-agent: *\nDisallow: /\n");
+    assert_eq!(send(&h, get("/healthz", None)).await.body, "ok");
+    assert!(
+        send(&h, get("/static/app.css", None))
+            .await
+            .body
+            .contains("--accent")
+    );
+    assert!(
+        send(&h, get("/static/app.js", None))
+            .await
+            .body
+            .contains("autosave")
+    );
+    let r = send(&h, get("/nope", None)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sign_in_flow_and_link_scanners() {
+    let h = h().await;
+    let admin = h.admin().await;
+    // Asking for a link shows the same page for strangers and members.
+    let r = send(&h, form("/login", None, "email=stranger%40example.org")).await;
+    assert!(r.body.contains("Check your email"));
+    let r = send(&h, form("/login", None, "email=bogus")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = send(&h, form("/login", None, "email=admin%40example.org")).await;
+    assert!(r.body.contains("Check your email"));
+    let token = h.last_link_token();
+    // A mail scanner opening the link doesn't use it up.
+    let r = send(&h, get(&format!("/login/{token}"), None)).await;
+    assert!(r.body.contains("Sign in"));
+    assert!(r.headers.get(header::SET_COOKIE).is_none());
+    let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
+    assert_eq!(r.location(), "/");
+    let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "single use");
+
+    let c = sign_in(&h, &admin).await;
+    let r = send(&h, get("/login", Some(&c))).await;
+    assert_eq!(r.location(), "/", "already signed in");
+    let r = send(&h, form("/logout", Some(&c), "")).await;
+    assert_eq!(r.location(), "/login");
+    assert_eq!(send(&h, get("/", Some(&c))).await.location(), "/login");
+}
+
+#[tokio::test]
+async fn joining_through_the_pages() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let r = send(&h, form("/invites", Some(&c), "")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let start = r
+        .body
+        .find("http://forum.test/invite/")
+        .expect("the link is shown");
+    let link = &r.body[start..start + 25 + 64];
+    let path = link.trim_start_matches("http://forum.test");
+    assert!(r.body.contains("Revoke"));
+
+    let r = send(&h, get(path, None)).await;
+    assert!(r.body.contains("You're invited"));
+    assert!(r.body.contains("<b>Admin</b> invited you"));
+    let r = send(&h, form(path, None, "display_name=&email=x%40example.org")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.body.contains("x@example.org"),
+        "the form keeps what was typed"
+    );
+    let r = send(
+        &h,
+        form(path, None, "display_name=Anna&email=anna%40example.org"),
+    )
+    .await;
+    assert!(r.body.contains("One more step"));
+    let token = h.last_link_token();
+    let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
+    assert!(r.location().starts_with("/profile?notice=Welcome"));
+    assert_eq!(
+        send(&h, get("/nonsense-invite", None)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&h, get("/invite/abc", None)).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn cross_site_posts_are_refused() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let req = Request::post("/read-all")
+        .header(header::COOKIE, format!("slowpost_session={c}"))
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&h, req).await.status, StatusCode::FORBIDDEN);
+    let req = Request::post("/read-all")
+        .header(header::COOKIE, format!("slowpost_session={c}"))
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::HOST, "forum.test")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&h, req).await.status, StatusCode::FORBIDDEN);
+    let req = Request::post("/read-all")
+        .header(header::COOKIE, format!("slowpost_session={c}"))
+        .header(header::ORIGIN, "http://forum.test")
+        .header(header::HOST, "forum.test")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&h, req).await.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn writing_and_reading_a_thread() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+
+    // The admin sets up a board.
+    let r = send(
+        &h,
+        form(
+            "/admin/boards",
+            Some(&ca),
+            "name=General&description=Anything",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(
+        send(&h, get("/boards", Some(&cn)))
+            .await
+            .body
+            .contains("General")
+    );
+    assert_eq!(
+        send(&h, get("/admin/boards", Some(&cn))).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    // Anna starts a thread at 17:50.
+    h.set(hel(2026, 12, 19, 17, 50));
+    let r = send(&h, get("/b/general/new", Some(&cn))).await;
+    assert!(r.body.contains("delivered at 07:00 tomorrow"));
+    let r = send(
+        &h,
+        multipart(
+            "/b/general/new",
+            &cn,
+            &[("title", ""), ("body", "no title"), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("no title"), "the text survives the error");
+    let r = send(
+        &h,
+        multipart(
+            "/b/general/new",
+            &cn,
+            &[
+                ("title", "Tea"),
+                ("body", "Green or **black**? <script>x</script>"),
+                ("action", "send"),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(
+        r.location()
+            .contains("Sent.+It+will+be+delivered+at+07%3A00+tomorrow"),
+        "{}",
+        r.location()
+    );
+    let thread_path = r.location().split('?').next().unwrap().to_string();
+
+    // Anna sees her waiting post; the admin sees nothing yet.
+    let r = send(&h, get(&thread_path, Some(&cn))).await;
+    assert!(r.body.contains("Waiting · delivered at 07:00 tomorrow"));
+    assert!(r.body.contains("<strong>black</strong>"));
+    assert!(r.body.contains("&lt;script&gt;"));
+    assert!(!r.body.contains("<script>x"));
+    assert_eq!(
+        send(&h, get(&thread_path, Some(&ca))).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        send(&h, get("/", Some(&ca)))
+            .await
+            .body
+            .contains("You're all caught up")
+    );
+    assert!(send(&h, get("/mine", Some(&cn))).await.body.contains("Tea"));
+    assert!(
+        send(&h, get("/", Some(&cn)))
+            .await
+            .body
+            .contains("Yours (1 waiting)")
+    );
+
+    h.set(hel(2026, 12, 20, 7, 0));
+    h.deliver().await;
+    let home = send(&h, get("/", Some(&ca))).await.body;
+    assert!(home.contains("New thread by Anna"));
+    assert!(home.contains("Mark everything as read"));
+    let r = send(&h, get(&thread_path, Some(&ca))).await;
+    assert!(r.body.contains("Green or"));
+    assert!(
+        send(&h, get("/", Some(&ca)))
+            .await
+            .body
+            .contains("You're all caught up")
+    );
+
+    // The admin quotes and replies; autosave keeps the draft.
+    let post_id = posts::first_post_id(&h.app, thread_path[3..].parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let r = send(
+        &h,
+        get(&format!("{thread_path}?quote={post_id}"), Some(&ca)),
+    )
+    .await;
+    assert!(r.body.contains("&gt; **Anna** wrote:"));
+    let reply = format!("{thread_path}/reply");
+    let r = send(
+        &h,
+        multipart(
+            &reply,
+            &ca,
+            &[
+                ("body", "> **Anna** wrote:\n> Green\n\nBlack."),
+                ("action", "autosave"),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(&h, get(&thread_path, Some(&ca))).await;
+    assert!(
+        r.body.contains("Black."),
+        "the draft is back in the reply box"
+    );
+    assert!(r.body.contains("Discard this draft"));
+    let r = send(
+        &h,
+        multipart(
+            &reply,
+            &ca,
+            &[("body", "Black, always."), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    assert!(r.location().contains("Sent."));
+
+    // Live preview renders like a post.
+    let r = send(
+        &h,
+        multipart(
+            "/preview",
+            &cn,
+            &[("body", "*hi* ![x](https://evil.example/t.gif)")],
+            None,
+        ),
+    )
+    .await;
+    assert!(r.body.contains("<em>hi</em>"));
+    assert!(!r.body.contains("evil.example/t.gif\""));
+}
+
+#[tokio::test]
+async fn images_through_the_pages() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    send(&h, form("/admin/boards", Some(&ca), "name=Photos")).await;
+
+    // Uploading from a new thread saves a draft and goes to its edit page.
+    let r = send(
+        &h,
+        multipart(
+            "/b/photos/new",
+            &cn,
+            &[
+                ("title", "Lake"),
+                ("body", "Saturday"),
+                ("action", "upload"),
+            ],
+            Some(&jpeg(900, 600)),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let edit = r.location().split('?').next().unwrap().to_string();
+    assert!(edit.starts_with("/p/") && edit.ends_with("/edit"));
+    let page = send(&h, get(&edit, Some(&cn))).await.body;
+    let at = page.find("![](/uploads/").expect("image markdown added");
+    let id: String = page[at + 13..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let full = format!("/uploads/{id}");
+    let thumb = format!("/uploads/{id}/thumb");
+
+    let r = send(&h, get(&thumb, Some(&cn))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+    assert!(
+        r.headers
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("private")
+    );
+    assert_eq!(image::load_from_memory(&r.bytes).unwrap().width(), 480);
+    assert_eq!(
+        send(&h, get(&full, Some(&ca))).await.status,
+        StatusCode::NOT_FOUND,
+        "a draft's image is private"
+    );
+
+    // Upload with no file: the draft is kept and an error shown.
+    let r = send(
+        &h,
+        multipart(
+            &edit,
+            &cn,
+            &[
+                ("title", "Lake"),
+                ("body", "Saturday"),
+                ("action", "upload"),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert!(r.location().contains("error="));
+
+    let r = send(
+        &h,
+        multipart(
+            &edit,
+            &cn,
+            &[
+                ("title", "Lake at dusk"),
+                ("body", &format!("Saturday\n\n![](/uploads/{id})")),
+                ("action", "send"),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert!(r.location().contains("Sent."));
+    h.set(hel(2026, 12, 19, 18, 0));
+    h.deliver().await;
+    let r = send(&h, get(&full, Some(&ca))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let tp = send(&h, get("/b/photos", Some(&ca))).await.body;
+    assert!(tp.contains("Lake at dusk"));
+
+    // A profile picture.
+    let r = send(
+        &h,
+        multipart("/profile/avatar", &cn, &[], Some(&jpeg(400, 300))),
+    )
+    .await;
+    assert!(r.location().contains("Picture+updated"));
+    let members = send(&h, get("/members", Some(&ca))).await.body;
+    assert!(members.contains("class=\"avatar big\" src=\"/uploads/"));
+    let r = send(
+        &h,
+        multipart("/profile/avatar", &cn, &[], Some(b"not an image")),
+    )
+    .await;
+    assert!(r.location().contains("error="));
+}
+
+#[tokio::test]
+async fn pages_render_for_members_and_admins() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    for p in [
+        "/",
+        "/boards",
+        "/mine",
+        "/members",
+        "/invites",
+        "/profile",
+        "/about",
+        "/admin/settings",
+        "/admin/boards",
+        "/admin/members",
+    ] {
+        let r = send(&h, get(p, Some(&ca))).await;
+        assert_eq!(r.status, StatusCode::OK, "{p}");
+    }
+    assert_eq!(
+        send(&h, get("/admin", Some(&ca))).await.location(),
+        "/admin/settings"
+    );
+    assert_eq!(
+        send(&h, get("/admin/settings", Some(&cn))).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    // Settings: a bad value keeps the page; a good one saves.
+    let r = send(
+        &h,
+        form(
+            "/admin/settings",
+            Some(&ca),
+            "delivery_slots=noon&about_md=Be+kind",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("Be kind"));
+    let r = send(
+        &h,
+        form(
+            "/admin/settings",
+            Some(&ca),
+            "instance_name=Kaverit&delivery_slots=09%3A00&hold_minutes=10&about_md=Be+kind",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let about = send(&h, get("/about", Some(&cn))).await.body;
+    assert!(
+        about.contains("About Kaverit") && about.contains("Be kind") && about.contains("09:00")
+    );
+
+    // Profile edits.
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&cn),
+            "display_name=Anna+V&bio=Hello&digest=weekly",
+        ),
+    )
+    .await;
+    assert!(r.location().contains("Saved"));
+    let r = send(
+        &h,
+        form("/profile", Some(&cn), "display_name=&bio=&digest=daily"),
+    )
+    .await;
+    assert!(r.location().contains("error="));
+    assert!(
+        send(&h, get("/members", Some(&ca)))
+            .await
+            .body
+            .contains("Anna V")
+    );
+
+    // Admin member management.
+    let r = send(
+        &h,
+        form(
+            &format!("/admin/members/{}/status", anna.id),
+            Some(&ca),
+            "value=suspended",
+        ),
+    )
+    .await;
+    assert!(r.location().contains("notice="));
+    assert_eq!(
+        send(&h, get("/", Some(&cn))).await.location(),
+        "/login",
+        "signed out at once"
+    );
+    let r = send(
+        &h,
+        form(
+            &format!("/admin/members/{}/role", admin.id),
+            Some(&ca),
+            "value=member",
+        ),
+    )
+    .await;
+    assert!(r.location().contains("error="), "the last admin stays");
+}

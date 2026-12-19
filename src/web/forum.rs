@@ -1,0 +1,780 @@
+//! Reading and writing: the front page, boards, threads, the writing box,
+//! the member's own queue, and images.
+
+use super::layout::{self, Composer};
+use super::{Ctx, Flash, MultiForm, Viewer, WebError, WebResult, go, go_error};
+use crate::domain::markdown;
+use crate::service::posts::{self, Post};
+use crate::service::uploads::{self, Kind};
+use crate::service::{App, AppError, boards};
+use axum::Router;
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use maud::{Markup, html};
+use serde::Deserialize;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/", get(home))
+        .route("/read-all", post(read_all))
+        .route("/boards", get(boards_index))
+        .route("/b/{slug}", get(board))
+        .route("/b/{slug}/new", get(new_thread_page).post(new_thread))
+        .route("/t/{id}", get(thread))
+        .route("/t/{id}/reply", post(reply))
+        .route("/p/{id}", get(permalink))
+        .route("/p/{id}/edit", get(edit_page).post(edit))
+        .route("/p/{id}/withdraw", post(withdraw))
+        .route("/p/{id}/discard", post(discard))
+        .route("/p/{id}/delete", post(delete))
+        .route("/p/{id}/deliver-now", post(deliver_now))
+        .route("/mine", get(mine))
+        .route("/preview", post(preview))
+        .route("/uploads/{id}", get(upload_full))
+        .route("/uploads/{id}/thumb", get(upload_thumb))
+}
+
+// ---------------------------------------------------------------- reading
+
+async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let unread = posts::unread(&app, &cx.me).await?;
+    let summaries = boards::summaries(&app).await?;
+    let (_, waiting) = cx.queue;
+    let next = cx.eta_label();
+    let body = html! {
+        h1 { "New since your last visit" }
+        @if waiting > 0 {
+            p.muted { "You have " a href="/mine" { (waiting) " post" @if waiting != 1 { "s" } } " waiting for delivery." }
+        }
+        @if unread.is_empty() {
+            div.caught-up {
+                p.big { "You're all caught up." }
+                p.muted { "The next delivery is at " (next) ". Nothing new will appear before then." }
+            }
+        } @else {
+            @for u in &unread {
+                article.card.unread {
+                    p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
+                    h2 { a href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
+                    p.small {
+                        @if u.is_new_thread {
+                            "New thread by " (u.first_unread.author_name)
+                            @if u.new_posts > 1 { ", " (u.new_posts - 1) " more post" @if u.new_posts > 2 { "s" } }
+                        } @else {
+                            (u.new_posts) " new post" @if u.new_posts != 1 { "s" } " from " (crate::domain::text::name_list(&u.authors))
+                        }
+                    }
+                    p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
+                }
+            }
+            div.caught-up {
+                p { "That's everything. You're all caught up once you've read these." }
+                form method="post" action="/read-all" { button type="submit" { "Mark everything as read" } }
+                p.muted.small { "The next delivery is at " (next) "." }
+            }
+        }
+        h2 { "Boards" }
+        (board_list(&summaries))
+    };
+    Ok(cx.page("New", "new", &flash, body))
+}
+
+fn board_list(summaries: &[boards::BoardSummary]) -> Markup {
+    html! {
+        @if summaries.is_empty() {
+            p.muted { "There are no boards yet. An admin can create them under Admin → Boards." }
+        }
+        ul.boards {
+            @for s in summaries {
+                li {
+                    a.name href={"/b/" (s.board.slug)} { (s.board.name) }
+                    @if !s.board.description.is_empty() { span.muted { " · " (s.board.description) } }
+                    @if let (Some(id), Some(t)) = (s.latest_thread_id, &s.latest_title) {
+                        br; span.small.muted { "Latest: " a href={"/t/" (id)} { (t) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn read_all(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
+    posts::mark_all_read(&app, &me).await?;
+    Ok(go("/", Some("Everything is marked as read.")))
+}
+
+async fn boards_index(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let summaries = boards::summaries(&app).await?;
+    Ok(cx.page(
+        "Boards",
+        "boards",
+        &flash,
+        html! { h1 { "Boards" } (board_list(&summaries)) },
+    ))
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    page: i64,
+    notice: Option<String>,
+    error: Option<String>,
+}
+
+async fn board(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(slug): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let b = boards::by_slug(&app, &slug).await?;
+    let page = q.page.max(0);
+    let (rows, more) = posts::board_threads(&app, &cx.me, b.id, page).await?;
+    let mut drafts = std::collections::HashMap::new();
+    for r in rows.iter().filter(|r| !r.thread.is_delivered()) {
+        if let Some(id) = posts::first_post_id(&app, r.thread.id).await? {
+            drafts.insert(r.thread.id, posts::get_post(&app, id).await?);
+        }
+    }
+    let flash = Flash {
+        notice: q.notice,
+        error: q.error,
+    };
+    let body = html! {
+        p.small.muted { a href="/boards" { "Boards" } " ›" }
+        div.row {
+            h1.grow { (b.name) }
+            a.button.primary href={"/b/" (b.slug) "/new"} { "Start a thread" }
+        }
+        @if !b.description.is_empty() { p.muted { (b.description) } }
+        @if rows.is_empty() { p.muted { "No threads yet. Start the first one?" } }
+        ul.threads {
+            @for r in &rows {
+                li class=[r.unread.then_some("unread")] {
+                    @match drafts.get(&r.thread.id) {
+                        Some(p) if p.status == "draft" => {
+                            a.title href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { "draft" }
+                        }
+                        Some(_) => { a.title href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { "waiting" } }
+                        None => {
+                            a.title href={"/t/" (r.thread.id)} { (r.thread.title) }
+                            @if r.unread { " " span.badge.new { "new" } }
+                        }
+                    }
+                    br;
+                    span.small.muted {
+                        "Started by " (r.started_by)
+                        @if let (Some(a), Some(t)) = (&r.last_author, &r.thread.last_delivered_at) {
+                            " · last post by " (a) ", " (layout::when(crate::db::parse_ts(t), cx.now, cx.tz()))
+                        }
+                    }
+                }
+            }
+        }
+        nav.pager {
+            @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { "← Newer" } }
+            @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { "Older →" } }
+        }
+    };
+    Ok(cx.page(&b.name, "boards", &flash, body))
+}
+
+#[derive(Deserialize)]
+struct ThreadQuery {
+    quote: Option<i64>,
+    notice: Option<String>,
+    error: Option<String>,
+}
+
+async fn thread(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(q): Query<ThreadQuery>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let tp = posts::thread_page(&app, &cx.me, id).await?;
+    if tp.posts.is_empty() && tp.waiting.is_empty() {
+        // Only the author's own unsent first draft: that's edited elsewhere.
+        if let Some(first) = tp.first_post_id {
+            return Ok(Redirect::to(&format!("/p/{first}/edit")).into_response());
+        }
+        return Err(AppError::NotFound.into());
+    }
+    let mut reply_body = tp
+        .draft
+        .as_ref()
+        .map(|d| d.body_md.clone())
+        .unwrap_or_default();
+    if let Some(qid) = q.quote
+        && let Some(v) = tp
+            .posts
+            .iter()
+            .find(|v| v.post.id == qid && v.post.status == "delivered")
+    {
+        if !reply_body.trim().is_empty() {
+            reply_body = format!("{}\n\n", reply_body.trim_end());
+        }
+        reply_body.push_str(&markdown::quote(&v.author_name, &v.post.body_md));
+    }
+    let pc = cx.post_ctx();
+    let read_before = tp
+        .first_unread_id
+        .is_some_and(|f| tp.posts.first().is_some_and(|p| p.post.id != f));
+    let flash = Flash {
+        notice: q.notice,
+        error: q.error,
+    };
+    let body = html! {
+        p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
+        h1 { (tp.thread.title) }
+        div.thread {
+            @for v in &tp.posts {
+                @if read_before && Some(v.post.id) == tp.first_unread_id {
+                    div.divider id="new" { span { "New since your last visit" } }
+                }
+                (layout::post(v, &pc))
+            }
+            @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
+        }
+        @if tp.thread.is_delivered() {
+            section #reply {
+                h2 { "Reply" }
+                (layout::composer(&Composer {
+                    action: &format!("/t/{}/reply", tp.thread.id),
+                    title: None,
+                    body: &reply_body,
+                    eta: Some(cx.eta_label()),
+                    status: "new",
+                    autosave: true,
+                }))
+                @if let Some(d) = &tp.draft {
+                    details.confirm {
+                        summary.small { "Discard this draft" }
+                        form method="post" action={"/p/" (d.id) "/discard"} { button.danger type="submit" { "Discard the draft and its images" } }
+                    }
+                }
+            }
+        }
+    };
+    Ok(cx.page(&tp.thread.title, "boards", &flash, body))
+}
+
+async fn permalink(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    let p = posts::get_post(&app, id).await?;
+    let t = posts::get_thread(&app, p.thread_id).await?;
+    if !(p.status == "delivered" || p.status == "deleted" || p.author_id == me.id)
+        || !t.visible_to(&me)
+    {
+        return Err(AppError::NotFound.into());
+    }
+    Ok(Redirect::to(&format!("/t/{}#p-{}", p.thread_id, p.id)).into_response())
+}
+
+async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let q = posts::my_queue(&app, &cx.me).await?;
+    let (waiting, drafts): (Vec<_>, Vec<_>) = q.iter().partition(|x| x.post.status == "waiting");
+    let row = |x: &posts::Queued| {
+        html! {
+            li {
+                a href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
+                span.small.muted { " in " (x.board.name) }
+                @if let Some(eta) = x.eta { " " span.badge { "delivered at " (layout::slot_label(eta, cx.now, cx.tz())) } }
+                @let ex = markdown::excerpt(&x.post.body_md, 140);
+                @if !ex.is_empty() { br; span.small { (ex) } }
+            }
+        }
+    };
+    let body = html! {
+        h1 { "Your drafts and waiting posts" }
+        h2 { "Waiting for delivery" }
+        @if waiting.is_empty() { p.muted { "Nothing is waiting." } }
+        ul.queue { @for x in &waiting { (row(x)) } }
+        p.muted.small { "Waiting posts can still be edited or withdrawn until they're delivered." }
+        h2 { "Drafts" }
+        @if drafts.is_empty() { p.muted { "No drafts." } }
+        ul.queue { @for x in &drafts { (row(x)) } }
+    };
+    Ok(cx.page("Yours", "mine", &flash, body))
+}
+
+// ---------------------------------------------------------------- writing
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Send,
+    Draft,
+    Save,
+    Upload,
+    Autosave,
+}
+
+fn act(f: &MultiForm) -> Act {
+    match f.get("action") {
+        "send" => Act::Send,
+        "upload" => Act::Upload,
+        "autosave" => Act::Autosave,
+        "save" => Act::Save,
+        _ => Act::Draft,
+    }
+}
+
+const UNTITLED: &str = "Untitled draft";
+
+/// Stores the form's image for a post and returns the body with it added.
+async fn add_image(
+    app: &App,
+    cx_me: &crate::service::members::Member,
+    post: &Post,
+    body: &str,
+    f: &MultiForm,
+) -> Result<String, AppError> {
+    let Some(bytes) = f.file.clone() else {
+        return Err(AppError::Invalid(
+            "Choose an image file first, then press Upload.".into(),
+        ));
+    };
+    let u = uploads::store(
+        app,
+        cx_me,
+        Some(post.id),
+        bytes,
+        Kind::Post {
+            full_quality: f.checked("full_quality"),
+        },
+        app.now(),
+    )
+    .await?;
+    let base = body.trim_end();
+    Ok(if base.is_empty() {
+        format!("![](/uploads/{})\n", u.id)
+    } else {
+        format!("{base}\n\n![](/uploads/{})\n", u.id)
+    })
+}
+
+fn saved_silently() -> Response {
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The writing page again, with what was typed and what went wrong.
+fn compose_again(cx: &Ctx, heading: &str, c: Composer<'_>, error: &str) -> Response {
+    let flash = Flash {
+        notice: None,
+        error: Some(error.to_string()),
+    };
+    let mut r = cx.page(
+        heading,
+        "boards",
+        &flash,
+        html! { h1 { (heading) } (layout::composer(&c)) },
+    );
+    *r.status_mut() = StatusCode::BAD_REQUEST;
+    r
+}
+
+async fn new_thread_page(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(slug): Path<String>,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let b = boards::by_slug(&app, &slug).await?;
+    let body = html! {
+        p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
+        h1 { "Start a thread" }
+        (layout::composer(&Composer {
+            action: &format!("/b/{}/new", b.slug),
+            title: Some(""),
+            body: "",
+            eta: Some(cx.eta_label()),
+            status: "new",
+            autosave: true,
+        }))
+    };
+    Ok(cx.page("Start a thread", "boards", &flash, body))
+}
+
+async fn new_thread(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(slug): Path<String>,
+    mp: Multipart,
+) -> WebResult {
+    let f = MultiForm::read(mp).await?;
+    let b = boards::by_slug(&app, &slug).await?;
+    let a = act(&f);
+    let (title, body) = (f.get("title"), f.get("body"));
+    if a == Act::Autosave && title.trim().is_empty() && body.trim().is_empty() {
+        return Ok(saved_silently());
+    }
+    let cx = Ctx::new(&app, me).await?;
+    let action = format!("/b/{}/new", b.slug);
+    let again = |msg: &str| {
+        compose_again(
+            &cx,
+            "Start a thread",
+            Composer {
+                action: &action,
+                title: Some(title),
+                body,
+                eta: Some(cx.eta_label()),
+                status: "new",
+                autosave: true,
+            },
+            msg,
+        )
+    };
+    if a == Act::Send && title.trim().is_empty() {
+        return Ok(again("The thread needs a title."));
+    }
+    let title = if title.trim().is_empty() {
+        UNTITLED
+    } else {
+        title
+    };
+    let (thread, post) =
+        match posts::new_thread(&app, &cx.me, b.id, title, body, a == Act::Send, cx.now).await {
+            Ok(x) => x,
+            Err(AppError::Invalid(m)) => return Ok(again(&m)),
+            Err(e) => return Err(e.into()),
+        };
+    let edit_url = format!("/p/{}/edit", post.id);
+    Ok(match a {
+        Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
+        Act::Send => {
+            let eta = posts::delivery_eta(&app, cx.now).await?;
+            go(
+                &format!("/t/{}", thread.id),
+                Some(&format!(
+                    "Sent. It will be delivered at {}.",
+                    layout::slot_label(eta, cx.now, cx.tz())
+                )),
+            )
+        }
+        Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
+            Ok(new_body) => {
+                posts::edit(&app, &cx.me, post.id, None, &new_body, cx.now).await?;
+                go(
+                    &format!("{edit_url}#compose"),
+                    Some("Image added. Your draft is saved."),
+                )
+            }
+            Err(AppError::Invalid(m)) => go_error(&edit_url, &format!("{m} Your draft is saved.")),
+            Err(e) => return Err(e.into()),
+        },
+        Act::Draft | Act::Save => go(&edit_url, Some("Draft saved. You'll find it under Yours.")),
+    })
+}
+
+async fn reply(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    mp: Multipart,
+) -> WebResult {
+    let f = MultiForm::read(mp).await?;
+    let a = act(&f);
+    let body = f.get("body");
+    let thread = posts::get_thread(&app, id).await?;
+    if !thread.visible_to(&me) {
+        return Err(AppError::NotFound.into());
+    }
+    if a == Act::Autosave
+        && body.trim().is_empty()
+        && posts::reply_draft(&app, &me, id).await?.is_none()
+    {
+        return Ok(saved_silently());
+    }
+    let cx = Ctx::new(&app, me).await?;
+    let back = format!("/t/{id}");
+    let draft = match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
+        Ok(d) => d,
+        Err(AppError::Invalid(m)) => {
+            let action = format!("/t/{id}/reply");
+            return Ok(compose_again(
+                &cx,
+                "Reply",
+                Composer {
+                    action: &action,
+                    title: None,
+                    body,
+                    eta: Some(cx.eta_label()),
+                    status: "new",
+                    autosave: false,
+                },
+                &m,
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(match a {
+        Act::Autosave => saved_silently(),
+        Act::Draft | Act::Save => go(&format!("{back}#reply"), Some("Draft saved.")),
+        Act::Upload => match add_image(&app, &cx.me, &draft, body, &f).await {
+            Ok(new_body) => {
+                posts::edit(&app, &cx.me, draft.id, None, &new_body, cx.now).await?;
+                go(
+                    &format!("{back}#reply"),
+                    Some("Image added. Your draft is saved."),
+                )
+            }
+            Err(AppError::Invalid(m)) => go_error(
+                &format!("{back}#reply"),
+                &format!("{m} Your draft is saved."),
+            ),
+            Err(e) => return Err(e.into()),
+        },
+        Act::Send => match posts::send(&app, &cx.me, draft.id, cx.now).await {
+            Ok(eta) => go(
+                &format!("{back}#p-{}", draft.id),
+                Some(&format!(
+                    "Sent. It will be delivered at {}.",
+                    layout::slot_label(eta, cx.now, cx.tz())
+                )),
+            ),
+            Err(AppError::Invalid(m)) => go_error(&format!("{back}#reply"), &m),
+            Err(e) => return Err(e.into()),
+        },
+    })
+}
+
+async fn own_post(app: &App, me: &crate::service::members::Member, id: i64) -> WebResult<Post> {
+    let p = posts::get_post(app, id).await?;
+    if p.author_id != me.id {
+        return Err(AppError::NotFound.into());
+    }
+    Ok(p)
+}
+
+async fn edit_page(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let p = own_post(&app, &cx.me, id).await?;
+    if p.status == "deleted" {
+        return Err(AppError::Invalid("That post was deleted.".into()).into());
+    }
+    let t = posts::get_thread(&app, p.thread_id).await?;
+    let b = boards::get(&app, t.board_id).await?;
+    let is_first =
+        posts::first_post_id(&app, t.id).await? == Some(p.id) && t.created_by == cx.me.id;
+    let heading = match p.status.as_str() {
+        "draft" => "Edit draft",
+        "waiting" => "Edit waiting post",
+        _ => "Edit post",
+    };
+    let eta = match p.sent_at.as_deref() {
+        Some(s) => Some(layout::slot_label(
+            posts::delivery_eta(&app, crate::db::parse_ts(s)).await?,
+            cx.now,
+            cx.tz(),
+        )),
+        None => Some(cx.eta_label()),
+    };
+    let body = html! {
+        p.small.muted {
+            a href={"/b/" (b.slug)} { (b.name) } " › "
+            @if t.is_delivered() { a href={"/t/" (t.id)} { (t.title) } } @else { (t.title) }
+        }
+        h1 { (heading) }
+        @if p.status == "waiting" {
+            @if let Some(e) = &eta { p.notice { "Sent. It will be delivered at " (e) ". You can still change it until then." } }
+        }
+        div #compose {
+            (layout::composer(&Composer {
+                action: &format!("/p/{}/edit", p.id),
+                title: is_first.then_some(t.title.as_str()),
+                body: &p.body_md,
+                eta,
+                status: &p.status,
+                autosave: p.status == "draft",
+            }))
+        }
+        div.row {
+            @if p.status == "waiting" {
+                form.inline method="post" action={"/p/" (p.id) "/withdraw"} { button type="submit" { "Withdraw to drafts" } }
+                @if cx.me.is_admin() {
+                    form.inline method="post" action={"/p/" (p.id) "/deliver-now"} { button type="submit" title="For practical announcements only" { "Deliver now" } }
+                }
+            }
+            @if p.status == "draft" {
+                details.confirm {
+                    summary { "Discard draft" }
+                    form method="post" action={"/p/" (p.id) "/discard"} { button.danger type="submit" { "Discard the draft and its images" } }
+                }
+            }
+        }
+    };
+    Ok(cx.page(heading, "mine", &flash, body))
+}
+
+async fn edit(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    mp: Multipart,
+) -> WebResult {
+    let f = MultiForm::read(mp).await?;
+    let a = act(&f);
+    let cx = Ctx::new(&app, me).await?;
+    let p = own_post(&app, &cx.me, id).await?;
+    if a == Act::Autosave && p.status != "draft" {
+        return Ok(saved_silently());
+    }
+    let body = f.get("body");
+    let title = f.fields.get("title").map(|t| {
+        if t.trim().is_empty() && p.status == "draft" {
+            UNTITLED
+        } else {
+            t.as_str()
+        }
+    });
+    let edit_url = format!("/p/{id}/edit");
+    let p = match posts::edit(&app, &cx.me, id, title, body, cx.now).await {
+        Ok(p) => p,
+        Err(AppError::Invalid(m)) => {
+            return Ok(compose_again(
+                &cx,
+                "Edit post",
+                Composer {
+                    action: &edit_url,
+                    title,
+                    body,
+                    eta: None,
+                    status: &p.status,
+                    autosave: false,
+                },
+                &m,
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let in_thread = format!("/t/{}#p-{}", p.thread_id, p.id);
+    Ok(match a {
+        Act::Autosave => saved_silently(),
+        Act::Upload => match add_image(&app, &cx.me, &p, body, &f).await {
+            Ok(new_body) => {
+                posts::edit(&app, &cx.me, p.id, None, &new_body, cx.now).await?;
+                go(&format!("{edit_url}#compose"), Some("Image added."))
+            }
+            Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
+            Err(e) => return Err(e.into()),
+        },
+        Act::Send => match posts::send(&app, &cx.me, p.id, cx.now).await {
+            Ok(eta) => go(
+                &format!("/t/{}#p-{}", p.thread_id, p.id),
+                Some(&format!(
+                    "Sent. It will be delivered at {}.",
+                    layout::slot_label(eta, cx.now, cx.tz())
+                )),
+            ),
+            Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
+            Err(e) => return Err(e.into()),
+        },
+        Act::Draft | Act::Save => {
+            if p.status == "draft" {
+                go(&edit_url, Some("Draft saved."))
+            } else {
+                go(&in_thread, Some("Saved."))
+            }
+        }
+    })
+}
+
+async fn withdraw(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    let d = posts::withdraw(&app, &me, id).await?;
+    Ok(go(
+        &format!("/p/{}/edit", d.id),
+        Some("Withdrawn. It's a draft again; nobody saw it."),
+    ))
+}
+
+async fn discard(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    Ok(match posts::discard_draft(&app, &me, id).await? {
+        Some(t) => go(&format!("/t/{t}"), Some("Draft discarded.")),
+        None => go("/mine", Some("Draft discarded.")),
+    })
+}
+
+async fn delete(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    let p = posts::get_post(&app, id).await?;
+    posts::delete(&app, &me, id).await?;
+    Ok(go(
+        &format!("/t/{}#p-{}", p.thread_id, p.id),
+        Some("The post was deleted."),
+    ))
+}
+
+async fn deliver_now(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    let p = posts::get_post(&app, id).await?;
+    posts::deliver_now(&app, &me, id, app.now()).await?;
+    Ok(go(
+        &format!("/t/{}#p-{}", p.thread_id, p.id),
+        Some("Delivered now."),
+    ))
+}
+
+async fn preview(Viewer(_me): Viewer, mp: Multipart) -> WebResult {
+    let f = MultiForm::read(mp).await?;
+    let html = layout::render_body(f.get("body"));
+    Ok((
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html.into_string(),
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------- images
+
+async fn serve_upload(
+    app: &App,
+    me: &crate::service::members::Member,
+    id: i64,
+    thumb: bool,
+) -> WebResult {
+    let u = uploads::get(app, id).await?;
+    if !uploads::can_view(app, me, &u).await? {
+        return Err(WebError(AppError::NotFound));
+    }
+    let (bytes, mime) = uploads::read(app, &u, thumb).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            // An upload never changes; only signed-in browsers have it.
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=2592000, immutable".to_string(),
+            ),
+            (header::CONTENT_DISPOSITION, "inline".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn upload_full(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    serve_upload(&app, &me, id, false).await
+}
+
+async fn upload_thumb(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+) -> WebResult {
+    serve_upload(&app, &me, id, true).await
+}

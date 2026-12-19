@@ -1,0 +1,533 @@
+//! Image uploads. By default an image is resized to 2048 px on its longest
+//! edge and re-encoded, which also drops all its metadata. "Keep full
+//! quality" keeps the original pixels and strips the metadata from the file
+//! as it is. Either way the GPS position of a phone photo never survives.
+//! Files are served only through the app, after a login check.
+
+use super::members::Member;
+use super::{App, AppError, Result, forbidden, invalid, posts, random_token, settings};
+use crate::db::ts;
+use crate::domain::imagemeta::{self, Format};
+use chrono::{DateTime, Utc};
+use image::{DynamicImage, ImageDecoder, imageops::FilterType};
+use std::io::Cursor;
+use std::path::PathBuf;
+
+pub const MAX_EDGE: u32 = 2048;
+pub const THUMB_EDGE: u32 = 480;
+pub const AVATAR_EDGE: u32 = 256;
+pub const JPEG_QUALITY: u8 = 82;
+pub const THUMB_QUALITY: u8 = 78;
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Upload {
+    pub id: i64,
+    pub owner_id: i64,
+    pub post_id: Option<i64>,
+    pub path: String,
+    pub thumb_path: String,
+    pub mime: String,
+    pub thumb_mime: String,
+    pub width: i64,
+    pub height: i64,
+    pub bytes: i64,
+    pub full_quality: bool,
+    pub created_at: String,
+}
+
+macro_rules! cols {
+    () => {
+        "id, owner_id, post_id, path, thumb_path, mime, thumb_mime, width, height, bytes, full_quality, created_at"
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Post { full_quality: bool },
+    Avatar,
+}
+
+/// What gets written to disk for one upload.
+#[derive(Debug)]
+pub struct Processed {
+    pub full: Vec<u8>,
+    pub full_format: Format,
+    /// None: the full image is small enough to be its own thumbnail.
+    pub thumb: Option<(Vec<u8>, Format)>,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn decode(bytes: &[u8], fmt: Format) -> Result<DynamicImage, String> {
+    let mut reader = image::ImageReader::with_format(
+        Cursor::new(bytes),
+        match fmt {
+            Format::Jpeg => image::ImageFormat::Jpeg,
+            Format::Png => image::ImageFormat::Png,
+            Format::Webp => image::ImageFormat::WebP,
+        },
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(320 * 1024 * 1024);
+    reader.limits(limits);
+    let bad = |e: image::ImageError| match e {
+        image::ImageError::Limits(_) => "That image is too large in pixels to process.".to_string(),
+        _ => "That image file couldn't be read. It may be damaged.".to_string(),
+    };
+    let mut decoder = reader.into_decoder().map_err(bad)?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
+fn has_transparency(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    match img {
+        DynamicImage::ImageRgba8(b) => b.pixels().any(|p| p[3] < 255),
+        DynamicImage::ImageLumaA8(b) => b.pixels().any(|p| p[1] < 255),
+        other => other.to_rgba8().pixels().any(|p| p[3] < 255),
+    }
+}
+
+/// JPEG for photos; lossless WebP when there's transparency to keep.
+fn encode(img: &DynamicImage, quality: u8) -> Result<(Vec<u8>, Format), String> {
+    let mut buf = Vec::new();
+    let fail = |e: image::ImageError| format!("Couldn't encode the image: {e}");
+    if has_transparency(img) {
+        let rgba = img.to_rgba8();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut buf)
+            .encode(
+                &rgba,
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(fail)?;
+        Ok((buf, Format::Webp))
+    } else {
+        let rgb = img.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality)
+            .encode_image(&rgb)
+            .map_err(fail)?;
+        Ok((buf, Format::Jpeg))
+    }
+}
+
+fn fit(img: &DynamicImage, edge: u32) -> DynamicImage {
+    if img.width() <= edge && img.height() <= edge {
+        img.clone()
+    } else {
+        img.resize(edge, edge, FilterType::CatmullRom)
+    }
+}
+
+/// Decodes, resizes and re-encodes (or strips) an image. CPU- and
+/// memory-heavy: call it off the async threads, one at a time.
+pub fn process(bytes: &[u8], kind: Kind) -> Result<Processed, String> {
+    let Some(fmt) = imagemeta::sniff(bytes) else {
+        return Err(if imagemeta::is_heic(bytes) {
+            "HEIC photos can't be read here. On an iPhone, pick the photo from the photo library (it is converted to JPEG on the way), or set Camera → Formats → Most Compatible.".into()
+        } else {
+            "Only JPEG, PNG and WebP images can be uploaded.".into()
+        });
+    };
+    let img = decode(bytes, fmt)?;
+    match kind {
+        Kind::Avatar => {
+            let side = img.width().min(img.height());
+            let square = img.crop_imm(
+                (img.width() - side) / 2,
+                (img.height() - side) / 2,
+                side,
+                side,
+            );
+            let small = fit(&square, AVATAR_EDGE);
+            let (full, full_format) = encode(&small, JPEG_QUALITY)?;
+            Ok(Processed {
+                full,
+                full_format,
+                thumb: None,
+                width: small.width(),
+                height: small.height(),
+            })
+        }
+        Kind::Post { full_quality } => {
+            let (full, full_format, shown) = if full_quality {
+                let stripped = imagemeta::strip(bytes).map_err(|e| e.to_string())?;
+                (stripped, fmt, img)
+            } else {
+                let shown = fit(&img, MAX_EDGE);
+                drop(img);
+                let (b, f) = encode(&shown, JPEG_QUALITY)?;
+                (b, f, shown)
+            };
+            let thumb =
+                if shown.width() <= THUMB_EDGE && shown.height() <= THUMB_EDGE && !full_quality {
+                    None
+                } else {
+                    Some(encode(
+                        &shown.thumbnail(THUMB_EDGE, THUMB_EDGE),
+                        THUMB_QUALITY,
+                    )?)
+                };
+            Ok(Processed {
+                full,
+                full_format,
+                thumb,
+                width: shown.width(),
+                height: shown.height(),
+            })
+        }
+    }
+}
+
+pub async fn get(app: &App, id: i64) -> Result<Upload> {
+    sqlx::query_as(concat!("SELECT ", cols!(), " FROM uploads WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+pub async fn storage_used(app: &App, member_id: Option<i64>) -> Result<i64> {
+    Ok(match member_id {
+        Some(id) => {
+            sqlx::query_scalar("SELECT COALESCE(SUM(bytes), 0) FROM uploads WHERE owner_id = ?")
+                .bind(id)
+                .fetch_one(&app.db)
+                .await?
+        }
+        None => {
+            sqlx::query_scalar("SELECT COALESCE(SUM(bytes), 0) FROM uploads")
+                .fetch_one(&app.db)
+                .await?
+        }
+    })
+}
+
+fn abs(app: &App, rel: &str) -> PathBuf {
+    app.cfg.uploads_dir().join(rel)
+}
+
+async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().expect("upload path has a parent");
+    tokio::fs::create_dir_all(dir).await?;
+    let tmp = dir.join(format!(".{}.tmp", random_token()));
+    tokio::fs::write(&tmp, bytes).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
+/// Stores an image for a post of the member's own (or, with `post_id` None
+/// and `Kind::Avatar`, as an avatar to be set by the caller).
+pub async fn store(
+    app: &App,
+    me: &Member,
+    post_id: Option<i64>,
+    bytes: Vec<u8>,
+    kind: Kind,
+    now: DateTime<Utc>,
+) -> Result<Upload> {
+    if let Some(pid) = post_id {
+        let p = posts::get_post(app, pid).await?;
+        if p.author_id != me.id {
+            return forbidden("You can only add images to your own posts.");
+        }
+        if p.status == "deleted" {
+            return invalid("That post was deleted.");
+        }
+    }
+    let s = settings::load(app).await?;
+    let limit_mb = match kind {
+        Kind::Post { full_quality: true } => s.max_full_quality_mb,
+        _ => s.max_upload_mb,
+    };
+    if bytes.len() as i64 > limit_mb * 1024 * 1024 {
+        return invalid(format!("That file is over the {limit_mb} MB limit."));
+    }
+    let processed = {
+        let _permit = app
+            .image_permits
+            .acquire()
+            .await
+            .map_err(anyhow::Error::from)?;
+        tokio::task::spawn_blocking(move || process(&bytes, kind))
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(AppError::Invalid)?
+    };
+    let total = processed.full.len() + processed.thumb.as_ref().map_or(0, |t| t.0.len());
+    if s.storage_quota_mb > 0 && !matches!(kind, Kind::Avatar) {
+        let used = storage_used(app, Some(me.id)).await?;
+        if used + total as i64 > s.storage_quota_mb * 1024 * 1024 {
+            return invalid(format!(
+                "That would take you over your {} MB of image storage. Delete an old image post, or ask an admin.",
+                s.storage_quota_mb
+            ));
+        }
+    }
+    let stem = format!("{}/{}", now.format("%Y-%m"), &random_token()[..24]);
+    let path = format!("{stem}.{}", processed.full_format.ext());
+    write_atomic(&abs(app, &path), &processed.full).await?;
+    let (thumb_path, thumb_mime) = match &processed.thumb {
+        Some((b, f)) => {
+            let p = format!("{stem}.thumb.{}", f.ext());
+            write_atomic(&abs(app, &p), b).await?;
+            (p, f.mime())
+        }
+        None => (path.clone(), processed.full_format.mime()),
+    };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO uploads (owner_id, post_id, path, thumb_path, mime, thumb_mime, width, height, bytes, full_quality, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(me.id)
+    .bind(post_id)
+    .bind(&path)
+    .bind(&thumb_path)
+    .bind(processed.full_format.mime())
+    .bind(thumb_mime)
+    .bind(i64::from(processed.width))
+    .bind(i64::from(processed.height))
+    .bind(total as i64)
+    .bind(matches!(kind, Kind::Post { full_quality: true }))
+    .bind(ts(now))
+    .fetch_one(&app.db)
+    .await?;
+    get(app, id).await
+}
+
+/// Whether a member may see an upload: their own, one in a delivered post,
+/// or anyone's avatar.
+pub async fn can_view(app: &App, me: &Member, u: &Upload) -> Result<bool> {
+    if u.owner_id == me.id {
+        return Ok(true);
+    }
+    if let Some(pid) = u.post_id {
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM posts WHERE id = ?")
+            .bind(pid)
+            .fetch_optional(&app.db)
+            .await?;
+        return Ok(status.as_deref() == Some("delivered"));
+    }
+    let avatar: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM members WHERE avatar_upload_id = ?")
+            .bind(u.id)
+            .fetch_optional(&app.db)
+            .await?;
+    Ok(avatar.is_some())
+}
+
+/// The file to send: (bytes, mime).
+pub async fn read(app: &App, u: &Upload, thumb: bool) -> Result<(Vec<u8>, String)> {
+    let (rel, mime) = if thumb {
+        (&u.thumb_path, &u.thumb_mime)
+    } else {
+        (&u.path, &u.mime)
+    };
+    let bytes = tokio::fs::read(abs(app, rel)).await.map_err(|e| {
+        tracing::error!("upload {} is missing on disk: {e}", u.id);
+        AppError::NotFound
+    })?;
+    Ok((bytes, mime.clone()))
+}
+
+async fn remove_files(app: &App, u: &Upload) {
+    for rel in [&u.path, &u.thumb_path] {
+        if let Err(e) = tokio::fs::remove_file(abs(app, rel)).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't delete {rel}: {e}");
+        }
+    }
+}
+
+pub async fn delete(app: &App, id: i64) -> Result<()> {
+    if let Ok(u) = get(app, id).await {
+        sqlx::query("UPDATE members SET avatar_upload_id = NULL WHERE avatar_upload_id = ?")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        sqlx::query("DELETE FROM uploads WHERE id = ?")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        remove_files(app, &u).await;
+    }
+    Ok(())
+}
+
+pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads WHERE post_id = ?")
+        .bind(post_id)
+        .fetch_all(&app.db)
+        .await?;
+    for id in ids {
+        delete(app, id).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbImage::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+        let mut b = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 90)
+            .encode_image(&img)
+            .unwrap();
+        b
+    }
+
+    fn png_rgba(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba([10, 20, 30, alpha]));
+        let mut b = Vec::new();
+        img.write_to(&mut Cursor::new(&mut b), image::ImageFormat::Png)
+            .unwrap();
+        b
+    }
+
+    /// Puts an EXIF block with GPS-ish text and an orientation into a JPEG.
+    fn with_exif(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        let mut t = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        t.extend_from_slice(&orientation.to_be_bytes());
+        t.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        t.extend_from_slice(b"GPS 60.17N 24.94E");
+        let mut payload = b"Exif\0\0".to_vec();
+        payload.extend(t);
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        out.extend(payload);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    fn contains(h: &[u8], n: &[u8]) -> bool {
+        h.windows(n.len()).any(|w| w == n)
+    }
+
+    #[test]
+    fn large_photo_is_resized_and_stripped() {
+        let src = with_exif(&jpeg(3000, 1000), 1);
+        assert!(contains(&src, b"GPS"));
+        let p = process(
+            &src,
+            Kind::Post {
+                full_quality: false,
+            },
+        )
+        .unwrap();
+        assert_eq!((p.width, p.height), (2048, 683));
+        assert_eq!(p.full_format, Format::Jpeg);
+        assert!(!contains(&p.full, b"GPS"));
+        let (thumb, tf) = p.thumb.unwrap();
+        assert_eq!(tf, Format::Jpeg);
+        let t = image::load_from_memory(&thumb).unwrap();
+        assert_eq!(t.width(), 480);
+    }
+
+    #[test]
+    fn rotated_photo_comes_out_upright() {
+        // Orientation 6: stored landscape, shown portrait.
+        let src = with_exif(&jpeg(600, 400), 6);
+        let p = process(
+            &src,
+            Kind::Post {
+                full_quality: false,
+            },
+        )
+        .unwrap();
+        assert_eq!((p.width, p.height), (400, 600));
+        let full = process(&src, Kind::Post { full_quality: true }).unwrap();
+        assert_eq!((full.width, full.height), (400, 600));
+        assert!(!contains(&full.full, b"GPS"));
+        // The minimal EXIF keeps the orientation for viewers of the original.
+        let at = full.full.windows(6).position(|w| w == b"Exif\0\0").unwrap();
+        assert_eq!(imagemeta::exif_orientation(&full.full[at + 6..]), Some(6));
+    }
+
+    #[test]
+    fn full_quality_keeps_pixels() {
+        let src = jpeg(3000, 2000);
+        let p = process(&src, Kind::Post { full_quality: true }).unwrap();
+        assert_eq!((p.width, p.height), (3000, 2000));
+        assert_eq!(p.full, imagemeta::strip(&src).unwrap());
+        assert!(p.thumb.is_some());
+    }
+
+    #[test]
+    fn small_image_is_its_own_thumbnail() {
+        let p = process(
+            &jpeg(300, 200),
+            Kind::Post {
+                full_quality: false,
+            },
+        )
+        .unwrap();
+        assert!(p.thumb.is_none());
+    }
+
+    #[test]
+    fn transparency_decides_the_format() {
+        let p = process(
+            &png_rgba(100, 100, 128),
+            Kind::Post {
+                full_quality: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.full_format, Format::Webp);
+        let p = process(
+            &png_rgba(100, 100, 255),
+            Kind::Post {
+                full_quality: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.full_format, Format::Jpeg);
+    }
+
+    #[test]
+    fn avatars_are_square() {
+        let p = process(&jpeg(900, 500), Kind::Avatar).unwrap();
+        assert_eq!((p.width, p.height), (AVATAR_EDGE, AVATAR_EDGE));
+        let p = process(&jpeg(100, 60), Kind::Avatar).unwrap();
+        assert_eq!((p.width, p.height), (60, 60));
+    }
+
+    #[test]
+    fn rejects_other_files() {
+        assert!(
+            process(b"GIF89a....", Kind::Avatar)
+                .unwrap_err()
+                .contains("JPEG, PNG")
+        );
+        assert!(
+            process(b"\0\0\0\x18ftypheic\0\0\0\0", Kind::Avatar)
+                .unwrap_err()
+                .contains("HEIC")
+        );
+        let mut broken = jpeg(50, 50);
+        broken.truncate(40);
+        assert!(
+            process(
+                &broken,
+                Kind::Post {
+                    full_quality: false
+                }
+            )
+            .is_err()
+        );
+    }
+}

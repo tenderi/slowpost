@@ -1,0 +1,230 @@
+//! Community settings, tuned by an admin on the settings page. Each has a
+//! gentle default; the table holds only what an admin has changed. Keys under
+//! `state.` are the scheduler's bookkeeping, not settings.
+
+use super::{App, Result};
+use crate::domain::schedule;
+use chrono::{Duration, NaiveTime};
+use std::collections::HashMap;
+
+pub const DEFAULT_ABOUT: &str = "\
+This is a small forum for friends, built for slow conversation.
+
+- **Posts arrive in batches.** What you send is delivered at the next delivery time, together with everyone else's. There is no need to answer at once.
+- **Everyone here was invited by someone who knows them.** Invite only people you know.
+- **Write in your own words.** Please don't post text written by AI. Nothing checks this; we trust each other.
+- **No likes, no counts, no feed.** A reply is the only reaction.
+";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub instance_name: String,
+    pub about_md: String,
+    pub slots: Vec<NaiveTime>,
+    pub hold_minutes: i64,
+    pub digest_time: NaiveTime,
+    pub max_upload_mb: i64,
+    pub max_full_quality_mb: i64,
+    /// Per member; 0 means no quota.
+    pub storage_quota_mb: i64,
+    /// Per member per thread per local day; 0 means no limit.
+    pub posts_per_thread_per_day: i64,
+    /// Open invites per member; 0 means no limit. Admins are never limited.
+    pub invite_quota: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            instance_name: "Slowpost".into(),
+            about_md: DEFAULT_ABOUT.trim().into(),
+            slots: schedule::parse_slots("07:00, 18:00").expect("valid default"),
+            hold_minutes: 30,
+            digest_time: schedule::parse_time("07:00").expect("valid default"),
+            max_upload_mb: 20,
+            max_full_quality_mb: 50,
+            storage_quota_mb: 0,
+            posts_per_thread_per_day: 0,
+            invite_quota: 0,
+        }
+    }
+}
+
+impl Settings {
+    pub fn hold(&self) -> Duration {
+        Duration::minutes(self.hold_minutes)
+    }
+
+    fn to_pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("instance_name", self.instance_name.clone()),
+            ("about_md", self.about_md.clone()),
+            ("delivery_slots", schedule::format_slots(&self.slots)),
+            ("hold_minutes", self.hold_minutes.to_string()),
+            ("digest_time", self.digest_time.format("%H:%M").to_string()),
+            ("max_upload_mb", self.max_upload_mb.to_string()),
+            ("max_full_quality_mb", self.max_full_quality_mb.to_string()),
+            ("storage_quota_mb", self.storage_quota_mb.to_string()),
+            (
+                "posts_per_thread_per_day",
+                self.posts_per_thread_per_day.to_string(),
+            ),
+            ("invite_quota", self.invite_quota.to_string()),
+        ]
+    }
+
+    /// Builds settings from key/value text (the table, or the admin form).
+    /// Missing keys keep their defaults; bad values are errors.
+    pub fn from_map(m: &HashMap<String, String>) -> Result<Settings, String> {
+        let d = Settings::default();
+        let get = |k: &str| m.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let num = |k: &str, label: &str, default: i64, min: i64, max: i64| -> Result<i64, String> {
+            match get(k) {
+                None => Ok(default),
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) if (min..=max).contains(&n) => Ok(n),
+                    _ => Err(format!(
+                        "{label} must be a whole number from {min} to {max}."
+                    )),
+                },
+            }
+        };
+        let name = match get("instance_name") {
+            None => d.instance_name,
+            Some(v) => crate::domain::text::one_line(v).chars().take(60).collect(),
+        };
+        Ok(Settings {
+            instance_name: name,
+            about_md: m
+                .get("about_md")
+                .map(|s| s.replace("\r\n", "\n").trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(d.about_md),
+            slots: match get("delivery_slots") {
+                None => d.slots,
+                Some(v) => schedule::parse_slots(v)?,
+            },
+            hold_minutes: num(
+                "hold_minutes",
+                "The minimum hold",
+                d.hold_minutes,
+                0,
+                24 * 60,
+            )?,
+            digest_time: match get("digest_time") {
+                None => d.digest_time,
+                Some(v) => schedule::parse_time(v)?,
+            },
+            max_upload_mb: num("max_upload_mb", "The upload limit", d.max_upload_mb, 1, 90)?,
+            max_full_quality_mb: num(
+                "max_full_quality_mb",
+                "The full-quality limit",
+                d.max_full_quality_mb,
+                1,
+                90,
+            )?,
+            storage_quota_mb: num("storage_quota_mb", "The storage quota", 0, 0, 1_000_000)?,
+            posts_per_thread_per_day: num(
+                "posts_per_thread_per_day",
+                "The posts-per-day limit",
+                0,
+                0,
+                100,
+            )?,
+            invite_quota: num("invite_quota", "The invite quota", 0, 0, 100)?,
+        })
+    }
+}
+
+pub async fn load(app: &App) -> Result<Settings> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key NOT LIKE 'state.%'")
+            .fetch_all(&app.db)
+            .await?;
+    let map: HashMap<String, String> = rows.into_iter().collect();
+    Ok(Settings::from_map(&map).unwrap_or_else(|e| {
+        tracing::error!("a stored setting is invalid ({e}); using defaults");
+        Settings::default()
+    }))
+}
+
+pub async fn save(app: &App, s: &Settings) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    for (k, v) in s.to_pairs() {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(k)
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn get_state(app: &App, key: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(format!("state.{key}"))
+            .fetch_optional(&app.db)
+            .await?,
+    )
+}
+
+pub async fn set_state(app: &App, key: &str, value: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(format!("state.{key}"))
+    .bind(value)
+    .execute(&app.db)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn defaults_and_round_trip() {
+        let d = Settings::from_map(&HashMap::new()).unwrap();
+        assert_eq!(d, Settings::default());
+        assert_eq!(d.hold(), Duration::minutes(30));
+        let pairs: HashMap<String, String> = d
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(Settings::from_map(&pairs).unwrap(), d);
+    }
+
+    #[test]
+    fn form_values() {
+        let s = Settings::from_map(&map(&[
+            ("instance_name", "  Our   place "),
+            ("delivery_slots", "20:00"),
+            ("hold_minutes", "60"),
+            ("posts_per_thread_per_day", "1"),
+            ("about_md", "\r\n"),
+        ]))
+        .unwrap();
+        assert_eq!(s.instance_name, "Our place");
+        assert_eq!(schedule::format_slots(&s.slots), "20:00");
+        assert_eq!(s.hold_minutes, 60);
+        assert_eq!(s.posts_per_thread_per_day, 1);
+        assert_eq!(s.about_md, DEFAULT_ABOUT.trim());
+        assert!(Settings::from_map(&map(&[("hold_minutes", "-1")])).is_err());
+        assert!(Settings::from_map(&map(&[("max_upload_mb", "lots")])).is_err());
+        assert!(Settings::from_map(&map(&[("delivery_slots", "nope")])).is_err());
+        assert!(Settings::from_map(&map(&[("digest_time", "7")])).is_err());
+    }
+}

@@ -1,0 +1,392 @@
+//! The web app: server-rendered HTML (maud), a small stylesheet and a few
+//! lines of optional JavaScript, all embedded in the binary. Every page
+//! except sign-in needs a session: nothing is visible to the outside world.
+
+mod admin;
+mod auth;
+mod forum;
+mod layout;
+mod people;
+
+use crate::service::members::Member;
+use crate::service::{App, AppError, auth as auth_svc};
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Request};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use maud::html;
+use std::collections::HashMap;
+
+pub const COOKIE: &str = "slowpost_session";
+
+/// Big enough for a full-quality photo plus the form around it.
+const BODY_LIMIT: usize = 100 * 1024 * 1024;
+
+pub fn router(app: App) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/robots.txt", get(robots))
+        .route("/static/app.css", get(app_css))
+        .route("/static/app.js", get(app_js))
+        .merge(auth::routes())
+        .merge(forum::routes())
+        .merge(people::routes())
+        .merge(admin::routes())
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(middleware::from_fn(cross_origin))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(app)
+}
+
+// ---------------------------------------------------------------- auth
+
+/// The signed-in member. A handler that takes a `Viewer` needs a session;
+/// without one the browser is sent to the sign-in page.
+#[derive(Clone)]
+pub struct Viewer(pub Member);
+
+pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.to_string())
+}
+
+impl FromRequestParts<App> for Viewer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let session = match cookie_value(&parts.headers, COOKIE) {
+            Some(raw) => auth_svc::session(app, &raw, app.now())
+                .await
+                .map_err(|e| WebError(e).into_response())?,
+            None => None,
+        };
+        match session {
+            Some(m) => Ok(Viewer(m)),
+            None => Err(Redirect::to("/login").into_response()),
+        }
+    }
+}
+
+/// A signed-in admin.
+pub struct Admin(pub Member);
+
+impl FromRequestParts<App> for Admin {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let Viewer(m) = Viewer::from_request_parts(parts, app).await?;
+        if m.is_admin() {
+            Ok(Admin(m))
+        } else {
+            Err(WebError(AppError::Forbidden("That page is for admins.".into())).into_response())
+        }
+    }
+}
+
+/// Refuses state-changing requests that a browser marks as coming from
+/// another site. Session cookies are also SameSite=Lax; this is the second
+/// lock, and it needs no token in every form.
+async fn cross_origin(req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let h = req.headers();
+    let allowed = match h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        Some(site) => matches!(site, "same-origin" | "none"),
+        None => match (h.get(header::ORIGIN), h.get(header::HOST)) {
+            (Some(origin), Some(host)) => {
+                let origin = origin.to_str().unwrap_or("");
+                let host = host.to_str().unwrap_or("");
+                origin
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| rest == host)
+            }
+            // Neither header: not a modern browser's cross-site request.
+            _ => true,
+        },
+    };
+    if allowed {
+        next.run(req).await
+    } else {
+        WebError(AppError::Forbidden(
+            "That request came from another site, so it was refused.".into(),
+        ))
+        .into_response()
+    }
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow, noarchive, noai, noimageai"),
+    );
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), interest-cohort=()"),
+    );
+    res
+}
+
+async fn robots() -> &'static str {
+    "User-agent: *\nDisallow: /\n"
+}
+
+pub const APP_CSS: &[u8] = include_bytes!("../../static/app.css");
+pub const APP_JS: &[u8] = include_bytes!("../../static/app.js");
+
+/// A short hash of the stylesheet and script, put in their URLs so a new
+/// build is never hidden behind a browser's cached copy.
+pub static ASSET_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(APP_CSS);
+    h.update(APP_JS);
+    hex::encode(h.finalize())[..12].to_string()
+});
+
+async fn app_css() -> Response {
+    static_file(
+        "text/css; charset=utf-8",
+        include_bytes!("../../static/app.css"),
+    )
+}
+
+async fn app_js() -> Response {
+    static_file(
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../static/app.js"),
+    )
+}
+
+fn static_file(ctype: &'static str, body: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn not_found() -> Response {
+    WebError(AppError::NotFound).into_response()
+}
+
+// ---------------------------------------------------------------- errors
+
+pub struct WebError(pub AppError);
+
+impl From<AppError> for WebError {
+    fn from(e: AppError) -> Self {
+        WebError(e)
+    }
+}
+
+impl IntoResponse for WebError {
+    fn into_response(self) -> Response {
+        let (status, msg) = match &self.0 {
+            AppError::NotFound => (StatusCode::NOT_FOUND, "There's nothing here.".to_string()),
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),
+            AppError::Invalid(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::Db(_) | AppError::Other(_) => {
+                tracing::error!("request failed: {:#}", self.0);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Something went wrong on our side. Try again in a moment.".to_string(),
+                )
+            }
+        };
+        let page = layout::bare(
+            "Can't do that",
+            html! {
+                main.narrow {
+                    h1 { "Can't do that" }
+                    p.error { (msg) }
+                    p { a href="/" { "← Back to the forum" } }
+                }
+            },
+        );
+        (status, page).into_response()
+    }
+}
+
+pub type WebResult<T = Response> = Result<T, WebError>;
+
+/// Redirect after a POST, with an optional notice for the next page.
+pub fn go(to: &str, notice: Option<&str>) -> Response {
+    match notice {
+        Some(n) => Redirect::to(&with_query(to, "notice", n)).into_response(),
+        None => Redirect::to(to).into_response(),
+    }
+}
+
+/// Redirect after a POST that failed in a way the next page can show.
+pub fn go_error(to: &str, error: &str) -> Response {
+    Redirect::to(&with_query(to, "error", error)).into_response()
+}
+
+pub fn with_query(path: &str, key: &str, value: &str) -> String {
+    let (base, frag) = path
+        .split_once('#')
+        .map(|(b, f)| (b, format!("#{f}")))
+        .unwrap_or((path, String::new()));
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!(
+        "{base}{sep}{key}={}{frag}",
+        url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+    )
+}
+
+/// `?notice=` and `?error=` from the query string.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct Flash {
+    pub notice: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A multipart form: text fields, and at most one file worth keeping.
+#[derive(Debug, Default)]
+pub struct MultiForm {
+    pub fields: HashMap<String, String>,
+    pub file: Option<Vec<u8>>,
+}
+
+impl MultiForm {
+    pub async fn read(mut mp: Multipart) -> WebResult<MultiForm> {
+        let mut f = MultiForm::default();
+        let bad = |e: axum::extract::multipart::MultipartError| {
+            WebError(AppError::Invalid(format!(
+                "The form didn't arrive whole: {}",
+                e.body_text()
+            )))
+        };
+        while let Some(field) = mp.next_field().await.map_err(bad)? {
+            let name = field.name().unwrap_or("").to_string();
+            if field.file_name().is_some() {
+                let bytes = field.bytes().await.map_err(bad)?;
+                if !bytes.is_empty() {
+                    f.file = Some(bytes.to_vec());
+                }
+            } else {
+                let text = field.text().await.map_err(bad)?;
+                f.fields.insert(name, text);
+            }
+        }
+        Ok(f)
+    }
+
+    pub fn get(&self, k: &str) -> &str {
+        self.fields.get(k).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn checked(&self, k: &str) -> bool {
+        matches!(self.get(k), "on" | "1" | "true")
+    }
+}
+
+/// Everything a signed-in page needs for its frame.
+pub struct Ctx {
+    pub app: App,
+    pub me: Member,
+    pub settings: crate::service::settings::Settings,
+    pub queue: (i64, i64),
+    pub now: chrono::DateTime<chrono::Utc>,
+}
+
+impl Ctx {
+    pub async fn new(app: &App, me: Member) -> WebResult<Ctx> {
+        Ok(Ctx {
+            settings: crate::service::settings::load(app).await?,
+            queue: crate::service::posts::queue_counts(app, &me).await?,
+            now: app.now(),
+            app: app.clone(),
+            me,
+        })
+    }
+
+    pub fn tz(&self) -> chrono_tz::Tz {
+        self.app.cfg.tz
+    }
+
+    pub fn page(&self, title: &str, active: &str, flash: &Flash, body: maud::Markup) -> Response {
+        layout::page(
+            title,
+            layout::Frame {
+                me: &self.me,
+                site: &self.settings.instance_name,
+                active,
+                notice: flash.notice.as_deref(),
+                error: flash.error.as_deref(),
+                queue: self.queue,
+            },
+            body,
+        )
+        .into_response()
+    }
+
+    pub fn post_ctx(&self) -> layout::PostCtx<'_> {
+        layout::PostCtx {
+            me: &self.me,
+            now: self.now,
+            tz: self.tz(),
+        }
+    }
+
+    /// "18:00 today": when a post sent now would be delivered.
+    pub fn eta_label(&self) -> String {
+        let eta = crate::domain::schedule::delivery_time(
+            self.now,
+            self.settings.hold(),
+            &self.settings.slots,
+            self.tz(),
+        );
+        layout::slot_label(eta, self.now, self.tz())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookies_and_queries() {
+        let mut h = HeaderMap::new();
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; slowpost_session=abc"),
+        );
+        assert_eq!(cookie_value(&h, COOKIE).as_deref(), Some("abc"));
+        assert_eq!(cookie_value(&h, "x"), None);
+        assert_eq!(with_query("/t/1", "notice", "Sent!"), "/t/1?notice=Sent%21");
+        assert_eq!(
+            with_query("/t/1?x=1#reply", "error", "no"),
+            "/t/1?x=1&error=no#reply"
+        );
+    }
+}

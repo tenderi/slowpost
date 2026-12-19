@@ -1,0 +1,311 @@
+# Slow forum — design document
+
+Dec 19, 2026 · @Helge
+
+## Purpose and principles
+
+A small, self-hosted, open-source forum for a closed circle of friends, built for slow conversation instead of instant messaging. Target size is 10–100 members; it should feel as good with 10 as with 100. Anyone may deploy their own instance.
+
+1. **Slow by design.** Slowness is a rule of the system, not just a mood. Posts are delivered in batches, notifications come as digests, and threads reward thought over speed.
+2. **Humans only.** Every member is vouched for by another member. Trust comes from people, not from bot detection.
+3. **No metrics.** No likes, upvotes, view counts, follower counts, read receipts or online indicators. A reply is the only reaction.
+4. **Chronological, with an end.** No feed algorithm. You see what is new since your last visit, and then you are caught up.
+5. **Private by default.** Nothing is visible without logging in. No search-engine or AI-crawler indexing.
+6. **No economic interest.** No ads, tracking, analytics or paid tiers. The project exists for community, not growth.
+7. **Easy to run.** One binary, one SQLite file, one config file. A non-expert should be able to deploy and back it up in an evening.
+
+## Non-goals
+
+The project deliberately does not try to:
+
+- Compete with public social media, Reddit or Discord
+- Grow, go viral or attract strangers (no public sign-up, no discovery)
+- Federate with other instances (maybe later, never required)
+- Offer real-time chat, typing indicators or presence
+- Make money in any form
+- Scale past a few hundred members per instance
+
+## Core concepts and features
+
+The structure is the classic forum: boards hold threads, threads hold posts. Everything else serves reading and writing at a calm pace.
+
+| Concept | What it is |
+| --- | --- |
+| Instance | One deployment for one community, with its own members and settings |
+| Member | A vouched-for person with a display name, an avatar and an optional short bio |
+| Board | A topic area (“General”, “Games”, “Food”); an admin creates them, there are few |
+| Thread | A titled conversation inside a board, started by a member |
+| Post | One message in a thread; Markdown text plus optional images |
+| Digest | A periodic summary of new posts, delivered in the app and by email |
+
+**Reading**
+
+- Front page: “New since your last visit”, grouped by thread, with an explicit “You’re all caught up” end
+- Per-thread read position, so you resume where you stopped
+- Plain chronological order inside threads; no sorting by popularity
+- Full-text search across the instance (SQLite FTS5)
+
+**Writing**
+
+- Markdown with a live preview; long posts are welcome
+- Quote part of an earlier post as a reply
+- Edit window before delivery; after delivery, edits are marked as edited
+- Drafts saved on the server, so a reply can be started on the phone and finished on a laptop
+
+**Email**
+
+- Digest emails with the new posts in full
+- Reply to a digest email to post in that thread
+- Start a thread by emailing a board’s address (later)
+
+## Slowness mechanics
+
+Posts are delivered at fixed times of day, not the moment they are written. That one rule removes the pull to refresh and the pressure to answer at once.
+
+A post’s life:
+
+1. **Draft.** Saved on the server, visible only to the author.
+2. **Waiting.** The author presses Send. The post is visible to them, marked “Delivered at 18:00”, and still freely editable or withdrawable.
+3. **Delivered.** At the next delivery slot after a minimum hold time, all waiting posts go out together. Other members now see them.
+4. **In the digest.** The next digest email includes it in full.
+
+Every rule is an instance setting with a gentle default, so each community can tune its own pace:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Delivery slots | 07:00 and 18:00 | Local time of the instance; 1–4 per day |
+| Minimum hold | 30 min | A post sent at 17:50 waits for the next slot |
+| Digest email | Daily, 07:00 | Members can choose daily, weekly or off |
+| Posts per thread per day | No limit | Optional cap, e.g. 1, for very slow communities |
+| Push notifications | None | By design; email digests are the only notification |
+
+An admin can deliver an announcement immediately, for practical matters like “the server moves tonight”. Ordinary members cannot skip the queue.
+
+## Membership, invites and humans-only
+
+Members join only by invitation, and every member is recorded as vouched for by the person who invited them. At this scale, a friend saying “I know her” is a stronger guarantee than any bot detection.
+
+- **Invite links.** A member creates a single-use link that expires after 7 days. The new member picks a display name and signs in.
+- **Invite tree.** The app keeps who invited whom. Admins can see the tree; it gives accountability without surveillance.
+- **Invite quota.** Optional per-member limit (for example 3 open invites), so growth stays deliberate.
+- **Roles.** Two roles only: member and admin. Admins manage boards, settings, invites and removals.
+- **Removal.** An admin can suspend or remove a member. Their posts stay, shown under their name, unless the member asks for them to be deleted.
+- **Sign-in.** Passwordless email magic links by default; passkeys as an option. No passwords to store or leak.
+- **Human content.** Posts written with AI cannot be reliably detected, so the rule is a stated community norm in the instance’s About page, not a technical check. The app itself contains no AI features and exposes no public API for bots.
+
+## Images and uploads
+
+Images are resized to a sensible size on upload by default, with a per-image “keep full quality” option for art, photography and similar posts. Images are the only thing that makes storage grow, so the default keeps it small.
+
+| Step | Default behaviour | With “keep full quality” |
+| --- | --- | --- |
+| Accepted formats | JPEG, PNG, WebP, HEIC | Same |
+| Size limit | 20 MB per file | 50 MB per file (instance setting) |
+| Resize | Longest edge 2048 px | Original kept as uploaded |
+| Re-encode | WebP or JPEG, quality \~82 | Not re-encoded |
+| Metadata | EXIF stripped, including GPS location | EXIF stripped, including GPS location |
+| Thumbnail | 480 px, shown inline in the post | Same; full image opens on click |
+
+- Location data is always stripped, even at full quality, because a phone photo can reveal where someone lives.
+- Files live on disk under the data directory and are served through the app after a login check, never from a public URL.
+- An admin can set a per-member storage quota and see total storage use on the settings page.
+- Other attachments (PDFs, audio) are out of scope for v0.1.
+
+## Data model
+
+A post’s `delivered_at` is the heart of the slowness: other members see a post only once it is set. The sketch below was the starting point; `migrations/0001_initial.sql` is the real schema, and “Decisions” at the end lists where it differs and why.
+
+```sql
+CREATE TABLE members (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  bio TEXT,
+  avatar_upload_id INTEGER REFERENCES uploads(id),
+  role TEXT NOT NULL DEFAULT 'member',        -- 'member' | 'admin'
+  invited_by INTEGER REFERENCES members(id),  -- the invite tree
+  digest TEXT NOT NULL DEFAULT 'daily',       -- 'daily' | 'weekly' | 'off'
+  status TEXT NOT NULL DEFAULT 'active',      -- 'active' | 'suspended'
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE invites (
+  id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by INTEGER NOT NULL REFERENCES members(id),
+  expires_at TEXT NOT NULL,
+  used_by INTEGER REFERENCES members(id)
+);
+
+CREATE TABLE boards (
+  id INTEGER PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT,
+  position INTEGER NOT NULL
+);
+
+CREATE TABLE threads (
+  id INTEGER PRIMARY KEY,
+  board_id INTEGER NOT NULL REFERENCES boards(id),
+  title TEXT NOT NULL,
+  created_by INTEGER NOT NULL REFERENCES members(id),
+  last_delivered_at TEXT                      -- for "new since last visit"
+);
+
+CREATE TABLE posts (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES threads(id),
+  author_id INTEGER NOT NULL REFERENCES members(id),
+  body_md TEXT NOT NULL,
+  status TEXT NOT NULL,                       -- 'draft' | 'waiting' | 'delivered' | 'withdrawn'
+  sent_at TEXT,                               -- author pressed Send
+  delivered_at TEXT,                          -- set by the delivery job
+  edited_at TEXT
+);
+
+CREATE TABLE uploads (
+  id INTEGER PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES members(id),
+  post_id INTEGER REFERENCES posts(id),
+  path TEXT NOT NULL,
+  thumb_path TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  full_quality INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE read_marks (
+  member_id INTEGER NOT NULL REFERENCES members(id),
+  thread_id INTEGER NOT NULL REFERENCES threads(id),
+  last_read_post_id INTEGER NOT NULL,
+  PRIMARY KEY (member_id, thread_id)
+);
+
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,                       -- delivery slots, hold time, limits
+  value TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE posts_fts USING fts5(body_md, content='posts', content_rowid='id');
+```
+
+Sessions and magic-link tokens can live in a small extra table or in signed cookies; that choice can wait until implementation.
+
+## Architecture and tech stack
+
+The whole forum is one self-contained binary and one SQLite file on a small server. Only outgoing mail and backups leave the machine.
+
+*Diagram: One binary and one SQLite file run the whole forum (architecture · one server, three outside services)*
+
+The delivery job runs inside the binary at each delivery slot, marking waiting posts as delivered; the digest mailer then sends them out. Backups stream from the data directory to S3.
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| Language | Rust (decided, see Decisions) | Single static binary, low memory, easy cross-compiling |
+| Pages | Server-rendered HTML, minimal JavaScript | Fast on old phones, works without a build step, nothing to break |
+| Database | SQLite in WAL mode, FTS5 for search | Zero administration; one file to back up |
+| Scheduling | In-process timer for delivery slots and digests | No cron or queue service to run |
+| Markdown | A CommonMark library with HTML sanitising | Safe rendering of member posts |
+| Sign-in | Email magic links, passkeys later | No passwords stored |
+| Assets | Templates, CSS and migrations embedded in the binary | Deploy = copy one file |
+| Licence | AGPL-3.0 | Hosted forks must share their changes |
+
+## Deployment, operations and backups
+
+The reference deployment is the smallest UpCloud Starter server (1 core, 1 GB RAM, 10 GB disk, about €3/month), with backups going to AWS S3. That is ample for 100 members of a text-first forum.
+
+**Server**
+
+- Debian or Ubuntu, the app as a systemd service under its own user; a Docker Compose file as an alternative
+- Caddy in front for automatic HTTPS (or the app’s built-in Let’s Encrypt support, to keep it to one process)
+- Data directory: `forum.db`, `uploads/`, `config.toml`
+- Upgrades: replace the binary and restart; schema migrations are embedded and run at startup
+
+**Email**
+
+- Outgoing: any SMTP relay (UpCloud does not need to run a mail server)
+- Incoming replies: the app polls one IMAP mailbox and matches replies by a per-member, per-thread address token
+
+**Backups to S3** (region eu-north-1, Stockholm)
+
+| What | Tool | When | Retention |
+| --- | --- | --- | --- |
+| SQLite database | Litestream | Continuous; sync interval 1–5 min | Snapshots kept 30 days |
+| Uploads directory | restic, encrypted and deduplicated | Nightly | 7 daily, 4 weekly, 6 monthly |
+| Config file | restic, with the uploads | Nightly | Same as uploads |
+
+- A dedicated IAM user that can only write to the one bucket
+- Bucket versioning on, so a compromised server cannot wipe the backups
+- An S3 lifecycle rule to expire old versions, so costs stay at cents per month
+- The repo ships `litestream.yml`, a restic systemd timer, and a `restore.sh` that rebuilds an instance on a fresh server
+- Test the restore on a fresh server before inviting anyone, and again a couple of times a year
+
+## Scope: v0.1 and later
+
+v0.1 is done when about ten friends can use it daily without help, and it can be restored from S3 onto a fresh server.
+
+**v0.1**
+
+- [x] Invite links, magic-link sign-in, member and admin roles
+- [x] Boards, threads, posts in Markdown with preview
+- [x] Delivery slots and minimum hold; waiting posts editable and withdrawable
+- [x] “New since your last visit” front page and per-thread read position
+- [x] Image upload with resize, EXIF stripping and the full-quality option
+- [x] Daily digest email (outgoing only)
+- [x] Admin settings page for slots, hold time and limits
+- [x] Litestream and restic configs, `restore.sh`
+- [ ] A tested restore onto a fresh server (needs a real server and bucket)
+- [x] README with a 30-minute deployment guide; AGPL-3.0 licence
+
+Also in v0.1, pulled forward from Later because they were small: weekly digests, the posts-per-thread-per-day cap, invite quotas and the admin's invite tree view.
+
+**Later**
+
+- Reply by email (IMAP polling)
+- Full-text search
+- Weekly digest and per-thread mute or follow
+- Optional posts-per-thread-per-day cap
+- Passkeys
+- Invite tree view and invite quotas
+- Data export for members (their own posts as Markdown) and for admins (whole instance)
+- Finnish and other translations
+
+## Open questions
+
+All of these were answered while building v0.1. See “Decisions” below.
+
+- **Name.** The project and its repository need a name.
+- **Language.** Go or Rust? Go gives faster iteration and simple cross-compiling; Rust gives stronger guarantees. Either works at this scale.
+- **Delivery slots.** Are two slots a day right, or should the default be slower (once a day) or faster (four times)?
+- **Editing after delivery.** Allow it freely with an “edited” mark, or only within a time window?
+- **HEIC support.** Decoding iPhone photos needs libheif, which complicates a single static binary. Convert in the browser instead?
+- **Leaving members.** When someone leaves, do their posts stay, become anonymous, or get deleted by default?
+- **Federation.** Should two friend groups ever be able to link instances, or is each instance an island for good?
+
+## Decisions
+
+Made while building v0.1 (December 2026). Each can be revisited; this records why things are the way they are.
+
+- **Name: Slowpost.** After the repository.
+- **Language: Rust.** One static musl binary, low memory on a 1 GB server, and the same stack as the author's other small services (axum, maud, sqlx). No Node, no build step for the pages.
+- **Delivery slots: 07:00 and 18:00 by default.** Each instance changes them on the settings page (1–4 a day). A post that misses a slot because the server was down goes out on the next scheduler tick, not at the next slot.
+- **Editing after delivery: allowed at any time, marked “edited”.** Editing a waiting post leaves no mark: nobody has seen it.
+- **Withdrawing returns a post to drafts** rather than deleting it. If the member already has a reply draft in that thread, the two are merged, so no text is lost.
+- **HEIC: not decoded.** libheif would break the single static binary. The upload field accepts only JPEG, PNG and WebP, which makes iPhones convert photos to JPEG as they upload. A HEIC file that gets through anyway is refused with instructions.
+- **Image formats.** Resized images become JPEG at quality 82, or lossless WebP if they have real transparency (the encoder in the pure-Rust image library has no lossy WebP). Full-quality originals keep their format and pixels. Their metadata is removed byte by byte, keeping only what colour needs (ICC profiles). A JPEG’s orientation goes back in as a one-tag EXIF block, so portrait photos stay upright.
+- **Leaving members: posts stay** under their name. Removing a member signs them out and cancels their open invites. On request, an admin can delete all their posts. Each delivered post leaves a “deleted” placeholder, and undelivered ones simply go.
+- **Federation: not now.** Each instance is an island. Nothing in the design rules out linking later.
+- **Sign-in links need a button press.** Opening the emailed link shows a page with a Sign in button, and only the POST spends the link. Mail scanners that fetch every link would otherwise burn it.
+- **Joining confirms the address first.** The invite page asks for a name and an email address. The member row is created only when the emailed confirmation link is used.
+- **CSRF: browser fetch metadata, not tokens.** State-changing requests are refused when `Sec-Fetch-Site` (or, failing that, `Origin`) says they came from another site, on top of SameSite=Lax cookies. Plain HTML forms keep working without JavaScript.
+- **Digests skip what you’ve already read** on the site, as well as your own posts. A failed send keeps the member’s place, so the next digest carries the posts.
+- **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
+
+Schema differences from the sketch above:
+
+- `posts.seq`: a counter set at delivery. Read positions (`read_marks.last_read_seq`) and digests track seqs, because post ids follow drafting order and a post drafted early can be delivered late.
+- `posts.status` has `deleted`; there is no `withdrawn` (withdrawn posts are drafts again). A partial unique index allows one reply draft per member per thread.
+- `members` gains `last_digest_seq`, `joined_seq` and a `removed` status; `invites` gains `role`, `created_at` and `revoked_at`, and `created_by` may be NULL for the command-line invite that makes the first admin.
+- `login_tokens` and `sessions` tables (the “can wait until implementation” question): tokens and session ids are stored only as SHA-256 hashes.
+- `uploads` records MIME types and dimensions; `threads` records `created_at` and `last_seq`.
+- No `posts_fts` yet: full-text search is in “Later”.

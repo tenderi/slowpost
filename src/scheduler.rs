@@ -1,0 +1,33 @@
+//! The background loop inside the binary: delivers waiting posts when their
+//! slot comes, sends digests, and tidies expired links. No cron, no queue.
+
+use crate::service::{App, auth, digest, posts};
+use std::time::Duration;
+
+pub const TICK: Duration = Duration::from_secs(20);
+
+/// One tick's work. Delivery runs before the digest, so posts delivered at
+/// the digest's own time are in it.
+pub async fn tick(app: &App) -> anyhow::Result<()> {
+    let now = app.now();
+    let delivered = posts::deliver_due(app, now).await?;
+    if delivered > 0 {
+        tracing::info!("delivered {delivered} post(s)");
+    }
+    if let Some(n) = digest::run_if_due(app, now).await? {
+        tracing::info!("digest run: {n} email(s) sent");
+    }
+    auth::cleanup(app, now).await?;
+    Ok(())
+}
+
+pub async fn run(app: App) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if let Err(e) = tick(&app).await {
+            tracing::error!("scheduler tick failed: {e:#}");
+        }
+    }
+}

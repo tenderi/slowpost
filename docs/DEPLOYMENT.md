@@ -1,0 +1,161 @@
+# Deploying Slowpost
+
+This guide runs one forum on a small Debian or Ubuntu server, with HTTPS from Caddy, email through an SMTP relay, and backups to Amazon S3. It should take about 30 minutes plus DNS propagation.
+
+The reference server is the smallest UpCloud plan (1 core, 1 GB RAM, 10 GB disk). Any provider works.
+
+## What you need
+
+- A server running Debian 12+ or Ubuntu 24.04+, with SSH access as root.
+- A domain name, with an A (and AAAA) record pointing at the server, e.g. `forum.example.org`.
+- An SMTP relay account: Amazon SES, Mailgun, Postmark, or your own mail provider's SMTP. The server doesn't run a mail server.
+- For backups, an AWS account (or any S3-compatible storage).
+
+## 1. Install the forum
+
+Download the release archive (`slowpost-x86_64-linux.tar.gz`) from the project's Releases page to the server, then:
+
+```sh
+tar xzf slowpost-x86_64-linux.tar.gz
+cd slowpost
+./deploy/install.sh ./slowpost forum.example.org
+```
+
+The script creates a `slowpost` system user and installs the binary to `/usr/local/bin/slowpost`. It writes `/var/lib/slowpost/config.toml` from the example, and starts the `slowpost` systemd service, which listens on `127.0.0.1:8080`.
+
+Everything the forum keeps lives in `/var/lib/slowpost`:
+
+| Path | What |
+| --- | --- |
+| `config.toml` | Address, time zone, mail relay (mode 600: it holds the SMTP password) |
+| `forum.db` | The database (SQLite, WAL mode) |
+| `uploads/` | Images, by month |
+
+## 2. Configure email and the time zone
+
+Edit `/var/lib/slowpost/config.toml`:
+
+```toml
+base_url = "https://forum.example.org"
+listen = "127.0.0.1:8080"
+timezone = "Europe/Helsinki"     # delivery times and digests follow this
+
+[mail]
+from = "Our forum <forum@example.org>"
+smtp_host = "email-smtp.eu-north-1.amazonaws.com"
+smtp_port = 587
+security = "starttls"
+smtp_username = "..."
+smtp_password = "..."
+```
+
+If you'd rather keep the password out of the file, put `SLOWPOST_SMTP_PASSWORD=...` in `/etc/slowpost/env` (mode 600) instead. Then:
+
+```sh
+systemctl restart slowpost
+sudo -u slowpost slowpost --config /var/lib/slowpost/config.toml test-email you@example.org
+```
+
+For mail to arrive rather than land in spam, the sending domain needs SPF and DKIM records; your relay's setup guide covers them.
+
+## 3. HTTPS with Caddy
+
+```sh
+apt install caddy
+cp deploy/Caddyfile /etc/caddy/Caddyfile      # change forum.example.org to your domain
+systemctl reload caddy
+```
+
+Caddy gets and renews the certificate by itself. Open `https://forum.example.org`: you should see the sign-in page.
+
+Firewall: only 22, 80 and 443 need to be open. Slowpost itself listens on localhost only.
+
+## 4. Become the first member
+
+```sh
+sudo -u slowpost slowpost --config /var/lib/slowpost/config.toml invite --admin
+```
+
+Open the printed link, choose a name and give your email address, then confirm from your inbox. As an admin:
+
+1. **Admin → Boards**: create a few boards ("General", "Food", "Games"). Keep them few.
+2. **Admin → Settings**: name the forum, write the About page (the community's norms), check the delivery times.
+3. **Invite** your friends. Each invite link works once, for 7 days; send it however you like.
+
+## 5. Backups to S3
+
+Two tools, both from Debian/Ubuntu packages or their release pages:
+
+- **Litestream** streams every database change to S3 within a minute.
+- **restic** backs up images and the config file nightly, encrypted and deduplicated.
+
+### The bucket
+
+In the AWS console (or with the CLI), region `eu-north-1` (Stockholm):
+
+1. Create a bucket, e.g. `slowpost-backups-yourname`. Block all public access (the default).
+2. Turn on **versioning**. A compromised server can then only add new versions, never destroy old ones.
+3. Add the lifecycle rule from `deploy/s3-lifecycle.json`, which expires old versions after 30 days so costs stay at cents a month:
+   `aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://deploy/s3-lifecycle.json`
+4. Create an IAM user for the server with the policy in `deploy/iam-policy.json` (replace `YOUR-BUCKET`). It can read and write objects but can't delete old versions or change the bucket. Make an access key for it.
+
+### Litestream (database)
+
+```sh
+# install: https://litestream.io/install/debian/
+cp deploy/litestream.yml /etc/litestream.yml          # set the bucket name
+cat > /etc/default/litestream <<'EOF'
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+EOF
+chmod 600 /etc/default/litestream
+systemctl enable --now litestream
+journalctl -u litestream -n 20                         # look for "replicating to"
+```
+
+The config in `deploy/` uses the classic Litestream YAML (`replicas:` with `retention`). If you install a newer major version, check its docs for renamed keys.
+
+### restic (images and config)
+
+```sh
+apt install restic
+openssl rand -base64 32 > /etc/slowpost/restic.password && chmod 600 /etc/slowpost/restic.password
+cp deploy/restic.env.example /etc/slowpost/restic.env && chmod 600 /etc/slowpost/restic.env   # fill it in
+set -a; . /etc/slowpost/restic.env; set +a
+restic init
+cp deploy/slowpost-backup.service deploy/slowpost-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now slowpost-backup.timer
+systemctl start slowpost-backup.service && journalctl -u slowpost-backup -n 20
+```
+
+**Store a copy of `restic.password`, `restic.env`, `/etc/default/litestream` and `litestream.yml` somewhere off the server** (a password manager is fine). Without the restic password the image backups can't be decrypted.
+
+Retention: database snapshots for 30 days (Litestream), and images and config as 7 daily, 4 weekly and 6 monthly snapshots (restic).
+
+### Test the restore before inviting anyone
+
+Do this on a second, throwaway server, and again a couple of times a year:
+
+1. Run `deploy/install.sh` there (any domain will do).
+2. Install litestream and restic, and copy in the four files you saved above.
+3. Run `./deploy/restore.sh --force`.
+4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there.
+
+The same steps rebuild the real forum if its server is ever lost. Afterwards, move the DNS record to the new server.
+
+## Upgrading
+
+Download the new release and run `./deploy/install.sh ./slowpost forum.example.org` again. It replaces the binary and restarts the service, and keeps the config. Database migrations run on start. Back up first if you're cautious: `litestream` already has the database, and `systemctl start slowpost-backup` covers the rest.
+
+## Operations
+
+- **Logs:** `journalctl -u slowpost`. Without a `[mail]` section, sign-in links show up here.
+- **Health:** `curl http://127.0.0.1:8080/healthz` prints `ok`.
+- **Storage:** Admin → Settings shows total image storage; set a per-member quota there if needed.
+- **A member lost access to their email:** an admin can't change addresses from the web yet. Invite them again with the new address, and suspend the old account.
+- **An announcement now** ("the server moves tonight"): write it as an admin, send it, then press **Deliver now** on the waiting post.
+
+## Running without Caddy
+
+`listen = "unix:/run/slowpost/web.sock"` serves on a Unix socket, which suits an existing reverse proxy. Add `RuntimeDirectory=slowpost` to the unit so systemd creates `/run/slowpost`.

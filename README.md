@@ -1,0 +1,57 @@
+# Slowpost
+
+A small, self-hosted forum for a closed circle of friends, built for slow conversation instead of instant messaging.
+
+- **Slow by design.** Posts are delivered together at fixed times of day (07:00 and 18:00 by default), not the moment they're written. Until then they can still be edited or withdrawn.
+- **Humans only.** Members join by invitation, and the forum remembers who vouched for whom.
+- **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
+- **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up.
+- **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
+- **Easy to run.** One binary, one SQLite file and one config file. Backups go to S3.
+
+Sized for 10–100 members on the smallest cloud server you can buy. `docs/DESIGN.md` explains why it works this way.
+
+## Try it locally
+
+```sh
+cargo build --release
+cp config.example.toml config.toml      # base_url = "http://127.0.0.1:8080" for local use
+./target/release/slowpost invite --admin   # prints a one-time link
+./target/release/slowpost serve
+```
+
+Open the invite link, choose a name and give an email address. With no `[mail]` section in the config, the confirmation link is printed in the server log instead of sent.
+
+## Run it for real
+
+The [deployment guide](docs/DEPLOYMENT.md) covers a fresh Debian or Ubuntu server in about 30 minutes: HTTPS with Caddy, email through any SMTP relay, and continuous backups to S3.
+
+## Commands
+
+```
+slowpost [--config <file>] serve                 run the forum (default)
+slowpost [--config <file>] invite [--admin]      print a single-use invite link
+slowpost [--config <file>] test-email <address>  check the mail relay
+slowpost [--config <file>] check-config          print what the config says
+slowpost [--config <file>] migrate               create or update the database
+```
+
+## Development
+
+```sh
+cargo test                                  # in-memory SQLite, a fake mailer and a fake clock
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+The code is in layers:
+
+- `src/domain/` is pure code: the delivery schedule, Markdown rendering and sanitising, image metadata stripping, and validation.
+- `src/service/` makes every state change, taking the time as a parameter.
+- `src/web/` holds the server-rendered pages (maud) and a little optional JavaScript (`static/app.js`). Every page works without the script.
+
+Schema changes go in a new `migrations/000N_*.sql`. Never edit a migration that has already been released.
+
+## Licence
+
+AGPL-3.0. If you run a modified version for others, share your changes.

@@ -1,0 +1,240 @@
+//! The instance's config file (`config.toml`). It holds what the machine needs
+//! to know: where to listen, the public address, the time zone and the mail
+//! relay. Everything a community might want to tune lives in the admin
+//! settings page instead (see `service::settings`).
+
+use anyhow::{Context, bail};
+use chrono_tz::Tz;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Public address without a trailing slash, e.g. `https://forum.example.org`.
+    pub base_url: String,
+    /// `127.0.0.1:8080`, or `unix:/run/slowpost/web.sock`.
+    pub listen: String,
+    /// Delivery slots and digest times are in this zone.
+    pub tz: Tz,
+    /// Holds `forum.db` and `uploads/`.
+    pub data_dir: PathBuf,
+    /// No mail section: links are written to the log instead of sent.
+    pub mail: Option<MailConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MailConfig {
+    pub from: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub security: Security,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// Implicit TLS, usually port 465.
+    Tls,
+    /// STARTTLS, usually port 587.
+    Starttls,
+    /// Plain text. Only for a relay on the same machine.
+    None,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    base_url: String,
+    #[serde(default = "default_listen")]
+    listen: String,
+    #[serde(default = "default_tz")]
+    timezone: String,
+    data_dir: Option<PathBuf>,
+    mail: Option<MailFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailFile {
+    from: String,
+    smtp_host: String,
+    smtp_port: Option<u16>,
+    #[serde(default)]
+    smtp_username: String,
+    #[serde(default)]
+    smtp_password: String,
+    #[serde(default = "default_security")]
+    security: Security,
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:8080".into()
+}
+fn default_tz() -> String {
+    "UTC".into()
+}
+fn default_security() -> Security {
+    Security::Starttls
+}
+
+impl Config {
+    /// Reads `path`. A relative `data_dir` is taken from the file's folder, and
+    /// so is the default (the folder itself). `SLOWPOST_SMTP_PASSWORD`, when
+    /// set, overrides the password in the file.
+    pub fn load(path: &Path) -> anyhow::Result<Config> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let base = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Self::parse(&text, base, std::env::var("SLOWPOST_SMTP_PASSWORD").ok())
+            .with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn parse(text: &str, base: &Path, password_env: Option<String>) -> anyhow::Result<Config> {
+        let f: File = toml::from_str(text)?;
+        let base_url = f.base_url.trim_end_matches('/').to_string();
+        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+            bail!("base_url must start with https:// (or http:// for testing)");
+        }
+        let tz: Tz = f
+            .timezone
+            .parse()
+            .map_err(|_| anyhow::anyhow!("unknown timezone '{}'", f.timezone))?;
+        let data_dir = match f.data_dir {
+            Some(d) if d.is_absolute() => d,
+            Some(d) => base.join(d),
+            None => base.to_path_buf(),
+        };
+        let mail = match f.mail {
+            None => None,
+            Some(m) if m.smtp_host.trim().is_empty() => None,
+            Some(m) => {
+                if !m.from.contains('@') {
+                    bail!("mail.from needs an address, e.g. \"Forum <forum@example.org>\"");
+                }
+                Some(MailConfig {
+                    smtp_port: m.smtp_port.unwrap_or(match m.security {
+                        Security::Tls => 465,
+                        Security::Starttls => 587,
+                        Security::None => 25,
+                    }),
+                    from: m.from,
+                    smtp_host: m.smtp_host,
+                    smtp_username: m.smtp_username,
+                    smtp_password: password_env
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or(m.smtp_password),
+                    security: m.security,
+                })
+            }
+        };
+        Ok(Config {
+            base_url,
+            listen: f.listen,
+            tz,
+            data_dir,
+            mail,
+        })
+    }
+
+    pub fn for_tests(data_dir: PathBuf) -> Config {
+        Config {
+            base_url: "http://forum.test".into(),
+            listen: "127.0.0.1:0".into(),
+            tz: chrono_tz::Europe::Helsinki,
+            data_dir,
+            mail: None,
+        }
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("forum.db")
+    }
+
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.data_dir.join("uploads")
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url)
+    }
+
+    pub fn https(&self) -> bool {
+        self.base_url.starts_with("https://")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_file() {
+        let c = Config::parse(
+            "base_url = \"https://f.example/\"",
+            Path::new("/srv/f"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.base_url, "https://f.example");
+        assert_eq!(c.listen, "127.0.0.1:8080");
+        assert_eq!(c.tz, chrono_tz::UTC);
+        assert_eq!(c.data_dir, PathBuf::from("/srv/f"));
+        assert_eq!(c.db_path(), PathBuf::from("/srv/f/forum.db"));
+        assert!(c.mail.is_none());
+        assert!(c.https());
+        assert_eq!(c.url("/t/1"), "https://f.example/t/1");
+    }
+
+    #[test]
+    fn full_file_and_env_password() {
+        let text = r#"
+            base_url = "http://localhost:8080"
+            listen = "unix:/run/slowpost/web.sock"
+            timezone = "Europe/Helsinki"
+            data_dir = "data"
+            [mail]
+            from = "Forum <forum@example.org>"
+            smtp_host = "smtp.example.org"
+            smtp_username = "forum"
+            smtp_password = "from-file"
+            security = "tls"
+        "#;
+        let c = Config::parse(text, Path::new("/etc/slowpost"), Some("from-env".into())).unwrap();
+        assert_eq!(c.tz, chrono_tz::Europe::Helsinki);
+        assert_eq!(c.data_dir, PathBuf::from("/etc/slowpost/data"));
+        let m = c.mail.unwrap();
+        assert_eq!(m.smtp_port, 465);
+        assert_eq!(m.smtp_password, "from-env");
+        assert_eq!(m.security, Security::Tls);
+        assert!(!Config::for_tests(PathBuf::new()).https());
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        let base = Path::new(".");
+        assert!(Config::parse("base_url = \"forum.example\"", base, None).is_err());
+        assert!(
+            Config::parse(
+                "base_url = \"https://a\"\ntimezone = \"Mars/Olympus\"",
+                base,
+                None
+            )
+            .is_err()
+        );
+        assert!(Config::parse("base_url = \"https://a\"\nport = 1", base, None).is_err());
+        let no_addr = "base_url = \"https://a\"\n[mail]\nfrom = \"Forum\"\nsmtp_host = \"h\"";
+        assert!(Config::parse(no_addr, base, None).is_err());
+        let empty_host = "base_url = \"https://a\"\n[mail]\nfrom = \"x\"\nsmtp_host = \"\"";
+        assert!(
+            Config::parse(empty_host, base, None)
+                .unwrap()
+                .mail
+                .is_none()
+        );
+    }
+}

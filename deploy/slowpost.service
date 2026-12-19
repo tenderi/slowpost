@@ -1,0 +1,35 @@
+[Unit]
+Description=Slowpost forum
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=slowpost
+Group=slowpost
+ExecStart=/usr/local/bin/slowpost --config /var/lib/slowpost/config.toml serve
+Restart=always
+RestartSec=5
+# Optional: SLOWPOST_SMTP_PASSWORD=... and RUST_LOG=info
+EnvironmentFile=-/etc/slowpost/env
+
+# Hardening: the app needs its data folder and the network, nothing else.
+StateDirectory=slowpost
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

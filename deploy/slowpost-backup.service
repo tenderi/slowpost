@@ -1,0 +1,12 @@
+[Unit]
+Description=Slowpost: back up uploads and config to S3 with restic
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/slowpost/restic.env
+ExecStart=/usr/bin/restic backup --tag slowpost /var/lib/slowpost/uploads /var/lib/slowpost/config.toml
+ExecStart=/usr/bin/restic forget --tag slowpost --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+Nice=10
+IOSchedulingClass=idle

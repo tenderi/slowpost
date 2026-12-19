@@ -1,0 +1,164 @@
+//! Members, their profiles, and what admins can do to them.
+
+use super::{App, AppError, Result, forbidden, invalid};
+use crate::domain::text;
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Member {
+    pub id: i64,
+    pub email: String,
+    pub display_name: String,
+    pub bio: String,
+    pub avatar_upload_id: Option<i64>,
+    pub role: String,
+    pub invited_by: Option<i64>,
+    pub digest: String,
+    pub status: String,
+    pub last_digest_seq: i64,
+    pub joined_seq: i64,
+    pub created_at: String,
+}
+
+impl Member {
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
+macro_rules! cols {
+    () => {
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, status, last_digest_seq, joined_seq, created_at"
+    };
+}
+
+pub async fn get(app: &App, id: i64) -> Result<Member> {
+    sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+pub async fn by_email(app: &App, email: &str) -> Result<Option<Member>> {
+    Ok(
+        sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE email = ?"))
+            .bind(email.trim())
+            .fetch_optional(&app.db)
+            .await?,
+    )
+}
+
+/// Everyone, active members first, then by name.
+pub async fn list(app: &App) -> Result<Vec<Member>> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM members ORDER BY status = 'active' DESC, display_name COLLATE NOCASE, id"
+    ))
+    .fetch_all(&app.db)
+    .await?)
+}
+
+pub async fn update_profile(
+    app: &App,
+    me: &Member,
+    display_name: &str,
+    bio: &str,
+    digest: &str,
+) -> Result<Member> {
+    let name = text::display_name(display_name).map_err(AppError::Invalid)?;
+    let bio = text::bio(bio).map_err(AppError::Invalid)?;
+    if !matches!(digest, "daily" | "weekly" | "off") {
+        return invalid("Choose daily, weekly or no digest.");
+    }
+    sqlx::query("UPDATE members SET display_name = ?, bio = ?, digest = ? WHERE id = ?")
+        .bind(name)
+        .bind(bio)
+        .bind(digest)
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    get(app, me.id).await
+}
+
+pub async fn set_avatar(app: &App, me: &Member, upload_id: Option<i64>) -> Result<()> {
+    let old = me.avatar_upload_id;
+    sqlx::query("UPDATE members SET avatar_upload_id = ? WHERE id = ?")
+        .bind(upload_id)
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    if let Some(old) = old.filter(|o| Some(*o) != upload_id) {
+        super::uploads::delete(app, old).await?;
+    }
+    Ok(())
+}
+
+async fn active_admins(app: &App) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM members WHERE role = 'admin' AND status = 'active'",
+    )
+    .fetch_one(&app.db)
+    .await?)
+}
+
+/// Suspend, reactivate or remove a member. Suspended and removed members are
+/// signed out at once; their posts stay.
+pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str) -> Result<()> {
+    if !admin.is_admin() {
+        return forbidden("Only admins can do that.");
+    }
+    if !matches!(status, "active" | "suspended" | "removed") {
+        return invalid("Unknown status.");
+    }
+    if target_id == admin.id {
+        return invalid("You can't change your own status.");
+    }
+    let target = get(app, target_id).await?;
+    if target.is_admin() && status != "active" && active_admins(app).await? <= 1 {
+        return invalid("The forum needs at least one active admin.");
+    }
+    sqlx::query("UPDATE members SET status = ? WHERE id = ?")
+        .bind(status)
+        .bind(target_id)
+        .execute(&app.db)
+        .await?;
+    if status != "active" {
+        sqlx::query("DELETE FROM sessions WHERE member_id = ?")
+            .bind(target_id)
+            .execute(&app.db)
+            .await?;
+        // Their open invites die with their access.
+        sqlx::query(
+            "UPDATE invites SET revoked_at = ? WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL",
+        )
+        .bind(crate::db::ts(app.now()))
+        .bind(target_id)
+        .execute(&app.db)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> Result<()> {
+    if !admin.is_admin() {
+        return forbidden("Only admins can do that.");
+    }
+    if !matches!(role, "member" | "admin") {
+        return invalid("Unknown role.");
+    }
+    let target = get(app, target_id).await?;
+    if target.is_admin() && role == "member" && active_admins(app).await? <= 1 {
+        return invalid("The forum needs at least one active admin.");
+    }
+    sqlx::query("UPDATE members SET role = ? WHERE id = ?")
+        .bind(role)
+        .bind(target_id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}

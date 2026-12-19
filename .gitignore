@@ -1,0 +1,7 @@
+/target
+/var
+config.toml
+*.db
+*.db-wal
+*.db-shm
+/uploads

@@ -1,0 +1,27 @@
+# Slowpost config. Copy to config.toml next to where the data should live
+# (forum.db and uploads/ go in the same folder unless data_dir says otherwise).
+# Everything a community tunes (delivery times, limits, the About page) is on
+# the admin settings page, not here.
+
+# The address members use, without a trailing slash.
+base_url = "https://forum.example.org"
+
+# Where to listen. Keep it on 127.0.0.1 behind Caddy (or another proxy).
+# A Unix socket works too: listen = "unix:/run/slowpost/web.sock"
+listen = "127.0.0.1:8080"
+
+# Delivery slots and digests follow this time zone.
+timezone = "Europe/Helsinki"
+
+# data_dir = "/var/lib/slowpost"
+
+# Outgoing mail for sign-in links and digests. Any SMTP relay works (Amazon
+# SES, Mailgun, Fastmail, your mail host). Without this section, emails are
+# written to the log instead, which is enough to try things out.
+#[mail]
+#from = "Our forum <forum@example.org>"
+#smtp_host = "email-smtp.eu-north-1.amazonaws.com"
+#smtp_port = 587
+#security = "starttls"        # "tls" (port 465), "starttls" (587) or "none"
+#smtp_username = "..."
+#smtp_password = "..."        # or set SLOWPOST_SMTP_PASSWORD in the environment

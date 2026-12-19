@@ -29,7 +29,7 @@ async fn site(app: &App) -> String {
         .unwrap_or_else(|_| "Slowpost".into())
 }
 
-fn login_form(email: &str, error: Option<&str>) -> maud::Markup {
+fn login_form(email: &str, error: Option<&str>) -> maud::Html {
     html! {
         @if let Some(e) = error { p.errors role="alert" { (e) } }
         form.stack method="post" action="/login" {
@@ -142,7 +142,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
     ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
 }
 
-fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Markup {
+fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Html {
     html! {
         @if let Some(e) = error { p.errors role="alert" { (e) } }
         form.stack method="post" action={"/invite/" (token)} {

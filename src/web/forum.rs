@@ -12,7 +12,7 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 
 pub fn routes() -> Router<App> {
@@ -85,7 +85,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     Ok(cx.page("New", "new", &flash, body))
 }
 
-fn board_list(summaries: &[boards::BoardSummary]) -> Markup {
+fn board_list(summaries: &[boards::BoardSummary]) -> Html {
     html! {
         @if summaries.is_empty() {
             p.muted { "There are no boards yet. An admin can create them under Admin → Boards." }
@@ -317,7 +317,7 @@ async fn thread(
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
 }
 
-fn pref_form(thread_id: i64, pref: prefs::Mode) -> Markup {
+fn pref_form(thread_id: i64, pref: prefs::Mode) -> Html {
     let opt = |m: prefs::Mode, label: &str, hint: &str| {
         html! {
             button type="submit" name="mode" value=(m.as_str()) class=[(pref == m).then_some("on")] title=(hint) aria-pressed=(pref == m) { (label) }
@@ -918,7 +918,7 @@ fn snippet_text(s: &str) -> String {
 }
 
 /// A snippet with \x02…\x03 around matches, as HTML with <mark>.
-fn snippet(s: &str) -> Markup {
+fn snippet(s: &str) -> Html {
     let cleaned = snippet_text(s);
     let mut parts: Vec<(String, bool)> = Vec::new();
     let mut hit = false;

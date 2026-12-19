@@ -6,9 +6,9 @@ use crate::service::members::Member;
 use crate::service::posts::PostView;
 use chrono::{DateTime, Datelike, Utc};
 use chrono_tz::Tz;
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 
-fn head(title: &str, site: &str) -> Markup {
+fn head(title: &str, site: &str) -> Html {
     html! {
         head {
             meta charset="utf-8";
@@ -40,7 +40,7 @@ pub struct Frame<'a> {
     pub search: &'a str,
 }
 
-pub fn page(title: &str, f: Frame<'_>, body: Markup) -> Markup {
+pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
     let link = |href: &str, label: &str, key: &str| {
         html! { a href=(href) class=[(f.active == key).then_some("on")] { (label) } }
     };
@@ -131,7 +131,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Markup) -> Markup {
     }
 }
 
-fn shortcuts_help() -> Markup {
+fn shortcuts_help() -> Html {
     html! {
         dialog #shortcuts {
             h2 { "Keyboard shortcuts" }
@@ -153,14 +153,14 @@ fn shortcuts_help() -> Markup {
     }
 }
 
-pub fn bare(title: &str, body: Markup) -> Markup {
+pub fn bare(title: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" { (head(title, "Slowpost")) body.bare { (body) } }
     }
 }
 
-pub fn bare_site(title: &str, site: &str, body: Markup) -> Markup {
+pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" { (head(title, site)) body.bare { (body) } }
@@ -190,7 +190,7 @@ pub fn slot_label(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
     }
 }
 
-pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Markup {
+pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Html {
     match upload {
         Some(id) => html! { img class={"avatar " (size)} src={"/uploads/" (id)} alt=""; },
         None => {
@@ -204,8 +204,8 @@ pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Markup {
     }
 }
 
-pub fn render_body(md: &str) -> Markup {
-    PreEscaped(markdown::render(md, Target::Web))
+pub fn render_body(md: &str) -> Html {
+    Html::from_already_escaped(markdown::render(md, Target::Web))
 }
 
 /// Who may do what to a post on the thread page.
@@ -215,7 +215,7 @@ pub struct PostCtx<'a> {
     pub tz: Tz,
 }
 
-pub fn post(v: &PostView, c: &PostCtx<'_>) -> Markup {
+pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
     let p = &v.post;
     let mine = p.author_id == c.me.id;
     if p.status == "deleted" {
@@ -255,7 +255,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Markup {
     }
 }
 
-pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Markup {
+pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
     let p = &v.post;
     html! {
         article.post.waiting id={"p-" (p.id)} {
@@ -291,7 +291,7 @@ pub struct Composer<'a> {
     pub autosave: bool,
 }
 
-pub fn composer(c: &Composer<'_>) -> Markup {
+pub fn composer(c: &Composer<'_>) -> Html {
     let sending = c.status == "draft" || c.status == "new";
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"

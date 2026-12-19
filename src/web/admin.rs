@@ -9,7 +9,7 @@ use crate::service::{App, AppError, auth, boards, members, posts, uploads};
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
 use axum::routing::{get, post};
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -36,7 +36,7 @@ pub fn routes() -> Router<App> {
         )
 }
 
-fn tabs(active: &str) -> Markup {
+fn tabs(active: &str) -> Html {
     let t = |href: &str, label: &str, key: &str| {
         html! {
             a href=(href) class=[(active == key).then_some("on")] { (label) }
@@ -56,7 +56,7 @@ fn mb(bytes: i64) -> String {
     format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
 }
 
-fn settings_form(s: &Settings, used: i64) -> Markup {
+fn settings_form(s: &Settings, used: i64) -> Html {
     let num = |name: &str, label: &str, hint: &str, v: i64| {
         html! {
             label { (label) " " span.hint { (hint) } input type="number" name=(name) value=(v) min="0"; }

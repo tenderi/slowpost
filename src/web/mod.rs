@@ -347,7 +347,7 @@ impl Ctx {
         self.app.cfg.tz
     }
 
-    pub fn page(&self, title: &str, active: &str, flash: &Flash, body: maud::Markup) -> Response {
+    pub fn page(&self, title: &str, active: &str, flash: &Flash, body: maud::Html) -> Response {
         layout::page(
             title,
             layout::Frame {

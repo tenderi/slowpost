@@ -32,6 +32,8 @@ CREATE TABLE invites (
 -- email address is confirmed before anyone joins.
 CREATE TABLE login_tokens (
   token_hash TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL DEFAULT 'login' CHECK (purpose IN ('login', 'join', 'email')),
+  created_at TEXT NOT NULL DEFAULT '',
   member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
   invite_id INTEGER REFERENCES invites(id),
   email TEXT,
@@ -111,3 +113,41 @@ CREATE TABLE settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Full-text search over post bodies (delivered posts only are shown).
+CREATE VIRTUAL TABLE posts_fts USING fts5(
+  body_md, content='posts', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER posts_fts_ai AFTER INSERT ON posts BEGIN
+  INSERT INTO posts_fts (rowid, body_md) VALUES (new.id, new.body_md);
+END;
+CREATE TRIGGER posts_fts_ad AFTER DELETE ON posts BEGIN
+  INSERT INTO posts_fts (posts_fts, rowid, body_md) VALUES ('delete', old.id, old.body_md);
+END;
+CREATE TRIGGER posts_fts_au AFTER UPDATE OF body_md ON posts BEGIN
+  INSERT INTO posts_fts (posts_fts, rowid, body_md) VALUES ('delete', old.id, old.body_md);
+  INSERT INTO posts_fts (rowid, body_md) VALUES (new.id, new.body_md);
+END;
+
+-- Per-member thread preferences: muted threads stay out of "New" and the
+-- digest; followed threads are emailed after each delivery instead.
+CREATE TABLE thread_prefs (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK (mode IN ('muted', 'followed')),
+  since_seq INTEGER NOT NULL DEFAULT 0,             -- follow emails start after this
+  PRIMARY KEY (member_id, thread_id)
+);
+
+-- Capabilities that ride in email: a member's reply address for a thread,
+-- their new-thread address for a board, and their unsubscribe link. Kept in
+-- the clear so the same address can be put in every email.
+CREATE TABLE email_tokens (
+  token TEXT PRIMARY KEY,
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('reply', 'new', 'unsub')),
+  thread_id INTEGER REFERENCES threads(id) ON DELETE CASCADE,
+  board_id INTEGER REFERENCES boards(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX email_tokens_one ON email_tokens (member_id, kind, COALESCE(thread_id, 0), COALESCE(board_id, 0));

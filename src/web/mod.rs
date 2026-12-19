@@ -96,7 +96,11 @@ impl FromRequestParts<App> for Admin {
 /// another site. Session cookies are also SameSite=Lax; this is the second
 /// lock, and it needs no token in every form.
 async fn cross_origin(req: Request, next: Next) -> Response {
-    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        // One-click unsubscribe (RFC 8058) is POSTed by mail providers; the
+        // token in the path is the whole authorisation.
+        || req.uri().path().starts_with("/unsubscribe/")
+    {
         return next.run(req).await;
     }
     let h = req.headers();
@@ -317,6 +321,11 @@ pub struct Ctx {
     pub settings: crate::service::settings::Settings,
     pub queue: (i64, i64),
     pub now: chrono::DateTime<chrono::Utc>,
+    pub boards: Vec<crate::service::boards::Board>,
+    pub overview: crate::service::posts::Overview,
+    /// Set by board and thread pages to highlight the board in the sidebar.
+    pub board_id: Option<i64>,
+    pub search: String,
 }
 
 impl Ctx {
@@ -324,6 +333,10 @@ impl Ctx {
         Ok(Ctx {
             settings: crate::service::settings::load(app).await?,
             queue: crate::service::posts::queue_counts(app, &me).await?,
+            boards: crate::service::boards::list(app).await?,
+            overview: crate::service::posts::overview(app, &me).await?,
+            board_id: None,
+            search: String::new(),
             now: app.now(),
             app: app.clone(),
             me,
@@ -344,6 +357,15 @@ impl Ctx {
                 notice: flash.notice.as_deref(),
                 error: flash.error.as_deref(),
                 queue: self.queue,
+                boards: &self.boards,
+                overview: &self.overview,
+                next_delivery: layout::slot_label(
+                    crate::domain::schedule::next_slot(self.now, &self.settings.slots, self.tz()),
+                    self.now,
+                    self.tz(),
+                ),
+                board_id: self.board_id,
+                search: &self.search,
             },
             body,
         )

@@ -58,6 +58,21 @@ sudo -u slowpost slowpost --config /var/lib/slowpost/config.toml test-email you@
 
 For mail to arrive rather than land in spam, the sending domain needs SPF and DKIM records; your relay's setup guide covers them.
 
+### Replies by email (optional)
+
+With a mailbox the forum can read, members can answer digests and follow emails directly, and start threads by emailing a board's address (shown at the bottom of each board). Use a mailbox that accepts plus addressing (`forum+anything@example.org` arrives in `forum@example.org`); most providers do. Add:
+
+```toml
+[mail.incoming]
+address = "forum@example.org"
+imap_host = "imap.example.org"
+imap_port = 993
+username = "forum@example.org"
+password = "..."        # or SLOWPOST_IMAP_PASSWORD in /etc/slowpost/env
+```
+
+The forum checks the mailbox every minute over TLS, posts what members sent (only from their own address), answers each with a short confirmation, and deletes handled messages. Give it a mailbox of its own: everything in it is read. `slowpost check-config` shows whether replies are on.
+
 ## 3. HTTPS with Caddy
 
 ```sh

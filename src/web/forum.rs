@@ -6,7 +6,7 @@ use super::{Ctx, Flash, MultiForm, Viewer, WebError, WebResult, go, go_error};
 use crate::domain::markdown;
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, boards};
+use crate::service::{App, AppError, boards, email_tokens, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -24,6 +24,9 @@ pub fn routes() -> Router<App> {
         .route("/b/{slug}/new", get(new_thread_page).post(new_thread))
         .route("/t/{id}", get(thread))
         .route("/t/{id}/reply", post(reply))
+        .route("/t/{id}/pref", post(thread_pref))
+        .route("/t/{id}/admin", post(thread_admin))
+        .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
         .route("/p/{id}/edit", get(edit_page).post(edit))
         .route("/p/{id}/withdraw", post(withdraw))
@@ -135,8 +138,10 @@ async fn board(
     Path(slug): Path<String>,
     Query(q): Query<PageQuery>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    let mut cx = Ctx::new(&app, me).await?;
     let b = boards::by_slug(&app, &slug).await?;
+    cx.board_id = Some(b.id);
+    let board_addr = email_tokens::board_address(&app, &cx.me, b.id).await?;
     let page = q.page.max(0);
     let (rows, more) = posts::board_threads(&app, &cx.me, b.id, page).await?;
     let mut drafts = std::collections::HashMap::new();
@@ -168,6 +173,11 @@ async fn board(
                         None => {
                             a.title href={"/t/" (r.thread.id)} { (r.thread.title) }
                             @if r.unread { " " span.badge.new { "new" } }
+                            @match r.pref {
+                                prefs::Mode::Muted => { " " span.badge { "muted" } }
+                                prefs::Mode::Followed => { " " span.badge { "following" } }
+                                prefs::Mode::Normal => {}
+                            }
                         }
                     }
                     br;
@@ -183,6 +193,12 @@ async fn board(
         nav.pager {
             @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { "← Newer" } }
             @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { "Older →" } }
+        }
+        @if let Some(a) = &board_addr {
+            p.small.muted.email-addr {
+                "Start a thread by email: write to " a href={"mailto:" (a)} { (a) }
+                " from " (cx.me.email) ". The subject becomes the title. This address is yours alone."
+            }
         }
     };
     Ok(cx.page(&b.name, "boards", &flash, body))
@@ -201,8 +217,15 @@ async fn thread(
     Path(id): Path<i64>,
     Query(q): Query<ThreadQuery>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    let mut cx = Ctx::new(&app, me).await?;
     let tp = posts::thread_page(&app, &cx.me, id).await?;
+    cx.board_id = Some(tp.board.id);
+    let pref = prefs::get(&app, &cx.me, tp.thread.id).await?;
+    let reply_addr = if tp.thread.is_delivered() {
+        email_tokens::reply_address(&app, &cx.me, tp.thread.id).await?
+    } else {
+        None
+    };
     if tp.posts.is_empty() && tp.waiting.is_empty() {
         // Only the author's own unsent first draft: that's edited elsewhere.
         if let Some(first) = tp.first_post_id {
@@ -236,7 +259,26 @@ async fn thread(
     };
     let body = html! {
         p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
-        h1 { (tp.thread.title) }
+        div.row.title-row {
+            h1.grow { (tp.thread.title) }
+            @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref)) }
+        }
+        @if cx.me.is_admin() && tp.thread.is_delivered() {
+            details.menu.admin-thread {
+                summary.small { "Admin: rename or move" }
+                div {
+                    form.row method="post" action={"/t/" (tp.thread.id) "/admin"} {
+                        input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label="Title" required;
+                        select name="board_id" aria-label="Board" {
+                            @for b in &cx.boards {
+                                option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
+                            }
+                        }
+                        button type="submit" { "Save" }
+                    }
+                }
+            }
+        }
         div.thread {
             @for v in &tp.posts {
                 @if read_before && Some(v.post.id) == tp.first_unread_id {
@@ -257,6 +299,12 @@ async fn thread(
                     status: "new",
                     autosave: true,
                 }))
+                @if let Some(a) = &reply_addr {
+                    p.small.muted.email-addr {
+                        "Or reply by email: " a href={"mailto:" (a)} { (a) }
+                        " (private to you; mail it from " (cx.me.email) ")"
+                    }
+                }
                 @if let Some(d) = &tp.draft {
                     details.confirm {
                         summary.small { "Discard this draft" }
@@ -267,6 +315,65 @@ async fn thread(
         }
     };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
+}
+
+fn pref_form(thread_id: i64, pref: prefs::Mode) -> Markup {
+    let opt = |m: prefs::Mode, label: &str, hint: &str| {
+        html! {
+            button type="submit" name="mode" value=(m.as_str()) class=[(pref == m).then_some("on")] title=(hint) aria-pressed=(pref == m) { (label) }
+        }
+    };
+    html! {
+        form.segmented method="post" action={"/t/" (thread_id) "/pref"} {
+            (opt(prefs::Mode::Normal, "Normal", "In New and in your digest"))
+            (opt(prefs::Mode::Followed, "Follow", "Email me after each delivery in this thread"))
+            (opt(prefs::Mode::Muted, "Mute", "Keep this thread out of New and the digest"))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PrefForm {
+    mode: String,
+}
+
+async fn thread_pref(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    axum::Form(f): axum::Form<PrefForm>,
+) -> WebResult {
+    let mode = prefs::Mode::parse(&f.mode).ok_or(AppError::Invalid("Unknown choice.".into()))?;
+    prefs::set(&app, &me, id, mode).await?;
+    let notice = match mode {
+        prefs::Mode::Normal => "This thread is back to normal.",
+        prefs::Mode::Followed => {
+            "Following: you'll get an email after each delivery in this thread, and it stays out of your digest."
+        }
+        prefs::Mode::Muted => {
+            "Muted: this thread stays out of New and your digest. You can still open it from its board."
+        }
+    };
+    Ok(go(&format!("/t/{id}"), Some(notice)))
+}
+
+#[derive(Deserialize)]
+struct ThreadAdminForm {
+    title: String,
+    board_id: i64,
+}
+
+async fn thread_admin(
+    State(app): State<App>,
+    super::Admin(me): super::Admin,
+    Path(id): Path<i64>,
+    axum::Form(f): axum::Form<ThreadAdminForm>,
+) -> WebResult {
+    match posts::admin_update_thread(&app, &me, id, &f.title, f.board_id).await {
+        Ok(()) => Ok(go(&format!("/t/{id}"), Some("Thread updated."))),
+        Err(AppError::Invalid(e)) => Ok(go_error(&format!("/t/{id}"), &e)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 async fn permalink(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
@@ -389,8 +496,9 @@ async fn new_thread_page(
     Path(slug): Path<String>,
     Query(flash): Query<Flash>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    let mut cx = Ctx::new(&app, me).await?;
     let b = boards::by_slug(&app, &slug).await?;
+    cx.board_id = Some(b.id);
     let body = html! {
         p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
         h1 { "Start a thread" }
@@ -777,4 +885,132 @@ async fn upload_thumb(
     Path(id): Path<i64>,
 ) -> WebResult {
     serve_upload(&app, &me, id, true).await
+}
+
+// ---------------------------------------------------------------- search
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    page: i64,
+}
+
+/// Markdown punctuation out of a search snippet, lines joined with spaces.
+fn snippet_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for line in s.split('\n') {
+        let t = line
+            .trim_start()
+            .trim_start_matches(['#', '>'])
+            .trim_start();
+        let t = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .unwrap_or(t);
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.extend(t.chars().filter(|c| !matches!(c, '*' | '_' | '`')));
+    }
+    out
+}
+
+/// A snippet with \x02…\x03 around matches, as HTML with <mark>.
+fn snippet(s: &str) -> Markup {
+    let cleaned = snippet_text(s);
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut hit = false;
+    let mut cur = String::new();
+    for c in cleaned.chars() {
+        match c {
+            '\u{2}' | '\u{3}' => {
+                if !cur.is_empty() {
+                    parts.push((std::mem::take(&mut cur), hit));
+                }
+                hit = c == '\u{2}';
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        parts.push((cur, hit));
+    }
+    html! {
+        @for (text, hit) in parts {
+            @if hit { mark { (text) } } @else { (text) }
+        }
+    }
+}
+
+async fn search_page(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Query(q): Query<SearchQuery>,
+) -> WebResult {
+    let mut cx = Ctx::new(&app, me).await?;
+    cx.search = q.q.clone();
+    let page = q.page.max(0);
+    let (hits, more) = search::posts(&app, &cx.me, &q.q, page).await?;
+    let titles = if page == 0 {
+        search::titles(&app, &q.q).await?
+    } else {
+        Vec::new()
+    };
+    let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+    let body = html! {
+        h1 { "Search" }
+        form.row.search-big method="get" action="/search" {
+            input.grow type="search" name="q" value=(q.q) placeholder="Words to find" autofocus;
+            button.primary type="submit" { "Search" }
+        }
+        @if q.q.trim().is_empty() {
+            p.muted { "Search the text of every delivered post. All the words must appear; the ends of words can be left off (" i { "kahv" } " finds " i { "kahvi" } ")." }
+        } @else {
+            @if !titles.is_empty() {
+                h2 { "Threads" }
+                ul.threads {
+                    @for t in &titles {
+                        li { a.title href={"/t/" (t.thread_id)} { (t.title) } " " span.small.muted { "in " (t.board_name) } }
+                    }
+                }
+            }
+            h2 { "Posts" }
+            @if hits.is_empty() { p.muted { "No posts match." } }
+            ul.hits {
+                @for h in &hits {
+                    li {
+                        a.title href={"/p/" (h.post_id)} { (h.thread_title) }
+                        span.small.muted { " · " (h.author_name) ", " (layout::when(crate::db::parse_ts(&h.delivered_at), cx.now, cx.tz())) " · " (h.board_name) }
+                        p.excerpt { (snippet(&h.snippet)) }
+                    }
+                }
+            }
+            nav.pager {
+                @if page > 0 { a href={"/search?q=" (enc(&q.q)) "&page=" (page - 1)} { "← Better matches" } }
+                @if more { a href={"/search?q=" (enc(&q.q)) "&page=" (page + 1)} { "More →" } }
+            }
+        }
+    };
+    let title = if q.q.trim().is_empty() {
+        "Search".to_string()
+    } else {
+        format!("Search: {}", q.q.trim())
+    };
+    Ok(cx.page(&title, "search", &Flash::default(), body))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn snippets_read_as_text() {
+        let s = "- 2 cups red \u{2}lentils\u{3}\n- 1 **onion**\n> quoted";
+        assert_eq!(
+            super::snippet_text(s),
+            "2 cups red \u{2}lentils\u{3} 1 onion quoted"
+        );
+        let html = super::snippet(s).into_string();
+        assert_eq!(html, "2 cups red <mark>lentils</mark> 1 onion quoted");
+    }
 }

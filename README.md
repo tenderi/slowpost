@@ -7,6 +7,8 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
 - **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up.
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
+- **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow, and replies by email if you configure a mailbox.
+- **Yours to take away.** Search everything delivered, and download all you wrote as Markdown whenever you like.
 - **Easy to run.** One binary, one SQLite file and one config file. Backups go to S3.
 
 Sized for 10–100 members on the smallest cloud server you can buy. `docs/DESIGN.md` explains why it works this way.

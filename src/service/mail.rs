@@ -6,12 +6,16 @@ use anyhow::Context;
 use async_trait::async_trait;
 use std::sync::Mutex;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Email {
     pub to: String,
     pub subject: String,
     pub text: String,
     pub html: Option<String>,
+    /// Where replies go, e.g. a thread's reply-by-email address.
+    pub reply_to: Option<String>,
+    /// One-click unsubscribe URL (RFC 8058), for digests and follow emails.
+    pub unsubscribe: Option<String>,
 }
 
 #[async_trait]
@@ -93,10 +97,18 @@ impl Mailer for SmtpMailer {
     async fn send(&self, e: Email) -> anyhow::Result<()> {
         use lettre::AsyncTransport;
         use lettre::message::{MultiPart, SinglePart, header::ContentType};
-        let b = lettre::Message::builder()
+        let mut b = lettre::Message::builder()
             .from(self.from.clone())
             .to(e.to.parse().context("recipient address")?)
             .subject(e.subject);
+        if let Some(r) = &e.reply_to {
+            b = b.reply_to(r.parse().context("reply-to address")?);
+        }
+        if let Some(u) = &e.unsubscribe {
+            b = b
+                .header(ListUnsubscribe(format!("<{u}>")))
+                .header(ListUnsubscribePost);
+        }
         let msg = match e.html {
             Some(html) => b.multipart(
                 MultiPart::alternative()
@@ -118,6 +130,36 @@ impl Mailer for SmtpMailer {
     }
 }
 
+#[derive(Clone)]
+struct ListUnsubscribe(String);
+
+impl lettre::message::header::Header for ListUnsubscribe {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("List-Unsubscribe")
+    }
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(ListUnsubscribe(s.to_string()))
+    }
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), self.0.clone())
+    }
+}
+
+#[derive(Clone)]
+struct ListUnsubscribePost;
+
+impl lettre::message::header::Header for ListUnsubscribePost {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("List-Unsubscribe-Post")
+    }
+    fn parse(_: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(ListUnsubscribePost)
+    }
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), "List-Unsubscribe=One-Click".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +172,7 @@ mod tests {
             smtp_username: "u".into(),
             smtp_password: "p".into(),
             security,
+            incoming: None,
         }
     }
 
@@ -147,7 +190,7 @@ mod tests {
             to: "a@b.c".into(),
             subject: "s".into(),
             text: "t".into(),
-            html: None,
+            ..Default::default()
         };
         f.send(e.clone()).await.unwrap();
         assert_eq!(f.take(), vec![e.clone()]);

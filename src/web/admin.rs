@@ -26,6 +26,8 @@ pub fn routes() -> Router<App> {
         .route("/admin/boards/{id}/down", post(board_down))
         .route("/admin/boards/{id}/delete", post(board_delete))
         .route("/admin/members", get(members_page))
+        .route("/admin/data", get(data_page))
+        .route("/admin/data/prune", post(data_prune))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
         .route(
@@ -45,6 +47,7 @@ fn tabs(active: &str) -> Markup {
             (t("/admin/settings", "Settings", "settings"))
             (t("/admin/boards", "Boards", "boards"))
             (t("/admin/members", "Members", "members"))
+            (t("/admin/data", "Data", "data"))
         }
     }
 }
@@ -329,4 +332,45 @@ async fn member_delete_posts(
             .await
             .map(|n| format!("Deleted {n} post(s).")),
     )
+}
+
+async fn data_page(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let used = crate::service::uploads::storage_used(&app, None).await?;
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM threads WHERE last_delivered_at IS NOT NULL),
+                (SELECT count(*) FROM posts WHERE status = 'delivered'),
+                (SELECT count(*) FROM uploads)",
+    )
+    .fetch_one(&app.db)
+    .await
+    .map_err(crate::service::AppError::from)?;
+    let body = html! {
+        h1 { "Admin" }
+        (tabs("data"))
+        h2 { "This forum in numbers" }
+        p { (counts.0) " threads, " (counts.1) " delivered posts, " (counts.2) " images using " (mb(used)) "." }
+        h2 { "Export" }
+        p { "Every delivered post as Markdown, one file per thread, with the pictures, the member list and the About text." }
+        p { a.button href="/admin/export" download { "Download the whole forum" } }
+        p.small.muted { "Drafts and waiting posts are private to their authors and are not included. For a full backup, use the backups described in the deployment guide." }
+        h2 { "Tidy up images" }
+        p { "Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post." }
+        form method="post" action="/admin/data/prune" { button type="submit" { "Delete unused images" } }
+    };
+    Ok(cx.page("Admin: data", "admin", &flash, body))
+}
+
+async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
+    let n = crate::service::uploads::prune(&app, None).await?;
+    let msg = match n {
+        0 => "No unused images.".to_string(),
+        1 => "Deleted 1 unused image.".to_string(),
+        n => format!("Deleted {n} unused images."),
+    };
+    Ok(go("/admin/data", Some(&msg)))
 }

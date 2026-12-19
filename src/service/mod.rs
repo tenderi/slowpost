@@ -4,9 +4,14 @@
 pub mod auth;
 pub mod boards;
 pub mod digest;
+pub mod email_tokens;
+pub mod export;
+pub mod inbound;
 pub mod mail;
 pub mod members;
 pub mod posts;
+pub mod prefs;
+pub mod search;
 pub mod settings;
 pub mod uploads;
 

@@ -31,6 +31,13 @@ pub struct Frame<'a> {
     pub error: Option<&'a str>,
     /// (drafts, waiting) for the "Yours" link.
     pub queue: (i64, i64),
+    pub boards: &'a [crate::service::boards::Board],
+    pub overview: &'a crate::service::posts::Overview,
+    /// "18:00 today"
+    pub next_delivery: String,
+    /// The board the page is about, highlighted in the sidebar.
+    pub board_id: Option<i64>,
+    pub search: &'a str,
 }
 
 pub fn page(title: &str, f: Frame<'_>, body: Markup) -> Markup {
@@ -38,15 +45,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Markup) -> Markup {
         html! { a href=(href) class=[(f.active == key).then_some("on")] { (label) } }
     };
     let (drafts, waiting) = f.queue;
-    let yours = match (drafts, waiting) {
-        (0, 0) => "Yours".to_string(),
-        (d, 0) => format!("Yours ({d} draft{})", if d == 1 { "" } else { "s" }),
-        (0, w) => format!("Yours ({w} waiting)"),
-        (d, w) => format!(
-            "Yours ({d} draft{}, {w} waiting)",
-            if d == 1 { "" } else { "s" }
-        ),
-    };
+    let total_unread: i64 = f.overview.unread_by_board.values().sum();
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -55,25 +54,101 @@ pub fn page(title: &str, f: Frame<'_>, body: Markup) -> Markup {
                 header.top {
                     a.brand href="/" { (f.site) }
                     nav {
-                        (link("/", "New", "new"))
+                        a href="/" class=[(f.active == "new").then_some("on")] {
+                            "New" @if total_unread > 0 { " " span.count { (total_unread) } }
+                        }
                         (link("/boards", "Boards", "boards"))
-                        (link("/mine", &yours, "mine"))
+                        a href="/mine" class=[(f.active == "mine").then_some("on")] {
+                            "Yours"
+                            @if drafts + waiting > 0 { " " span.count.quiet title={(drafts) " draft(s), " (waiting) " waiting"} { (drafts + waiting) } }
+                        }
                         (link("/members", "Members", "members"))
                         (link("/invites", "Invite", "invites"))
                         @if f.me.is_admin() { (link("/admin/settings", "Admin", "admin")) }
                     }
+                    form.search method="get" action="/search" role="search" {
+                        input type="search" name="q" value=(f.search) placeholder="Search posts  ( / )" aria-label="Search posts" data-search;
+                    }
                     div.me {
-                        a href="/profile" class=[(f.active == "profile").then_some("on")] { (f.me.display_name) }
+                        a href="/profile" class=[(f.active == "profile").then_some("on")] {
+                            (avatar(&f.me.display_name, f.me.avatar_upload_id, "tiny")) (f.me.display_name)
+                        }
                         form.inline method="post" action="/logout" { button.link type="submit" { "Sign out" } }
                     }
                 }
-                main {
-                    @if let Some(n) = f.notice { p.notice role="status" { (n) } }
-                    @if let Some(e) = f.error { p.errors role="alert" { (e) } }
-                    (body)
+                div.shell {
+                    aside.side {
+                        section {
+                            h3 { "Boards" }
+                            ul.side-boards {
+                                @for b in f.boards {
+                                    li class=[(f.board_id == Some(b.id)).then_some("on")] {
+                                        a href={"/b/" (b.slug)} { (b.name) }
+                                        @if let Some(n) = f.overview.unread_by_board.get(&b.id) {
+                                            span.count title={(n) " unread thread(s)"} { (n) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        section.delivery {
+                            h3 { "Next delivery" }
+                            p.big-time { (f.next_delivery) }
+                            p.small.muted {
+                                @match f.overview.waiting_total {
+                                    0 => "Nothing waiting yet.",
+                                    1 => "1 post waiting.",
+                                    n => { (n) " posts waiting." }
+                                }
+                            }
+                        }
+                        @if drafts + waiting > 0 {
+                            section {
+                                h3 { "Yours" }
+                                p.small {
+                                    a href="/mine" {
+                                        @if drafts > 0 { (drafts) " draft" @if drafts != 1 { "s" } }
+                                        @if drafts > 0 && waiting > 0 { ", " }
+                                        @if waiting > 0 { (waiting) " waiting" }
+                                    }
+                                }
+                            }
+                        }
+                        section.keys.small.muted {
+                            "Press " kbd { "?" } " for keyboard shortcuts."
+                        }
+                    }
+                    main {
+                        @if let Some(n) = f.notice { p.notice role="status" { (n) } }
+                        @if let Some(e) = f.error { p.errors role="alert" { (e) } }
+                        (body)
+                    }
                 }
+                (shortcuts_help())
                 footer.bottom { a href="/about" { "About this forum" } }
             }
+        }
+    }
+}
+
+fn shortcuts_help() -> Markup {
+    html! {
+        dialog #shortcuts {
+            h2 { "Keyboard shortcuts" }
+            table {
+                tr { td { kbd { "/" } } td { "Search" } }
+                tr { td { kbd { "j" } " " kbd { "k" } } td { "Next / previous post or thread" } }
+                tr { td { kbd { "o" } " or " kbd { "Enter" } } td { "Open the selected thread" } }
+                tr { td { kbd { "r" } } td { "Reply (in a thread)" } }
+                tr { td { kbd { "q" } } td { "Quote the selected post" } }
+                tr { td { kbd { "g" } " " kbd { "n" } } td { "Go to New" } }
+                tr { td { kbd { "g" } " " kbd { "b" } } td { "Go to Boards" } }
+                tr { td { kbd { "g" } " " kbd { "y" } } td { "Go to Yours" } }
+                tr { td { kbd { "Ctrl" } " " kbd { "Enter" } } td { "Send, while writing" } }
+                tr { td { kbd { "Ctrl" } " " kbd { "S" } } td { "Save the draft, while writing" } }
+                tr { td { kbd { "Esc" } } td { "Leave the text box / close this" } }
+            }
+            form method="dialog" { button { "Close" } }
         }
     }
 }
@@ -224,13 +299,15 @@ pub fn composer(c: &Composer<'_>) -> Markup {
             @if let Some(t) = c.title {
                 label { "Title" input type="text" name="title" value=(t) maxlength="150" required; }
             }
-            label {
-                span { "Your post " span.hint { "Markdown: *italic*, **bold**, > quote, - list, [link](https://…)" } }
-                textarea name="body" rows="10" { (c.body) }
+            div.editor {
+                label {
+                    span { "Your post " span.hint { "Markdown: *italic*, **bold**, > quote, - list, [link](https://…)" } }
+                    textarea name="body" rows="16" { (c.body) }
+                }
+                div.preview aria-live="polite" {}
             }
-            div.preview hidden aria-live="polite" {}
             fieldset.images {
-                legend { "Add an image" }
+                legend { "Add an image " span.hint { "or drop or paste one into the text" } }
                 input type="file" name="image" accept="image/jpeg,image/png,image/webp";
                 label.check { input type="checkbox" name="full_quality"; " Keep full quality (for art and photography; uses more space)" }
                 button type="submit" name="action" value="upload" { "Upload" }

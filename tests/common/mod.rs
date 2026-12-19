@@ -30,8 +30,36 @@ pub fn hel(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
 }
 
 pub async fn h() -> H {
+    h_with(|_| {}).await
+}
+
+/// A harness whose config has replies by email turned on.
+pub async fn h_mail() -> H {
+    h_with(|c| {
+        c.mail = Some(slowpost::config::MailConfig {
+            from: "Forum <forum@example.org>".into(),
+            smtp_host: "smtp.example.org".into(),
+            smtp_port: 465,
+            smtp_username: String::new(),
+            smtp_password: String::new(),
+            security: slowpost::config::Security::Tls,
+            incoming: Some(slowpost::config::IncomingConfig {
+                address: "forum@example.org".into(),
+                imap_host: "imap.example.org".into(),
+                imap_port: 993,
+                username: "forum".into(),
+                password: String::new(),
+                mailbox: "INBOX".into(),
+            }),
+        })
+    })
+    .await
+}
+
+pub async fn h_with(tweak: impl FnOnce(&mut Config)) -> H {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = Config::for_tests(dir.path().to_path_buf());
+    let mut cfg = Config::for_tests(dir.path().to_path_buf());
+    tweak(&mut cfg);
     let mail = Arc::new(FakeMailer::default());
     let db = slowpost::db::memory().await.unwrap();
     let mut app = App::new(db, cfg, mail.clone());

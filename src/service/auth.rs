@@ -10,6 +10,9 @@ use chrono::{DateTime, Duration, Utc};
 
 pub const LOGIN_TTL: Duration = Duration::minutes(20);
 pub const JOIN_TTL: Duration = Duration::hours(24);
+/// At most this many sign-in emails per member per window.
+pub const LOGIN_RATE_MAX: i64 = 5;
+pub const LOGIN_RATE_WINDOW: Duration = Duration::hours(1);
 pub const INVITE_TTL: Duration = Duration::days(7);
 pub const SESSION_TTL: Duration = Duration::days(90);
 
@@ -147,12 +150,13 @@ pub async fn start_join(
     }
     let raw = random_token();
     sqlx::query(
-        "INSERT INTO login_tokens (token_hash, invite_id, email, display_name, expires_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO login_tokens (token_hash, purpose, invite_id, email, display_name, created_at, expires_at) VALUES (?, 'join', ?, ?, ?, ?, ?)",
     )
     .bind(sha256_hex(&raw))
     .bind(inv.id)
     .bind(&email)
     .bind(&name)
+    .bind(ts(now))
     .bind(ts(now + JOIN_TTL))
     .execute(&app.db)
     .await?;
@@ -166,7 +170,7 @@ pub async fn start_join(
                 "Hello {name},\n\nOpen this link to confirm your address and join {}:\n\n{url}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
                 s.instance_name
             ),
-            html: None,
+            ..Default::default()
         })
         .await
         .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
@@ -190,13 +194,28 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
         tracing::info!("sign-in requested for an address that isn't an active member");
         return Ok(());
     };
+    // Someone typing a member's address over and over must not flood them.
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM login_tokens WHERE member_id = ? AND purpose = 'login' AND created_at > ?",
+    )
+    .bind(m.id)
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .fetch_one(&app.db)
+    .await?;
+    if recent >= LOGIN_RATE_MAX {
+        tracing::warn!("sign-in emails for member {} are rate limited", m.id);
+        return Ok(());
+    }
     let raw = random_token();
-    sqlx::query("INSERT INTO login_tokens (token_hash, member_id, expires_at) VALUES (?, ?, ?)")
-        .bind(sha256_hex(&raw))
-        .bind(m.id)
-        .bind(ts(now + LOGIN_TTL))
-        .execute(&app.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO login_tokens (token_hash, purpose, member_id, created_at, expires_at) VALUES (?, 'login', ?, ?, ?)",
+    )
+    .bind(sha256_hex(&raw))
+    .bind(m.id)
+    .bind(ts(now))
+    .bind(ts(now + LOGIN_TTL))
+    .execute(&app.db)
+    .await?;
     let s = settings::load(app).await?;
     let url = login_url(app, &raw);
     app.mailer
@@ -207,7 +226,7 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
                 "Hello {},\n\nOpen this link to sign in to {}:\n\n{url}\n\nThe link works once, within 20 minutes. If you didn't ask for it, you can ignore this email.\n",
                 m.display_name, s.instance_name
             ),
-            html: None,
+            ..Default::default()
         })
         .await
         .map_err(|e| AppError::Other(e.context("sending the sign-in email")))?;
@@ -234,7 +253,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
     );
     let mut tx = app.db.begin().await?;
     let row: Option<Row> = sqlx::query_as(
-        "SELECT member_id, invite_id, email, display_name, expires_at, used_at FROM login_tokens WHERE token_hash = ?",
+        "SELECT member_id, invite_id, email, display_name, expires_at, used_at FROM login_tokens WHERE token_hash = ? AND purpose IN ('login', 'join')",
     )
     .bind(sha256_hex(raw))
     .fetch_optional(&mut *tx)
@@ -414,4 +433,120 @@ pub async fn invite_tree(app: &App) -> Result<Vec<(Member, Vec<i64>)>> {
     }
     walk(&all, None, &mut Vec::new(), &mut out, &ids);
     Ok(out)
+}
+
+// ---------------------------------------------------------------- account
+
+/// Sends a confirmation link to a new address; the change happens when the
+/// link is opened, so a typo can't lock anyone out.
+pub async fn request_email_change(
+    app: &App,
+    me: &Member,
+    new_email: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let email = text::email(new_email).map_err(AppError::Invalid)?;
+    if email.eq_ignore_ascii_case(&me.email) {
+        return invalid("That's already your address.");
+    }
+    if members::by_email(app, &email).await?.is_some() {
+        return invalid("That address belongs to another member.");
+    }
+    let raw = random_token();
+    sqlx::query(
+        "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at) VALUES (?, 'email', ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&raw))
+    .bind(me.id)
+    .bind(&email)
+    .bind(ts(now))
+    .bind(ts(now + JOIN_TTL))
+    .execute(&app.db)
+    .await?;
+    let s = settings::load(app).await?;
+    let url = app.cfg.url(&format!("/email/{raw}"));
+    app.mailer
+        .send(Email {
+            to: email,
+            subject: format!("Confirm your new address for {}", s.instance_name),
+            text: format!(
+                "Hello {},\n\nOpen this link to use this address on {}:\n\n{url}\n\nThe link works once, within 24 hours. If you didn't ask for this, ignore it and nothing changes.\n",
+                me.display_name, s.instance_name
+            ),
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
+    Ok(())
+}
+
+/// The new address an email-change link would set, if the link is good.
+pub async fn check_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> Result<(i64, String)> {
+    let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT member_id, email, expires_at, used_at FROM login_tokens WHERE token_hash = ? AND purpose = 'email'",
+    )
+    .bind(sha256_hex(raw))
+    .fetch_optional(&app.db)
+    .await?;
+    match row {
+        Some((id, email, expires, None)) if parse_ts(&expires) > now => Ok((id, email)),
+        _ => forbidden(
+            "That link has expired or was used already. Change your address again from your profile.",
+        ),
+    }
+}
+
+pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> Result<Member> {
+    let (id, email) = check_email_change(app, raw, now).await?;
+    if members::by_email(app, &email).await?.is_some() {
+        return invalid("That address belongs to another member now.");
+    }
+    let old = members::get(app, id).await?;
+    if !old.is_active() {
+        return forbidden("This account isn't active.");
+    }
+    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE token_hash = ?")
+        .bind(ts(now))
+        .bind(sha256_hex(raw))
+        .execute(&app.db)
+        .await?;
+    sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+        .bind(&email)
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+    // Tell the old address, in case this wasn't them.
+    let s = settings::load(app).await?;
+    let _ = app
+        .mailer
+        .send(Email {
+            to: old.email.clone(),
+            subject: format!("Your address on {} was changed", s.instance_name),
+            text: format!(
+                "Hello {},\n\nYour address on {} is now {email}. If you didn't do this, tell an admin.\n",
+                old.display_name, s.instance_name
+            ),
+            ..Default::default()
+        })
+        .await;
+    members::get(app, id).await
+}
+
+pub async fn session_count(app: &App, me: &Member, now: DateTime<Utc>) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE member_id = ? AND expires_at > ?")
+            .bind(me.id)
+            .bind(ts(now))
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
+
+/// Signs the member out on every device.
+pub async fn logout_everywhere(app: &App, me: &Member) -> Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE member_id = ?")
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }

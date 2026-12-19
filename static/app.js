@@ -1,8 +1,9 @@
 // Slowpost: optional niceties. Everything works without this file.
 // - live Markdown preview (rendered by the server, so it matches the post)
 // - draft autosave
+// - images by drag and drop or paste
 // - quoting the part of a post you selected
-// - selecting an invite link on focus
+// - keyboard shortcuts (press ? on any page)
 "use strict";
 
 function debounce(fn, ms) {
@@ -24,14 +25,14 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   if (!body) return;
 
   const showPreview = debounce(async () => {
-    if (!body.value.trim()) { preview.hidden = true; preview.innerHTML = ""; return; }
+    if (!body.value.trim()) { preview.innerHTML = ""; return; }
     const fd = new FormData();
     fd.set("body", body.value);
     try {
       const r = await fetch("/preview", { method: "POST", body: fd, credentials: "same-origin" });
-      if (r.ok) { preview.innerHTML = await r.text(); preview.hidden = false; }
+      if (r.ok) preview.innerHTML = await r.text();
     } catch (_) { /* offline: no preview */ }
-  }, 500);
+  }, 400);
 
   // The buttons are named "action", which hides form.action: use the attribute.
   const target = () => form.getAttribute("action");
@@ -59,36 +60,149 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   // Pressing a submit button saves for real; don't autosave on top of it.
   form.addEventListener("submit", () => { dirty = false; });
 
-  // Choosing a file uploads it straight away.
+  // Choosing a file uploads it straight away (the draft is saved with it).
   const file = form.querySelector("input[type=file][name=image]");
   const upload = form.querySelector("button[value=upload]");
   if (file && upload) {
     file.addEventListener("change", () => { if (file.files.length) form.requestSubmit(upload); });
+    const takeImage = (files) => {
+      const img = Array.from(files || []).find((f) => f.type.startsWith("image/"));
+      if (!img) return false;
+      const dt = new DataTransfer();
+      dt.items.add(img);
+      file.files = dt.files;
+      form.requestSubmit(upload);
+      return true;
+    };
+    body.addEventListener("paste", (e) => {
+      if (takeImage(e.clipboardData && e.clipboardData.files)) e.preventDefault();
+    });
+    form.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
+        e.preventDefault();
+        form.classList.add("dragging");
+      }
+    });
+    form.addEventListener("dragleave", (e) => {
+      if (!form.contains(e.relatedTarget)) form.classList.remove("dragging");
+    });
+    form.addEventListener("drop", (e) => {
+      form.classList.remove("dragging");
+      if (e.dataTransfer && takeImage(e.dataTransfer.files)) e.preventDefault();
+    });
   }
+
+  // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft.
+  form.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.key === "Enter") {
+      const b = form.querySelector("button[value=send]") || form.querySelector("button[value=save]");
+      if (b) { e.preventDefault(); form.requestSubmit(b); }
+    } else if (e.key === "s" || e.key === "S") {
+      const b = form.querySelector("button[value=draft]") || form.querySelector("button[value=save]");
+      if (b) { e.preventDefault(); form.requestSubmit(b); }
+    }
+  });
 });
 
 // Quote: with text selected inside the post, quote just that.
+function quoteSelection(post) {
+  const reply = document.querySelector("#reply textarea[name=body]");
+  if (!post || !reply) return false;
+  const sel = window.getSelection();
+  const text = sel && !sel.isCollapsed && post.querySelector(".body").contains(sel.anchorNode)
+    ? sel.toString() : null;
+  if (!text) return false; // the link quotes the whole post via the server
+  const author = (post.dataset.author || "").replace(/[*\n]/g, "");
+  const lines = text.trim().split("\n").map((l) => (l.trim() ? "> " + l : ">"));
+  const quote = "> **" + author + "** wrote:\n>\n" + lines.join("\n") + "\n\n";
+  reply.value = reply.value.trim() ? reply.value.replace(/\s*$/, "") + "\n\n" + quote : quote;
+  reply.dispatchEvent(new Event("input"));
+  reply.focus();
+  reply.setSelectionRange(reply.value.length, reply.value.length);
+  reply.scrollIntoView({ block: "center" });
+  return true;
+}
+
 document.querySelectorAll("a[data-quote]").forEach((a) => {
   a.addEventListener("click", (e) => {
-    const post = a.closest("article.post");
-    const reply = document.querySelector("#reply textarea[name=body]");
-    if (!post || !reply) return;
-    const sel = window.getSelection();
-    const text = sel && !sel.isCollapsed && post.querySelector(".body").contains(sel.anchorNode)
-      ? sel.toString() : null;
-    if (!text) return; // the link quotes the whole post via the server
-    e.preventDefault();
-    const author = (post.dataset.author || "").replace(/[*\n]/g, "");
-    const lines = text.trim().split("\n").map((l) => (l.trim() ? "> " + l : ">"));
-    const quote = "> **" + author + "** wrote:\n>\n" + lines.join("\n") + "\n\n";
-    reply.value = reply.value.trim() ? reply.value.replace(/\s*$/, "") + "\n\n" + quote : quote;
-    reply.dispatchEvent(new Event("input"));
-    reply.focus();
-    reply.setSelectionRange(reply.value.length, reply.value.length);
-    reply.scrollIntoView({ block: "center" });
+    if (quoteSelection(a.closest("article.post"))) e.preventDefault();
   });
 });
 
 document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
   i.addEventListener("focus", () => i.select());
 });
+
+// ---------------------------------------------------------------- keyboard
+
+(() => {
+  const items = () => Array.from(document.querySelectorAll(
+    "main article.post:not(.deleted), main ul.threads > li, main ul.hits > li, main ul.queue > li, main .card"));
+  let current = -1;
+  const select = (i) => {
+    const list = items();
+    if (!list.length) return;
+    current = Math.max(0, Math.min(list.length - 1, i));
+    list.forEach((el) => el.classList.remove("kb-selected"));
+    const el = list[current];
+    el.classList.add("kb-selected");
+    el.scrollIntoView({ block: "nearest" });
+  };
+  const selected = () => items()[current];
+  const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  let pendingG = false;
+  const dialog = document.getElementById("shortcuts");
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && typing(document.activeElement)) { document.activeElement.blur(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    if (pendingG) {
+      pendingG = false;
+      const to = { n: "/", b: "/boards", y: "/mine", m: "/members" }[e.key];
+      if (to) { e.preventDefault(); location.href = to; }
+      return;
+    }
+    // Some keyboards and tools report "?" as Shift+"/".
+    const key = e.key === "/" && e.shiftKey ? "?" : e.key;
+    switch (key) {
+      case "g": pendingG = true; setTimeout(() => { pendingG = false; }, 1200); break;
+      case "/": {
+        const s = document.querySelector("input[data-search]");
+        if (s) { e.preventDefault(); s.focus(); s.select(); }
+        break;
+      }
+      case "?": if (dialog) { e.preventDefault(); dialog.showModal(); } break;
+      case "j": e.preventDefault(); select(current + 1); break;
+      case "k": e.preventDefault(); select(current < 0 ? 0 : current - 1); break;
+      case "o": case "Enter": {
+        const el = selected();
+        const a = el && (el.querySelector("a.title, h2 a") || (el.tagName === "ARTICLE" ? null : el.querySelector("a")));
+        if (a) { e.preventDefault(); location.href = a.href; }
+        break;
+      }
+      case "r": {
+        const reply = document.querySelector("#reply textarea[name=body]");
+        if (reply) {
+          e.preventDefault();
+          reply.focus();
+          reply.setSelectionRange(reply.value.length, reply.value.length);
+          reply.scrollIntoView({ block: "center" });
+        }
+        break;
+      }
+      case "q": {
+        const el = selected();
+        const post = el && el.tagName === "ARTICLE" ? el : null;
+        if (post && !quoteSelection(post)) {
+          const a = post.querySelector("a[data-quote]");
+          if (a) { e.preventDefault(); location.href = a.href; }
+        } else if (post) {
+          e.preventDefault();
+        }
+        break;
+      }
+      default: break;
+    }
+  });
+})();

@@ -122,6 +122,37 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
     if target.is_admin() && status != "active" && active_admins(app).await? <= 1 {
         return invalid("The forum needs at least one active admin.");
     }
+    apply_status(app, target_id, status).await
+}
+
+/// A member leaves on their own: signed out for good, optionally taking
+/// their posts and picture with them.
+pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
+    if me.is_admin() && active_admins(app).await? <= 1 {
+        return invalid("You're the only admin. Make someone else an admin before you leave.");
+    }
+    if erase {
+        super::posts::erase_posts_of(app, me.id).await?;
+        if me.avatar_upload_id.is_some() {
+            set_avatar(app, me, None).await?;
+        }
+        sqlx::query("UPDATE members SET bio = '' WHERE id = ?")
+            .bind(me.id)
+            .execute(&app.db)
+            .await?;
+    }
+    sqlx::query("DELETE FROM thread_prefs WHERE member_id = ?")
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    sqlx::query("UPDATE members SET digest = 'off' WHERE id = ?")
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    apply_status(app, me.id, "removed").await
+}
+
+async fn apply_status(app: &App, target_id: i64, status: &str) -> Result<()> {
     sqlx::query("UPDATE members SET status = ? WHERE id = ?")
         .bind(status)
         .bind(target_id)

@@ -29,6 +29,27 @@ pub fn upload_id(url: &str) -> Option<i64> {
     rest.parse().ok()
 }
 
+/// Every `/uploads/N` a post's text mentions, as an image or a link.
+pub fn referenced_uploads(md: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut rest = md;
+    while let Some(i) = rest.find("/uploads/") {
+        let after = &rest[i + "/uploads/".len()..];
+        let digits: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .take(18)
+            .collect();
+        if let Ok(n) = digits.parse::<i64>()
+            && !out.contains(&n)
+        {
+            out.push(n);
+        }
+        rest = after;
+    }
+    out
+}
+
 fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {

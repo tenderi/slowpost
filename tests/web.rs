@@ -375,7 +375,7 @@ async fn writing_and_reading_a_thread() {
         send(&h, get("/", Some(&cn)))
             .await
             .body
-            .contains("Yours (1 waiting)")
+            .contains("<a href=\"/mine\">1 waiting</a>")
     );
 
     h.set(hel(2026, 12, 20, 7, 0));

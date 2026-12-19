@@ -25,3 +25,15 @@ timezone = "Europe/Helsinki"
 #security = "starttls"        # "tls" (port 465), "starttls" (587) or "none"
 #smtp_username = "..."
 #smtp_password = "..."        # or set SLOWPOST_SMTP_PASSWORD in the environment
+
+# Replies by email (optional). Members get private addresses like
+# forum+3f9c...@example.org in their emails; the forum reads this mailbox over
+# IMAP (TLS) every minute and turns messages into posts. The mailbox must
+# accept plus addressing, and handled messages are deleted from it.
+#[mail.incoming]
+#address = "forum@example.org"
+#imap_host = "imap.example.org"
+#imap_port = 993
+#username = "forum@example.org"
+#password = "..."              # or set SLOWPOST_IMAP_PASSWORD in the environment
+#mailbox = "INBOX"

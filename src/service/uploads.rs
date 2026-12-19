@@ -364,6 +364,27 @@ pub async fn delete(app: &App, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Deletes the images of a post (or, with None, of every sent post) that its
+/// text no longer shows. Drafts are left alone: their text is still moving.
+pub async fn prune(app: &App, post_id: Option<i64>) -> Result<usize> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT u.id, p.id, p.body_md FROM uploads u JOIN posts p ON p.id = u.post_id
+         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND (? IS NULL OR p.id = ?)",
+    )
+    .bind(post_id)
+    .bind(post_id)
+    .fetch_all(&app.db)
+    .await?;
+    let mut n = 0;
+    for (upload_id, _, body) in rows {
+        if !crate::domain::markdown::referenced_uploads(&body).contains(&upload_id) {
+            delete(app, upload_id).await?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads WHERE post_id = ?")
         .bind(post_id)
@@ -373,6 +394,35 @@ pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
         delete(app, id).await?;
     }
     Ok(())
+}
+
+pub async fn owned_by(app: &App, member_id: i64) -> Result<Vec<Upload>> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM uploads WHERE owner_id = ? ORDER BY id"
+    ))
+    .bind(member_id)
+    .fetch_all(&app.db)
+    .await?)
+}
+
+/// Uploads anyone signed in can see: in delivered posts, and avatars.
+pub async fn visible_to_all(app: &App) -> Result<Vec<Upload>> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM uploads WHERE post_id IN (SELECT id FROM posts WHERE status = 'delivered')
+           OR id IN (SELECT avatar_upload_id FROM members WHERE avatar_upload_id IS NOT NULL)
+         ORDER BY id"
+    ))
+    .fetch_all(&app.db)
+    .await?)
+}
+
+/// Where an upload's file lives on disk.
+pub fn file_path(app: &App, rel: &str) -> PathBuf {
+    abs(app, rel)
 }
 
 #[cfg(test)]

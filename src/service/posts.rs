@@ -207,6 +207,25 @@ pub async fn send(
     }
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
+    check_daily_cap(app, me, p.thread_id, &s, now).await?;
+    sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ? WHERE id = ?")
+        .bind(ts(now))
+        .bind(post_id)
+        .execute(&app.db)
+        .await?;
+    // Images uploaded and then taken out of the text go now.
+    uploads::prune(app, Some(post_id)).await?;
+    Ok(schedule::delivery_time(now, s.hold(), &s.slots, app.cfg.tz))
+}
+
+/// Refuses a send that would break the posts-per-thread-per-day setting.
+async fn check_daily_cap(
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    s: &settings::Settings,
+    now: DateTime<Utc>,
+) -> Result<()> {
     if s.posts_per_thread_per_day > 0 {
         let local_midnight = {
             let tz = app.cfg.tz;
@@ -219,7 +238,7 @@ pub async fn send(
         let today: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered') AND sent_at >= ?",
         )
-        .bind(p.thread_id)
+        .bind(thread_id)
         .bind(me.id)
         .bind(ts(local_midnight))
         .fetch_one(&app.db)
@@ -231,12 +250,39 @@ pub async fn send(
             ));
         }
     }
-    sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ? WHERE id = ?")
-        .bind(ts(now))
-        .bind(post_id)
-        .execute(&app.db)
-        .await?;
-    Ok(schedule::delivery_time(now, s.hold(), &s.slots, app.cfg.tz))
+    Ok(())
+}
+
+/// A reply sent straight away, without a draft (reply by email). Returns the
+/// post and when it will be delivered.
+pub async fn reply_now(
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    body: &str,
+    now: DateTime<Utc>,
+) -> Result<(Post, DateTime<Utc>)> {
+    let thread = get_thread(app, thread_id).await?;
+    if !thread.is_delivered() {
+        return invalid("That thread can't take replies yet.");
+    }
+    let body = text::body(body, true).map_err(AppError::Invalid)?;
+    let s = settings::load(app).await?;
+    check_daily_cap(app, me, thread_id, &s, now).await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO posts (thread_id, author_id, body_md, status, created_at, sent_at) VALUES (?, ?, ?, 'waiting', ?, ?) RETURNING id",
+    )
+    .bind(thread_id)
+    .bind(me.id)
+    .bind(body)
+    .bind(ts(now))
+    .bind(ts(now))
+    .fetch_one(&app.db)
+    .await?;
+    Ok((
+        get_post(app, id).await?,
+        schedule::delivery_time(now, s.hold(), &s.slots, app.cfg.tz),
+    ))
 }
 
 /// Edits a post's text (and the thread title, when it's the opening post of
@@ -282,6 +328,9 @@ pub async fn edit(
         .await?;
     }
     tx.commit().await?;
+    if p.status != "draft" {
+        uploads::prune(app, Some(post_id)).await?;
+    }
     get_post(app, post_id).await
 }
 
@@ -389,6 +438,11 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
     }
+    erase_posts_of(app, member_id).await
+}
+
+/// Deletes every post a member wrote (delivered ones leave a "deleted" mark).
+pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )
@@ -608,11 +662,14 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT t.id, COALESCE(rm.last_read_seq, ?) AS read
          FROM threads t LEFT JOIN read_marks rm ON rm.thread_id = t.id AND rm.member_id = ?
-         WHERE t.last_delivered_at IS NOT NULL AND t.last_seq > COALESCE(rm.last_read_seq, ?)",
+         WHERE t.last_delivered_at IS NOT NULL AND t.last_seq > COALESCE(rm.last_read_seq, ?)
+           AND NOT EXISTS (SELECT 1 FROM thread_prefs tp
+                           WHERE tp.thread_id = t.id AND tp.member_id = ? AND tp.mode = 'muted')",
     )
     .bind(me.joined_seq)
     .bind(me.id)
     .bind(me.joined_seq)
+    .bind(me.id)
     .fetch_all(&app.db)
     .await?;
     let mut out = Vec::new();
@@ -662,6 +719,8 @@ pub struct ThreadRow {
     pub started_by: String,
     pub last_author: Option<String>,
     pub unread: bool,
+    /// "muted", "followed" or "normal".
+    pub pref: super::prefs::Mode,
 }
 
 pub const BOARD_PAGE: i64 = 50;
@@ -704,7 +763,9 @@ pub async fn board_threads(
         .fetch_optional(&app.db)
         .await?;
         let read = read_position(app, me, t.id).await?;
+        let pref = super::prefs::get(app, me, t.id).await?;
         let unread: bool = t.is_delivered()
+            && pref != super::prefs::Mode::Muted
             && sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM posts WHERE thread_id = ? AND status = 'delivered' AND seq > ? AND author_id != ?",
             )
@@ -719,6 +780,7 @@ pub async fn board_threads(
             started_by,
             last_author,
             unread,
+            pref,
         });
     }
     Ok((out, more))
@@ -767,4 +829,62 @@ pub async fn queue_counts(app: &App, me: &Member) -> Result<(i64, i64)> {
     .bind(me.id)
     .fetch_one(&app.db)
     .await?)
+}
+
+/// What the sidebar shows: unread threads per board, and the posts waiting
+/// for the next delivery.
+#[derive(Debug, Clone, Default)]
+pub struct Overview {
+    pub unread_by_board: std::collections::HashMap<i64, i64>,
+    pub waiting_total: i64,
+}
+
+pub async fn overview(app: &App, me: &Member) -> Result<Overview> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT t.board_id, count(DISTINCT t.id)
+         FROM threads t
+         LEFT JOIN read_marks rm ON rm.thread_id = t.id AND rm.member_id = ?
+         JOIN posts p ON p.thread_id = t.id AND p.status = 'delivered'
+                     AND p.seq > COALESCE(rm.last_read_seq, ?) AND p.author_id != ?
+         WHERE NOT EXISTS (SELECT 1 FROM thread_prefs tp
+                           WHERE tp.thread_id = t.id AND tp.member_id = ? AND tp.mode = 'muted')
+         GROUP BY t.board_id",
+    )
+    .bind(me.id)
+    .bind(me.joined_seq)
+    .bind(me.id)
+    .bind(me.id)
+    .fetch_all(&app.db)
+    .await?;
+    let waiting_total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM posts WHERE status = 'waiting'")
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Overview {
+        unread_by_board: rows.into_iter().collect(),
+        waiting_total,
+    })
+}
+
+/// Admin: rename a thread and/or move it to another board.
+pub async fn admin_update_thread(
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    title: &str,
+    board_id: i64,
+) -> Result<()> {
+    if !me.is_admin() {
+        return Err(AppError::Forbidden("Only admins can do that.".into()));
+    }
+    let title = text::title(title).map_err(AppError::Invalid)?;
+    get_thread(app, thread_id).await?;
+    super::boards::get(app, board_id).await?;
+    sqlx::query("UPDATE threads SET title = ?, board_id = ? WHERE id = ?")
+        .bind(title)
+        .bind(board_id)
+        .bind(thread_id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }

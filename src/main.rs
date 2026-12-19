@@ -95,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
                         "If you can read this, {} can send email.\n",
                         app.cfg.base_url
                     ),
-                    html: None,
+                    ..Default::default()
                 })
                 .await?;
             println!("sent (or logged, without a [mail] section)");
@@ -127,6 +127,7 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
         tracing::warn!("no [mail] section in the config: sign-in links and digests go to this log");
     }
     tokio::spawn(slowpost::scheduler::run(app.clone()));
+    tokio::spawn(slowpost::service::inbound::run(app.clone()));
     let router = slowpost::web::router(app);
     let shutdown = async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

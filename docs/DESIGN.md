@@ -261,14 +261,16 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 
 **Later**
 
-- Reply by email (IMAP polling)
-- Full-text search
-- Weekly digest and per-thread mute or follow
-- Optional posts-per-thread-per-day cap
-- Passkeys
-- Invite tree view and invite quotas
-- Data export for members (their own posts as Markdown) and for admins (whole instance)
-- Finnish and other translations
+- [x] Reply by email (IMAP polling), and new threads by email
+- [x] Full-text search
+- [x] Weekly digest and per-thread mute or follow
+- [x] Optional posts-per-thread-per-day cap
+- [ ] Passkeys
+- [x] Invite tree view and invite quotas
+- [x] Data export for members (their own posts as Markdown) and for admins (whole instance)
+- [ ] Finnish and other translations
+
+Also built after v0.1: changing your address (confirmed by the new one), signing out everywhere, leaving the forum (optionally taking your posts), a sign-in email rate limit, one-click unsubscribe, deleting images taken out of a post, and admins renaming and moving threads.
 
 ## Open questions
 
@@ -299,6 +301,12 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Joining confirms the address first.** The invite page asks for a name and an email address. The member row is created only when the emailed confirmation link is used.
 - **CSRF: browser fetch metadata, not tokens.** State-changing requests are refused when `Sec-Fetch-Site` (or, failing that, `Origin`) says they came from another site, on top of SameSite=Lax cookies. Plain HTML forms keep working without JavaScript.
 - **Digests skip what you’ve already read** on the site, as well as your own posts. A failed send keeps the member’s place, so the next digest carries the posts.
+- **Desktop first.** The layout is a header, a sidebar (boards with unread counts, the next delivery, your queue) and a reading column; writing uses a side-by-side editor and preview. Phones still work, but the layout is tuned for a computer screen. Keyboard shortcuts (`?` lists them) cover reading and writing.
+- **Follow means email per delivery; mute means silence.** A followed thread is emailed after each delivery and kept out of the digest; a muted one is kept out of “New” and the digest but stays on its board. Following starts from the moment you follow, never from the backlog.
+- **Reply by email uses per-member plus-addresses.** Each member gets a private `forum+TOKEN@…` address per thread (and per board, for new threads). A message is accepted only if it comes from that member's own address, and it becomes a waiting post like any other, with a confirmation email that links to editing it. Quoted text and signatures are cut off; images become attachments of the post; automatic mail is ignored. Handled messages are deleted from the mailbox.
+- **Search covers delivered posts only** (SQLite FTS5, every word must match, as a prefix), plus thread titles. Drafts and waiting posts never show up for anyone.
+- **Leaving is self-service.** A member can leave on their own and choose whether their posts go too; the last admin can't leave.
+- **Exports are Markdown, not a database dump.** A member gets everything they wrote, drafts included; an admin gets every delivered post, the public images, the member list and the About text, but never others' drafts. Backups are a separate matter (Litestream and restic).
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
 
 Schema differences from the sketch above:
@@ -308,4 +316,6 @@ Schema differences from the sketch above:
 - `members` gains `last_digest_seq`, `joined_seq` and a `removed` status; `invites` gains `role`, `created_at` and `revoked_at`, and `created_by` may be NULL for the command-line invite that makes the first admin.
 - `login_tokens` and `sessions` tables (the “can wait until implementation” question): tokens and session ids are stored only as SHA-256 hashes.
 - `uploads` records MIME types and dimensions; `threads` records `created_at` and `last_seq`.
-- No `posts_fts` yet: full-text search is in “Later”.
+- `posts_fts` (FTS5, external content, kept in step by triggers) for search.
+- `thread_prefs` (muted or followed, with the seq following started from) and `email_tokens` (reply, new-thread and unsubscribe tokens) for email in and out.
+- `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).

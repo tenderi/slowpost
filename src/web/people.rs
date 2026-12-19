@@ -4,9 +4,11 @@ use super::layout;
 use super::{Ctx, Flash, MultiForm, Viewer, WebResult, go, go_error};
 use crate::db::parse_ts;
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, auth, members};
+use crate::service::{App, AppError, auth, digest, export, members};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
+use axum::http::header;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use maud::html;
 use serde::Deserialize;
@@ -17,6 +19,19 @@ pub fn routes() -> Router<App> {
         .route("/profile", get(profile_page).post(profile_save))
         .route("/profile/avatar", post(avatar_upload))
         .route("/profile/avatar/remove", post(avatar_remove))
+        .route("/profile/email", post(email_change))
+        .route("/profile/sessions", post(sign_out_everywhere))
+        .route("/profile/export", get(export_mine))
+        .route("/profile/leave", post(leave))
+        .route(
+            "/email/{token}",
+            get(email_confirm_page).post(email_confirm),
+        )
+        .route(
+            "/unsubscribe/{token}",
+            get(unsubscribe_page).post(unsubscribe),
+        )
+        .route("/admin/export", get(export_all))
         .route("/invites", get(invites_page).post(invite_create))
         .route("/invites/{id}/revoke", post(invite_revoke))
         .route("/about", get(about))
@@ -63,6 +78,7 @@ async fn profile_page(
     Query(flash): Query<Flash>,
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
+    let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
     let m = &cx.me;
     let digest_opt = |v: &str, label: &str| {
         html! {
@@ -77,15 +93,21 @@ async fn profile_page(
                 textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
             fieldset {
                 legend { "Digest email" }
-                p.small.muted { "The digest is this forum's only notification: the posts you haven't read yet, in full, sent at "
-                    (cx.settings.digest_time.format("%H:%M")) "." }
+                p.small.muted { "The digest brings the posts you haven't read yet, in full, at "
+                    (cx.settings.digest_time.format("%H:%M")) ". Threads you follow are emailed after each delivery instead; muted threads are left out." }
                 (digest_opt("daily", "Daily"))
                 (digest_opt("weekly", "Weekly, on Mondays"))
                 (digest_opt("off", "No email"))
             }
-            p.small.muted { "Email: " (m.email) " (only admins see it)" }
             div { button.primary type="submit" { "Save" } }
         }
+        h2 { "Email address" }
+        p { (m.email) span.small.muted { " · only admins see it" } }
+        form.row method="post" action="/profile/email" {
+            input.grow type="email" name="email" placeholder="new@example.org" required aria-label="New address";
+            button type="submit" { "Change address" }
+        }
+        p.small.muted { "We send a link to the new address; it takes over once you open it." }
         h2 { "Picture" }
         div.row {
             (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
@@ -95,6 +117,25 @@ async fn profile_page(
             }
             @if m.avatar_upload_id.is_some() {
                 form.inline method="post" action="/profile/avatar/remove" { button.link type="submit" { "Remove" } }
+            }
+        }
+        h2 { "Sign-ins" }
+        p { "You're signed in on " (sessions) " device" @if sessions != 1 { "s" } "." }
+        form method="post" action="/profile/sessions" {
+            button type="submit" { "Sign out everywhere" }
+            " " span.small.muted { "including here" }
+        }
+        h2 { "Your data" }
+        p { a.button href="/profile/export" download { "Download everything you wrote" } }
+        p.small.muted { "A zip of Markdown files, one per thread you posted in, with your pictures and profile." }
+        h2 { "Leave the forum" }
+        details.confirm {
+            summary { "Leave " (cx.settings.instance_name) "…" }
+            form.stack method="post" action="/profile/leave" {
+                p { "You'll be signed out and won't be able to sign in again. To come back you'd need a new invite." }
+                label.check { input type="checkbox" name="erase"; " Also delete all my posts, my picture and my bio" }
+                label.check { input type="checkbox" name="sure" required; " Yes, I want to leave" }
+                div { button.danger type="submit" { "Leave the forum" } }
             }
         }
     };
@@ -246,4 +287,195 @@ async fn about(
         p.muted.small { "Runs on Slowpost, free software under the AGPL-3.0." }
     };
     Ok(cx.page("About", "about", &flash, body))
+}
+
+// ---------------------------------------------------------------- account
+
+#[derive(Deserialize)]
+struct EmailForm {
+    email: String,
+}
+
+async fn email_change(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<EmailForm>,
+) -> WebResult {
+    match auth::request_email_change(&app, &me, &f.email, app.now()).await {
+        Ok(()) => Ok(go(
+            "/profile",
+            Some(
+                "Check the new address: we sent it a link. Your address changes when you open it.",
+            ),
+        )),
+        Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn email_confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let s = crate::service::settings::load(&app).await?;
+    let body = match auth::check_email_change(&app, &token, app.now()).await {
+        Ok((_, email)) => html! {
+            main.narrow {
+                h1 { "Use this address?" }
+                p { "Your address on " (s.instance_name) " will become " b { (email) } "." }
+                form method="post" { button.primary.big type="submit" { "Use this address" } }
+            }
+        },
+        Err(AppError::Forbidden(m)) => {
+            html! { main.narrow { h1 { "Link not valid" } p { (m) } p { a href="/" { "Go to the forum" } } } }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(layout::bare_site("Confirm address", &s.instance_name, body).into_response())
+}
+
+async fn email_confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    match auth::confirm_email_change(&app, &token, app.now()).await {
+        Ok(m) => Ok(go(
+            "/profile",
+            Some(&format!("Your address is now {}.", m.email)),
+        )),
+        Err(AppError::Forbidden(m)) | Err(AppError::Invalid(m)) => {
+            let s = crate::service::settings::load(&app).await?;
+            Ok(layout::bare_site(
+                "Link not valid",
+                &s.instance_name,
+                html! { main.narrow { h1 { "Link not valid" } p { (m) } p { a href="/" { "Go to the forum" } } } },
+            )
+            .into_response())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn sign_out_everywhere(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
+    auth::logout_everywhere(&app, &me).await?;
+    let cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        super::COOKIE
+    );
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        axum::response::Redirect::to("/login"),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct LeaveForm {
+    erase: Option<String>,
+    sure: Option<String>,
+}
+
+async fn leave(State(app): State<App>, Viewer(me): Viewer, Form(f): Form<LeaveForm>) -> WebResult {
+    if f.sure.is_none() {
+        return Ok(go_error(
+            "/profile",
+            "Tick the box to confirm you want to leave.",
+        ));
+    }
+    match members::leave(&app, &me, f.erase.is_some()).await {
+        Ok(()) => {
+            let s = crate::service::settings::load(&app).await?;
+            let cookie = format!(
+                "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+                super::COOKIE
+            );
+            let page = layout::bare_site(
+                "Goodbye",
+                &s.instance_name,
+                html! { main.narrow { h1 { "Goodbye" } p { "You've left " (s.instance_name) ". Thank you for the conversations." } } },
+            );
+            Ok(([(header::SET_COOKIE, cookie)], page).into_response())
+        }
+        Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn send_zip(path: std::path::PathBuf, name: String) -> WebResult {
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| AppError::Other(e.into()))?;
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    // Unlinked now; the open handle keeps the bytes until the download ends.
+    let _ = tokio::fs::remove_file(&path).await;
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+fn zip_name(site: &str, what: &str, app: &App) -> String {
+    let slug = crate::domain::text::slugify(site);
+    let date = app.now().with_timezone(&app.cfg.tz).format("%Y-%m-%d");
+    format!(
+        "{}-{what}-{date}.zip",
+        if slug.is_empty() {
+            "forum".into()
+        } else {
+            slug
+        }
+    )
+}
+
+async fn export_mine(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
+    let path = export::build(&app, &me, export::Scope::Member(&me)).await?;
+    let s = crate::service::settings::load(&app).await?;
+    send_zip(path, zip_name(&s.instance_name, "my-posts", &app)).await
+}
+
+async fn export_all(State(app): State<App>, super::Admin(me): super::Admin) -> WebResult {
+    let path = export::build(&app, &me, export::Scope::Everything).await?;
+    let s = crate::service::settings::load(&app).await?;
+    send_zip(path, zip_name(&s.instance_name, "export", &app)).await
+}
+
+// ---------------------------------------------------------------- unsubscribe
+
+async fn unsubscribe_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let s = crate::service::settings::load(&app).await?;
+    let valid = crate::service::email_tokens::find(&app, &token)
+        .await?
+        .is_some_and(|t| t.kind == "unsub");
+    let body = if valid {
+        html! {
+            main.narrow {
+                h1 { "Stop emails?" }
+                p { "This turns off your digest and stops emails from threads you follow on " (s.instance_name) ". You can turn them back on in your profile." }
+                form method="post" { button.primary.big type="submit" { "Stop emails" } }
+            }
+        }
+    } else {
+        html! { main.narrow { h1 { "Link not valid" } p { "Change your email settings in your profile instead." } } }
+    };
+    Ok(layout::bare_site("Unsubscribe", &s.instance_name, body).into_response())
+}
+
+async fn unsubscribe(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+    let s = crate::service::settings::load(&app).await?;
+    let body = match digest::unsubscribe(&app, &token).await? {
+        Some(_) => html! {
+            main.narrow {
+                h1 { "Done" }
+                p { "No more emails from " (s.instance_name) ". Change your mind any time in " a href="/profile" { "your profile" } "." }
+            }
+        },
+        None => {
+            html! { main.narrow { h1 { "Link not valid" } p { "Change your email settings in your profile instead." } } }
+        }
+    };
+    Ok(layout::bare_site("Unsubscribe", &s.instance_name, body).into_response())
 }

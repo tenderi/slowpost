@@ -30,6 +30,20 @@ pub struct MailConfig {
     pub smtp_username: String,
     pub smtp_password: String,
     pub security: Security,
+    /// Replies by email, read from an IMAP mailbox. None: email replies off.
+    pub incoming: Option<IncomingConfig>,
+}
+
+/// The mailbox that receives replies. Its address must accept plus
+/// addressing: mail to `forum+anything@example.org` lands in `forum@`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncomingConfig {
+    pub address: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub username: String,
+    pub password: String,
+    pub mailbox: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -67,6 +81,28 @@ struct MailFile {
     smtp_password: String,
     #[serde(default = "default_security")]
     security: Security,
+    incoming: Option<IncomingFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncomingFile {
+    address: String,
+    imap_host: String,
+    #[serde(default = "default_imap_port")]
+    imap_port: u16,
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default = "default_mailbox")]
+    mailbox: String,
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+fn default_mailbox() -> String {
+    "INBOX".into()
 }
 
 fn default_listen() -> String {
@@ -95,6 +131,20 @@ impl Config {
     }
 
     pub fn parse(text: &str, base: &Path, password_env: Option<String>) -> anyhow::Result<Config> {
+        Self::parse_with(
+            text,
+            base,
+            password_env,
+            std::env::var("SLOWPOST_IMAP_PASSWORD").ok(),
+        )
+    }
+
+    pub fn parse_with(
+        text: &str,
+        base: &Path,
+        password_env: Option<String>,
+        imap_password_env: Option<String>,
+    ) -> anyhow::Result<Config> {
         let f: File = toml::from_str(text)?;
         let base_url = f.base_url.trim_end_matches('/').to_string();
         if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
@@ -116,7 +166,31 @@ impl Config {
                 if !m.from.contains('@') {
                     bail!("mail.from needs an address, e.g. \"Forum <forum@example.org>\"");
                 }
+                let incoming = match m.incoming {
+                    None => None,
+                    Some(i) => {
+                        let ok = i.address.split_once('@').is_some_and(|(l, d)| {
+                            !l.is_empty() && !l.contains('+') && d.contains('.')
+                        });
+                        if !ok {
+                            bail!(
+                                "mail.incoming.address must be a plain address like forum@example.org"
+                            );
+                        }
+                        Some(IncomingConfig {
+                            address: i.address.to_lowercase(),
+                            imap_host: i.imap_host,
+                            imap_port: i.imap_port,
+                            username: i.username,
+                            password: imap_password_env
+                                .filter(|p| !p.is_empty())
+                                .unwrap_or(i.password),
+                            mailbox: i.mailbox,
+                        })
+                    }
+                };
                 Some(MailConfig {
+                    incoming,
                     smtp_port: m.smtp_port.unwrap_or(match m.security {
                         Security::Tls => 465,
                         Security::Starttls => 587,
@@ -188,6 +262,24 @@ mod tests {
         assert!(c.mail.is_none());
         assert!(c.https());
         assert_eq!(c.url("/t/1"), "https://f.example/t/1");
+    }
+
+    #[test]
+    fn incoming_mail() {
+        let base = "base_url = \"https://f.example\"\n[mail]\nfrom = \"f@example.org\"\nsmtp_host = \"s\"\n";
+        let ok = format!(
+            "{base}[mail.incoming]\naddress = \"Forum@Example.org\"\nimap_host = \"imap.example.org\"\nusername = \"u\"\npassword = \"file\"\n"
+        );
+        let c = Config::parse_with(&ok, Path::new("/x"), None, Some("env".into())).unwrap();
+        let i = c.mail.unwrap().incoming.unwrap();
+        assert_eq!(i.address, "forum@example.org");
+        assert_eq!(i.imap_port, 993);
+        assert_eq!(i.mailbox, "INBOX");
+        assert_eq!(i.password, "env");
+        let plus = ok.replace("Forum@", "forum+x@");
+        assert!(Config::parse_with(&plus, Path::new("/x"), None, None).is_err());
+        let c = Config::parse_with(base, Path::new("/x"), None, None).unwrap();
+        assert!(c.mail.unwrap().incoming.is_none());
     }
 
     #[test]

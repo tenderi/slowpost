@@ -1,0 +1,509 @@
+//! Search, mute and follow, email in and out, accounts, export.
+
+mod common;
+
+use chrono::Duration;
+use common::{H, h, h_mail, hel};
+use slowpost::service::members::Member;
+use slowpost::service::prefs::{self, Mode};
+use slowpost::service::{
+    AppError, auth, digest, email_tokens, export, inbound, members, posts, search, uploads,
+};
+
+/// A delivered thread by `by`; the clock ends just after its delivery.
+async fn thread(h: &H, by: &Member, board: i64, title: &str, body: &str) -> i64 {
+    let (t, _) = posts::new_thread(&h.app, by, board, title, body, true, h.now())
+        .await
+        .unwrap();
+    let eta = posts::delivery_eta(&h.app, h.now()).await.unwrap();
+    h.set(eta + Duration::minutes(1));
+    h.deliver().await;
+    t.id
+}
+
+async fn reply(h: &H, by: &Member, thread: i64, body: &str) -> i64 {
+    let d = posts::save_reply(&h.app, by, thread, body, h.now())
+        .await
+        .unwrap();
+    posts::send(&h.app, by, d.id, h.now()).await.unwrap();
+    d.id
+}
+
+/// Moves to the next slot after now and delivers.
+async fn next_delivery(h: &H) {
+    h.advance(Duration::hours(13));
+    h.deliver().await;
+}
+
+// ---------------------------------------------------------------- search
+
+#[tokio::test]
+async fn search_finds_delivered_posts_only() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "Kitchen").await;
+    let t = thread(
+        &h,
+        &admin,
+        b.id,
+        "Soup night",
+        "We'll make **kahvi** and lentil soup.",
+    )
+    .await;
+    // Waiting and draft text isn't searchable yet.
+    reply(&h, &anna, t, "Secret lentil trick").await;
+
+    let (hits, more) = search::posts(&h.app, &anna, "lentil", 0).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!more);
+    assert_eq!(hits[0].thread_title, "Soup night");
+    assert!(hits[0].snippet.contains("\u{2}lentil\u{3}"));
+    // Prefixes and diacritics.
+    assert_eq!(
+        search::posts(&h.app, &anna, "kahv", 0)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        search::posts(&h.app, &anna, "\"'*", 0)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        0
+    );
+
+    next_delivery(&h).await;
+    assert_eq!(
+        search::posts(&h.app, &anna, "lentil", 0)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+    // Edits and deletions reach the index.
+    let first = posts::first_post_id(&h.app, t).await.unwrap().unwrap();
+    posts::edit(&h.app, &admin, first, None, "Just bread.", h.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        search::posts(&h.app, &anna, "lentil", 0)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(search::titles(&h.app, "soup").await.unwrap().len(), 1);
+    assert_eq!(search::titles(&h.app, "%").await.unwrap().len(), 0);
+}
+
+// ---------------------------------------------------------------- mute and follow
+
+#[tokio::test]
+async fn muted_threads_leave_new_and_the_digest() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t1 = thread(&h, &admin, b.id, "Football", "Who won?").await;
+    let _t2 = thread(&h, &admin, b.id, "Books", "Reading anything?").await;
+    let anna = h.reload(&anna).await;
+    assert_eq!(posts::unread(&h.app, &anna).await.unwrap().len(), 2);
+
+    prefs::set(&h.app, &anna, t1, Mode::Muted).await.unwrap();
+    assert_eq!(prefs::get(&h.app, &anna, t1).await.unwrap(), Mode::Muted);
+    let unread = posts::unread(&h.app, &anna).await.unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].thread.title, "Books");
+    let ov = posts::overview(&h.app, &anna).await.unwrap();
+    assert_eq!(ov.unread_by_board.get(&b.id), Some(&1));
+
+    h.mail.take();
+    h.set(hel(2026, 12, 20, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    let mail = h.mail.take();
+    let to_anna: Vec<_> = mail.iter().filter(|e| e.to == anna.email).collect();
+    assert_eq!(to_anna.len(), 1);
+    assert!(to_anna[0].text.contains("Books"));
+    assert!(!to_anna[0].text.contains("Football"));
+    assert!(to_anna[0].unsubscribe.is_some());
+
+    prefs::set(&h.app, &anna, t1, Mode::Normal).await.unwrap();
+    assert_eq!(posts::unread(&h.app, &anna).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn following_emails_each_delivery_and_skips_the_digest() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    // The opening post was delivered before following: no email for it.
+    digest::send_followed(&h.app).await.unwrap();
+    prefs::set(&h.app, &anna, t, Mode::Followed).await.unwrap();
+    h.mail.take();
+    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+
+    reply(&h, &admin, t, "The coast.").await;
+    reply(&h, &anna, t, "Yes!").await;
+    next_delivery(&h).await;
+    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 1);
+    let mail = h.mail.take();
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].to, anna.email);
+    assert!(mail[0].subject.starts_with("Re: Trip"));
+    assert!(mail[0].text.contains("The coast."));
+    assert!(!mail[0].text.contains("Yes!"), "not your own posts");
+    let reply_to = mail[0].reply_to.clone().expect("a reply address");
+    assert!(reply_to.starts_with("forum+") && reply_to.ends_with("@example.org"));
+    // Nothing new: nothing sent.
+    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+
+    // Followed threads stay out of the digest.
+    h.set(hel(2026, 12, 21, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    assert!(h.mail.take().iter().all(|e| e.to != anna.email));
+}
+
+#[tokio::test]
+async fn one_click_unsubscribe() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    prefs::set(&h.app, &anna, t, Mode::Followed).await.unwrap();
+    let url = email_tokens::unsubscribe_url(&h.app, &anna).await.unwrap();
+    let token = url.rsplit('/').next().unwrap();
+    assert_eq!(
+        url,
+        email_tokens::unsubscribe_url(&h.app, &anna).await.unwrap()
+    );
+    assert!(digest::unsubscribe(&h.app, "nope").await.unwrap().is_none());
+    let m = digest::unsubscribe(&h.app, token).await.unwrap().unwrap();
+    assert_eq!(m.digest, "off");
+    assert_eq!(prefs::get(&h.app, &anna, t).await.unwrap(), Mode::Normal);
+}
+
+// ---------------------------------------------------------------- email in
+
+fn raw_email(from: &str, to: &str, subject: &str, body: &str) -> Vec<u8> {
+    format!(
+        "From: Someone <{from}>\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: <x@y>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}"
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn replies_by_email_become_waiting_posts() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    let addr = email_tokens::reply_address(&h.app, &anna, t)
+        .await
+        .unwrap()
+        .unwrap();
+    h.mail.take();
+
+    let msg = raw_email(
+        "ANNA@example.org",
+        &addr,
+        "Re: Trip",
+        "The north shore.\r\n\r\nOn Sat, 19 Dec 2026 at 18:00, Forum <forum@example.org> wrote:\r\n> Where to?\r\n",
+    );
+    let out = inbound::process(&h.app, &msg, h.now()).await.unwrap();
+    let inbound::Outcome::Posted { post_id } = out else {
+        panic!("{out:?}")
+    };
+    let p = posts::get_post(&h.app, post_id).await.unwrap();
+    assert_eq!(p.status, "waiting");
+    assert_eq!(p.author_id, anna.id);
+    assert_eq!(p.body_md, "The north shore.");
+    let mail = h.mail.take();
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].subject.starts_with("Received"));
+
+    // Someone else using Anna's address: ignored, and nobody is told.
+    let forged = raw_email("mallory@example.org", &addr, "Re: Trip", "Hi");
+    assert!(matches!(
+        inbound::process(&h.app, &forged, h.now()).await.unwrap(),
+        inbound::Outcome::Ignored(_)
+    ));
+    // Out-of-office replies are ignored.
+    let auto = format!(
+        "From: anna@example.org\r\nTo: {addr}\r\nSubject: Away\r\nAuto-Submitted: auto-replied\r\n\r\nI'm away."
+    );
+    assert!(matches!(
+        inbound::process(&h.app, auto.as_bytes(), h.now())
+            .await
+            .unwrap(),
+        inbound::Outcome::Ignored(_)
+    ));
+    // An empty reply is refused with a reason.
+    let empty = raw_email("anna@example.org", &addr, "Re: Trip", "> just a quote\r\n");
+    assert!(matches!(
+        inbound::process(&h.app, &empty, h.now()).await.unwrap(),
+        inbound::Outcome::Refused(_)
+    ));
+    assert!(h.mail.take()[0].subject.starts_with("Not posted"));
+    assert!(h.mail.take().is_empty());
+}
+
+#[tokio::test]
+async fn new_threads_by_email() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let addr = email_tokens::board_address(&h.app, &admin, b.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let msg = raw_email(
+        "admin@example.org",
+        &addr,
+        "Fwd: Sauna on Friday",
+        "Who's in?\r\n-- \r\nAdmin",
+    );
+    let inbound::Outcome::Posted { post_id } =
+        inbound::process(&h.app, &msg, h.now()).await.unwrap()
+    else {
+        panic!()
+    };
+    let p = posts::get_post(&h.app, post_id).await.unwrap();
+    let t = posts::get_thread(&h.app, p.thread_id).await.unwrap();
+    assert_eq!(t.title, "Sauna on Friday");
+    assert_eq!(p.body_md, "Who's in?");
+    assert_eq!(p.status, "waiting");
+
+    let untitled = raw_email("admin@example.org", &addr, "", "Body");
+    assert!(matches!(
+        inbound::process(&h.app, &untitled, h.now()).await.unwrap(),
+        inbound::Outcome::Refused(_)
+    ));
+}
+
+#[tokio::test]
+async fn without_incoming_mail_there_are_no_addresses() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    assert!(
+        email_tokens::board_address(&h.app, &admin, b.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+// ---------------------------------------------------------------- accounts
+
+#[tokio::test]
+async fn sign_in_emails_are_rate_limited() {
+    let h = h().await;
+    let admin = h.admin().await;
+    h.mail.take();
+    for _ in 0..8 {
+        auth::request_login(&h.app, &admin.email, h.now())
+            .await
+            .unwrap();
+    }
+    assert_eq!(h.mail.take().len(), auth::LOGIN_RATE_MAX as usize);
+    h.advance(Duration::minutes(61));
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take().len(), 1);
+}
+
+#[tokio::test]
+async fn changing_your_address_needs_the_new_one_confirmed() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    h.mail.take();
+    let err = auth::request_email_change(&h.app, &anna, &admin.email, h.now())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)));
+    auth::request_email_change(&h.app, &anna, "anna.new@example.org", h.now())
+        .await
+        .unwrap();
+    let mail = h.mail.take();
+    assert_eq!(mail[0].to, "anna.new@example.org");
+    let token = mail[0]
+        .text
+        .lines()
+        .find(|l| l.contains("/email/"))
+        .unwrap()
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    // Not usable as a sign-in link.
+    assert!(auth::redeem(&h.app, &token, h.now()).await.is_err());
+    let m = auth::confirm_email_change(&h.app, &token, h.now())
+        .await
+        .unwrap();
+    assert_eq!(m.email, "anna.new@example.org");
+    // The old address is told.
+    assert_eq!(h.mail.take()[0].to, "anna@example.org");
+    assert!(
+        auth::confirm_email_change(&h.app, &token, h.now())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sign_out_everywhere_and_leaving() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &anna, b.id, "Mine", "My words").await;
+    auth::request_login(&h.app, &anna.email, h.now())
+        .await
+        .unwrap();
+    let s = auth::redeem(&h.app, &h.last_link_token(), h.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        auth::session_count(&h.app, &anna, h.now()).await.unwrap(),
+        2
+    );
+    auth::logout_everywhere(&h.app, &anna).await.unwrap();
+    assert!(
+        auth::session(&h.app, &s.raw_id, h.now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The only admin can't leave.
+    assert!(members::leave(&h.app, &admin, false).await.is_err());
+    members::leave(&h.app, &anna, true).await.unwrap();
+    let gone = h.reload(&anna).await;
+    assert_eq!(gone.status, "removed");
+    let tp = posts::thread_page(&h.app, &admin, t).await.unwrap();
+    assert_eq!(tp.posts[0].post.status, "deleted");
+    // Someone who left gets no sign-in link.
+    h.mail.take();
+    auth::request_login(&h.app, &anna.email, h.now())
+        .await
+        .unwrap();
+    assert!(h.mail.take().is_empty());
+}
+
+// ---------------------------------------------------------------- admin and data
+
+#[tokio::test]
+async fn admins_rename_and_move_threads() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let a = h.board(&admin, "General").await;
+    let b = h.board(&admin, "Kitchen").await;
+    let t = thread(&h, &anna, a.id, "soup??", "Recipes").await;
+    assert!(matches!(
+        posts::admin_update_thread(&h.app, &anna, t, "x", b.id).await,
+        Err(AppError::Forbidden(_))
+    ));
+    posts::admin_update_thread(&h.app, &admin, t, "Soup recipes", b.id)
+        .await
+        .unwrap();
+    let th = posts::get_thread(&h.app, t).await.unwrap();
+    assert_eq!(th.title, "Soup recipes");
+    assert_eq!(th.board_id, b.id);
+}
+
+fn jpeg(w: u32, hh: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, hh, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "Photos", "Look", false, h.now())
+        .await
+        .unwrap();
+    let keep = uploads::store(
+        &h.app,
+        &admin,
+        Some(p.id),
+        jpeg(40, 30),
+        uploads::Kind::Post {
+            full_quality: false,
+        },
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let drop = uploads::store(
+        &h.app,
+        &admin,
+        Some(p.id),
+        jpeg(40, 30),
+        uploads::Kind::Post {
+            full_quality: false,
+        },
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let body = format!("Look\n\n![](/uploads/{})", keep.id);
+    posts::edit(&h.app, &admin, p.id, None, &body, h.now())
+        .await
+        .unwrap();
+    // Still a draft: nothing pruned yet.
+    assert!(uploads::get(&h.app, drop.id).await.is_ok());
+    posts::send(&h.app, &admin, p.id, h.now()).await.unwrap();
+    assert!(uploads::get(&h.app, drop.id).await.is_err());
+    assert!(uploads::get(&h.app, keep.id).await.is_ok());
+    h.set(hel(2026, 12, 19, 18, 1));
+    h.deliver().await;
+
+    let path = export::build(&h.app, &admin, export::Scope::Everything)
+        .await
+        .unwrap();
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+    assert!(names.contains(&"README.txt".to_string()));
+    assert!(names.contains(&"members.csv".to_string()));
+    assert!(names.contains(&format!("images/{}.jpg", keep.id)));
+    let md_name = names
+        .iter()
+        .find(|n| n.starts_with("threads/general/"))
+        .unwrap()
+        .clone();
+    let mut md = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(&md_name).unwrap(), &mut md).unwrap();
+    assert!(md.contains("# Photos"));
+    assert!(md.contains(&format!("(../../images/{}.jpg)", keep.id)));
+
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    assert!(
+        export::build(&h.app, &anna, export::Scope::Everything)
+            .await
+            .is_err()
+    );
+    let mine = export::build(&h.app, &anna, export::Scope::Member(&anna))
+        .await
+        .unwrap();
+    let z = zip::ZipArchive::new(std::fs::File::open(&mine).unwrap()).unwrap();
+    assert!(z.file_names().all(|n| !n.unwrap().starts_with("threads/")));
+}

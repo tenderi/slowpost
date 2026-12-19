@@ -265,7 +265,7 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 - [x] Full-text search
 - [x] Weekly digest and per-thread mute or follow
 - [x] Optional posts-per-thread-per-day cap
-- [ ] Passkeys
+- [x] Passkeys
 - [x] Invite tree view and invite quotas
 - [x] Data export for members (their own posts as Markdown) and for admins (whole instance)
 - [ ] Finnish and other translations
@@ -307,6 +307,7 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Search covers delivered posts only** (SQLite FTS5, every word must match, as a prefix), plus thread titles. Drafts and waiting posts never show up for anyone.
 - **Leaving is self-service.** A member can leave on their own and choose whether their posts go too; the last admin can't leave.
 - **Exports are Markdown, not a database dump.** A member gets everything they wrote, drafts included; an admin gets every delivered post, the public images, the member list and the About text, but never others' drafts. Backups are a separate matter (Litestream and restic).
+- **Passkeys are hand-rolled WebAuthn, without OpenSSL,** so the binary stays static: a small CBOR reader, and signature checks for ES256 (`p256`), EdDSA (`ed25519-dalek`) and RS256 (computed directly, for Windows Hello). Attestation is "none": which device made a key doesn't matter here. Keys are discoverable, so signing in needs no address typed. Each challenge works once and for five minutes; a signature counter that goes backwards is refused. Email links keep working. Browsers allow passkeys only on a named host over HTTPS (or localhost), so the option is hidden elsewhere.
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
 
 Schema differences from the sketch above:
@@ -318,4 +319,5 @@ Schema differences from the sketch above:
 - `uploads` records MIME types and dimensions; `threads` records `created_at` and `last_seq`.
 - `posts_fts` (FTS5, external content, kept in step by triggers) for search.
 - `thread_prefs` (muted or followed, with the seq following started from) and `email_tokens` (reply, new-thread and unsubscribe tokens) for email in and out.
+- `passkeys` (COSE public key, algorithm, counter, a name) and `webauthn_challenges`.
 - `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).

@@ -29,13 +29,26 @@ async fn site(app: &App) -> String {
         .unwrap_or_else(|_| "Slowpost".into())
 }
 
-fn login_form(email: &str, error: Option<&str>) -> maud::Html {
+pub fn session_cookie(app: &App, raw_id: &str) -> String {
+    let secure = if app.cfg.https() { "; Secure" } else { "" };
+    format!(
+        "{COOKIE}={raw_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        auth::SESSION_TTL.num_seconds()
+    )
+}
+
+fn login_form(email: &str, error: Option<&str>, passkeys: bool) -> maud::Html {
     html! {
         @if let Some(e) = error { p.errors role="alert" { (e) } }
         form.stack method="post" action="/login" {
-            label { "Your email address" input type="email" name="email" value=(email) required autocomplete="email" autofocus; }
+            label { "Your email address" input type="email" name="email" value=(email) required autocomplete="username webauthn" autofocus; }
             button.primary type="submit" { "Email me a sign-in link" }
         }
+        @if passkeys { div.passkey-login hidden data-passkey-login="" {
+            p.or { span { "or" } }
+            button.big type="button" { "Sign in with a passkey" }
+            p.errors.passkey-error hidden role="alert" {}
+        } }
     }
 }
 
@@ -52,8 +65,8 @@ async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
         html! {
             main.narrow {
                 h1 { (site) }
-                p { "A private forum. Members sign in with a link sent to their email; there are no passwords." }
-                (login_form("", None))
+                p { "A private forum. Members sign in with a link sent to their email, or with a passkey; there are no passwords." }
+                (login_form("", None, app.cfg.passkeys_possible()))
                 p.muted.small { "New here? You need an invite link from a member." }
             }
         },
@@ -86,7 +99,7 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
             layout::bare_site(
                 "Sign in",
                 &site,
-                html! { main.narrow { h1 { (site) } (login_form(&f.email, Some(&msg))) } },
+                html! { main.narrow { h1 { (site) } (login_form(&f.email, Some(&msg), app.cfg.passkeys_possible())) } },
             ),
         )
             .into_response()),
@@ -120,12 +133,7 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
             }
             e => WebError(e),
         })?;
-    let secure = if app.cfg.https() { "; Secure" } else { "" };
-    let cookie = format!(
-        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
-        s.raw_id,
-        auth::SESSION_TTL.num_seconds()
-    );
+    let cookie = session_cookie(&app, &s.raw_id);
     let to = if s.joined {
         "/profile?notice=Welcome!%20Add%20a%20few%20words%20about%20yourself%20if%20you%20like."
     } else {

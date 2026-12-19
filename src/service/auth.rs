@@ -550,3 +550,23 @@ pub async fn logout_everywhere(app: &App, me: &Member) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Opens a session for a member who proved who they are another way (a passkey).
+pub async fn start_session(app: &App, member_id: i64, now: DateTime<Utc>) -> Result<NewSession> {
+    let raw_id = random_token();
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, member_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&raw_id))
+    .bind(member_id)
+    .bind(ts(now))
+    .bind(ts(now))
+    .bind(ts(now + SESSION_TTL))
+    .execute(&app.db)
+    .await?;
+    Ok(NewSession {
+        raw_id,
+        member_id,
+        joined: false,
+    })
+}

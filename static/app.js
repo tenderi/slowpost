@@ -206,3 +206,83 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
     }
   });
 })();
+
+// ---------------------------------------------------------------- passkeys
+
+(() => {
+  if (!window.PublicKeyCredential || !navigator.credentials) return;
+  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64 = (s) => {
+    const t = s.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(t + "===".slice((t.length + 3) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  };
+  const post = async (url, body) => {
+    const r = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "Something went wrong.");
+    return data;
+  };
+  const show = (box, msg) => {
+    const p = box.querySelector(".passkey-error");
+    if (p) { p.textContent = msg; p.hidden = !msg; }
+  };
+  const cancelled = (e) => e && (e.name === "NotAllowedError" || e.name === "AbortError");
+
+  const reg = document.querySelector("[data-passkey-register]");
+  if (reg) {
+    reg.hidden = false;
+    const button = reg.querySelector("button");
+    button.addEventListener("click", async () => {
+      show(reg, "");
+      button.disabled = true;
+      try {
+        const o = await post("/passkeys/register/options");
+        o.challenge = unb64(o.challenge);
+        o.user.id = unb64(o.user.id);
+        o.excludeCredentials = o.excludeCredentials.map((c) => ({ ...c, id: unb64(c.id) }));
+        const cred = await navigator.credentials.create({ publicKey: o });
+        await post("/passkeys/register", {
+          clientDataJson: b64(cred.response.clientDataJSON),
+          attestationObject: b64(cred.response.attestationObject),
+          name: reg.querySelector("input[name=passkey_name]").value,
+        });
+        location.href = "/profile?notice=" + encodeURIComponent("Passkey added. Next time, sign in with it.");
+      } catch (e) {
+        if (e && e.name === "InvalidStateError") show(reg, "This device already has a passkey for this forum.");
+        else if (!cancelled(e)) show(reg, e.message || String(e));
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
+  const login = document.querySelector("[data-passkey-login]");
+  if (login) {
+    login.hidden = false;
+    const button = login.querySelector("button");
+    button.addEventListener("click", async () => {
+      show(login, "");
+      try {
+        const o = await post("/passkeys/login/options");
+        o.challenge = unb64(o.challenge);
+        const cred = await navigator.credentials.get({ publicKey: o });
+        const r = await post("/passkeys/login", {
+          id: b64(cred.rawId),
+          clientDataJson: b64(cred.response.clientDataJSON),
+          authenticatorData: b64(cred.response.authenticatorData),
+          signature: b64(cred.response.signature),
+        });
+        location.href = r.redirect || "/";
+      } catch (e) {
+        if (!cancelled(e)) show(login, e.message || String(e));
+      }
+    });
+  }
+})();

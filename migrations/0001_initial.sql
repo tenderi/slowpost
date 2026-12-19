@@ -151,3 +151,23 @@ CREATE TABLE email_tokens (
   created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX email_tokens_one ON email_tokens (member_id, kind, COALESCE(thread_id, 0), COALESCE(board_id, 0));
+
+-- Passkeys (WebAuthn). The public key is kept as COSE bytes.
+CREATE TABLE passkeys (
+  id INTEGER PRIMARY KEY,
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  credential_id TEXT NOT NULL UNIQUE,              -- base64url
+  public_key BLOB NOT NULL,
+  alg INTEGER NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+
+-- One-time challenges for registering or using a passkey.
+CREATE TABLE webauthn_challenges (
+  challenge TEXT PRIMARY KEY,                      -- base64url
+  member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,  -- set when registering
+  expires_at TEXT NOT NULL
+);

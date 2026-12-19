@@ -507,3 +507,244 @@ async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
     let z = zip::ZipArchive::new(std::fs::File::open(&mine).unwrap()).unwrap();
     assert!(z.file_names().all(|n| !n.unwrap().starts_with("threads/")));
 }
+
+// ---------------------------------------------------------------- passkeys
+
+mod soft_key {
+    //! A software authenticator, enough to register and sign in.
+    use p256::ecdsa::signature::Signer;
+    use sha2::{Digest, Sha256};
+
+    pub struct Key {
+        pub sk: p256::ecdsa::SigningKey,
+        pub id: Vec<u8>,
+        pub count: u32,
+    }
+
+    fn bytes(b: &[u8]) -> Vec<u8> {
+        let mut v = if b.len() < 24 {
+            vec![0x40 | b.len() as u8]
+        } else if b.len() < 256 {
+            vec![0x58, b.len() as u8]
+        } else {
+            vec![0x59, (b.len() >> 8) as u8, b.len() as u8]
+        };
+        v.extend_from_slice(b);
+        v
+    }
+
+    fn text(s: &str) -> Vec<u8> {
+        let mut v = vec![0x60 | s.len() as u8];
+        v.extend_from_slice(s.as_bytes());
+        v
+    }
+
+    impl Key {
+        pub fn new(seed: u8) -> Key {
+            Key {
+                sk: p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap(),
+                id: vec![seed; 16],
+                count: 0,
+            }
+        }
+
+        fn cose(&self) -> Vec<u8> {
+            let p = self.sk.verifying_key().to_encoded_point(false);
+            let mut v = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21];
+            v.extend(bytes(p.x().unwrap()));
+            v.push(0x22);
+            v.extend(bytes(p.y().unwrap()));
+            v
+        }
+
+        fn auth_data(&self, rp_id: &str, with_cred: bool) -> Vec<u8> {
+            let mut ad = Sha256::digest(rp_id.as_bytes()).to_vec();
+            ad.push(if with_cred { 0x45 } else { 0x05 });
+            ad.extend_from_slice(&self.count.to_be_bytes());
+            if with_cred {
+                ad.extend_from_slice(&[0u8; 16]);
+                ad.extend_from_slice(&(self.id.len() as u16).to_be_bytes());
+                ad.extend_from_slice(&self.id);
+                ad.extend(self.cose());
+            }
+            ad
+        }
+
+        pub fn client_data(kind: &str, challenge: &str, origin: &str) -> Vec<u8> {
+            format!(r#"{{"type":"{kind}","challenge":"{challenge}","origin":"{origin}","crossOrigin":false}}"#)
+                .into_bytes()
+        }
+
+        /// (clientDataJSON, attestationObject)
+        pub fn create(&self, challenge: &str, origin: &str, rp_id: &str) -> (Vec<u8>, Vec<u8>) {
+            let cd = Self::client_data("webauthn.create", challenge, origin);
+            let mut ao = vec![0xa3];
+            ao.extend(text("fmt"));
+            ao.extend(text("none"));
+            ao.extend(text("attStmt"));
+            ao.push(0xa0);
+            ao.extend(text("authData"));
+            ao.extend(bytes(&self.auth_data(rp_id, true)));
+            (cd, ao)
+        }
+
+        /// (clientDataJSON, authenticatorData, signature)
+        pub fn get(
+            &mut self,
+            challenge: &str,
+            origin: &str,
+            rp_id: &str,
+        ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+            self.count += 1;
+            let cd = Self::client_data("webauthn.get", challenge, origin);
+            let ad = self.auth_data(rp_id, false);
+            let mut msg = ad.clone();
+            msg.extend_from_slice(&Sha256::digest(&cd));
+            let sig: p256::ecdsa::Signature = self.sk.sign(&msg);
+            (cd, ad, sig.to_der().as_bytes().to_vec())
+        }
+    }
+}
+
+#[tokio::test]
+async fn passkeys_register_and_sign_in() {
+    use slowpost::domain::webauthn::b64;
+    use slowpost::service::passkeys::{self, Assertion};
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let (origin, rp) = ("http://forum.test", "forum.test");
+    let mut key = soft_key::Key::new(5);
+
+    let o = passkeys::register_options(&h.app, &anna, h.now())
+        .await
+        .unwrap();
+    assert_eq!(o["rp"]["id"], rp);
+    let ch = o["challenge"].as_str().unwrap().to_string();
+    // Another member can't use Anna's challenge.
+    let (cd, ao) = key.create(&ch, origin, rp);
+    assert!(
+        passkeys::register(&h.app, &admin, &cd, &ao, "x", h.now())
+            .await
+            .is_err()
+    );
+    // ...and that spent it.
+    assert!(
+        passkeys::register(&h.app, &anna, &cd, &ao, "x", h.now())
+            .await
+            .is_err()
+    );
+
+    let ch = passkeys::register_options(&h.app, &anna, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ao) = key.create(&ch, "http://evil.test", rp);
+    assert!(
+        passkeys::register(&h.app, &anna, &cd, &ao, "x", h.now())
+            .await
+            .is_err()
+    );
+
+    let ch = passkeys::register_options(&h.app, &anna, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ao) = key.create(&ch, origin, rp);
+    let pk = passkeys::register(&h.app, &anna, &cd, &ao, "  Laptop ", h.now())
+        .await
+        .unwrap();
+    assert_eq!(pk.name, "Laptop");
+    assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 1);
+
+    // Sign in.
+    let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ad, sig) = key.get(&ch, origin, rp);
+    let cred = b64(&key.id);
+    let a = Assertion {
+        credential_id: &cred,
+        client_data_json: &cd,
+        authenticator_data: &ad,
+        signature: &sig,
+    };
+    let s = passkeys::login(&h.app, &a, h.now()).await.unwrap();
+    assert_eq!(s.member_id, anna.id);
+    assert!(
+        slowpost::service::auth::session(&h.app, &s.raw_id, h.now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Replaying the same assertion fails: the challenge is spent.
+    assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
+
+    // A tampered signature fails.
+    let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ad, mut sig) = key.get(&ch, origin, rp);
+    let last = sig.len() - 1;
+    sig[last] ^= 1;
+    let a = Assertion {
+        credential_id: &cred,
+        client_data_json: &cd,
+        authenticator_data: &ad,
+        signature: &sig,
+    };
+    assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
+
+    // A counter going backwards (a cloned key) fails.
+    let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    key.count = 0;
+    let (cd, ad, sig) = key.get(&ch, origin, rp);
+    let a = Assertion {
+        credential_id: &cred,
+        client_data_json: &cd,
+        authenticator_data: &ad,
+        signature: &sig,
+    };
+    assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
+
+    // Expired challenges fail.
+    let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.advance(Duration::minutes(6));
+    key.count = 10;
+    let (cd, ad, sig) = key.get(&ch, origin, rp);
+    let a = Assertion {
+        credential_id: &cred,
+        client_data_json: &cd,
+        authenticator_data: &ad,
+        signature: &sig,
+    };
+    assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
+
+    // Removed members and removed keys can't sign in.
+    passkeys::remove(&h.app, &anna, pk.id).await.unwrap();
+    let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ad, sig) = key.get(&ch, origin, rp);
+    let a = Assertion {
+        credential_id: &cred,
+        client_data_json: &cd,
+        authenticator_data: &ad,
+        signature: &sig,
+    };
+    assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
+    assert!(passkeys::remove(&h.app, &admin, pk.id).await.is_err());
+}

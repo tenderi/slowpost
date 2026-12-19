@@ -79,6 +79,7 @@ async fn profile_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
+    let keys = crate::service::passkeys::list(&app, &cx.me).await?;
     let m = &cx.me;
     let digest_opt = |v: &str, label: &str| {
         html! {
@@ -118,6 +119,35 @@ async fn profile_page(
             @if m.avatar_upload_id.is_some() {
                 form.inline method="post" action="/profile/avatar/remove" { button.link type="submit" { "Remove" } }
             }
+        }
+        @if app.cfg.passkeys_possible() || !keys.is_empty() {
+        h2 { "Passkeys" }
+        p.small.muted { "Sign in with your device's fingerprint, face or PIN instead of waiting for an email. Email links keep working too." }
+        @if !keys.is_empty() {
+            ul.passkeys {
+                @for k in &keys {
+                    li.row {
+                        form.row.grow method="post" action={"/passkeys/" (k.id) "/rename"} {
+                            input type="text" name="name" value=(k.name) maxlength="60" aria-label="Passkey name";
+                            button.link type="submit" { "Rename" }
+                        }
+                        span.small.muted {
+                            "added " (layout::when(parse_ts(&k.created_at), cx.now, cx.tz()))
+                            @if let Some(u) = &k.last_used_at { " · last used " (layout::when(parse_ts(u), cx.now, cx.tz())) }
+                        }
+                        form.inline method="post" action={"/passkeys/" (k.id) "/remove"} { button.link type="submit" { "Remove" } }
+                    }
+                }
+            }
+        }
+        @if app.cfg.passkeys_possible() { div.passkey-add hidden data-passkey-register="" {
+            div.row {
+                input type="text" name="passkey_name" placeholder="Name it, e.g. “Laptop”" maxlength="60" aria-label="Name for the new passkey";
+                button type="button" { "Add a passkey" }
+            }
+            p.errors.passkey-error hidden role="alert" {}
+        } }
+        noscript { p.small.muted { "Adding a passkey needs JavaScript." } }
         }
         h2 { "Sign-ins" }
         p { "You're signed in on " (sessions) " device" @if sessions != 1 { "s" } "." }

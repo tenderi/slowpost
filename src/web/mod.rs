@@ -6,6 +6,7 @@ mod admin;
 mod auth;
 mod forum;
 mod layout;
+mod passkeys;
 mod people;
 
 use crate::service::members::Member;
@@ -34,6 +35,7 @@ pub fn router(app: App) -> Router {
         .merge(forum::routes())
         .merge(people::routes())
         .merge(admin::routes())
+        .merge(passkeys::routes())
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(cross_origin))

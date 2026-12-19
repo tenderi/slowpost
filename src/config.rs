@@ -237,6 +237,30 @@ impl Config {
         format!("{}{path}", self.base_url)
     }
 
+    /// The page origin browsers report, e.g. `https://forum.example.org`.
+    pub fn origin(&self) -> String {
+        match url::Url::parse(&self.base_url) {
+            Ok(u) => u.origin().ascii_serialization(),
+            Err(_) => self.base_url.clone(),
+        }
+    }
+
+    /// The WebAuthn relying-party id: the host name, without the port.
+    pub fn rp_id(&self) -> String {
+        url::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// Browsers allow passkeys only on a named host over HTTPS (or localhost).
+    pub fn passkeys_possible(&self) -> bool {
+        let rp = self.rp_id();
+        let named =
+            !rp.is_empty() && rp.parse::<std::net::IpAddr>().is_err() && !rp.starts_with('[');
+        named && (self.https() || rp == "localhost" || rp.ends_with(".localhost"))
+    }
+
     pub fn https(&self) -> bool {
         self.base_url.starts_with("https://")
     }
@@ -262,6 +286,25 @@ mod tests {
         assert!(c.mail.is_none());
         assert!(c.https());
         assert_eq!(c.url("/t/1"), "https://f.example/t/1");
+    }
+
+    #[test]
+    fn passkey_hosts() {
+        let c =
+            |u: &str| Config::parse(&format!("base_url = \"{u}\""), Path::new("/x"), None).unwrap();
+        assert!(c("https://forum.example.org").passkeys_possible());
+        assert_eq!(
+            c("https://forum.example.org:8443/").rp_id(),
+            "forum.example.org"
+        );
+        assert_eq!(
+            c("https://forum.example.org:8443/").origin(),
+            "https://forum.example.org:8443"
+        );
+        assert!(c("http://localhost:8080").passkeys_possible());
+        assert!(!c("http://forum.example.org").passkeys_possible());
+        assert!(!c("https://10.0.0.1").passkeys_possible());
+        assert!(!c("http://127.0.0.1:8765").passkeys_possible());
     }
 
     #[test]

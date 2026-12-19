@@ -45,6 +45,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid v
 main { max-width: 880px; width: 100%; padding: 28px 0 64px; }
 main:has(form.compose) { max-width: none; }
 body.bare main { margin: 0 auto; padding: 24px 18px 64px; }
+body.bare main.narrow { max-width: 480px; padding-top: 12vh; }
 main.narrow { max-width: 480px; padding-top: 12vh; }
 footer.bottom { text-align: center; padding: 20px; font-size: 14px; }
 footer.bottom a { color: var(--muted); }
@@ -175,3 +176,10 @@ details.confirm > summary, details.menu > summary { cursor: pointer; color: var(
 details.confirm[open] > summary, details.menu[open] > summary { margin-bottom: 8px; }
 details.menu > div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; }
 body.bare main.narrow h1 { font-size: 34px; }
+.passkey-login { display: grid; gap: 10px; }
+.passkey-login p.or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+.passkey-login p.or::before, .passkey-login p.or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+ul.passkeys { list-style: none; padding: 0; margin: 0 0 12px; }
+ul.passkeys li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+ul.passkeys input[type=text] { width: 240px; padding: 5px 9px; }
+.passkey-add input[type=text] { width: 280px; }

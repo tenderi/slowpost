@@ -15,6 +15,9 @@ pub struct Member {
     pub digest: String,
     /// "en", "fi", or "" for the forum's language.
     pub language: String,
+    /// Minutes the member's own posts wait before others see them, in
+    /// instant mode. 0 = at once.
+    pub hold_minutes: i64,
     pub status: String,
     pub last_digest_seq: i64,
     pub joined_seq: i64,
@@ -38,7 +41,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, status, last_digest_seq, joined_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, status, last_digest_seq, joined_seq, created_at"
     };
 }
 
@@ -90,6 +93,24 @@ pub async fn update_profile(
         .execute(&app.db)
         .await?;
     get(app, me.id).await
+}
+
+/// The choices for holding one's own posts, in minutes.
+pub const HOLDS: [i64; 4] = [0, 5, 10, 30];
+
+/// How long the member's own posts wait before others see them (instant
+/// mode only; batches already wait). Posts already waiting follow the new
+/// setting on the scheduler's next tick.
+pub async fn set_hold(app: &App, me: &Member, minutes: i64) -> Result<()> {
+    if !HOLDS.contains(&minutes) {
+        return invalid("Choose how long to hold your posts.");
+    }
+    sqlx::query("UPDATE members SET hold_minutes = ? WHERE id = ?")
+        .bind(minutes)
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }
 
 /// "", "en" or "fi"; "" follows the forum's language.

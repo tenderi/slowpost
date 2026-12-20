@@ -93,28 +93,42 @@ pub async fn first_post_id(app: &App, thread_id: i64) -> Result<Option<i64>> {
 
 /// When a post sent now would be delivered: at once, unless the forum
 /// delivers in batches.
-pub async fn delivery_eta(app: &App, sent_at: DateTime<Utc>) -> Result<DateTime<Utc>> {
+/// When a post `author` sent at `sent_at` reaches everyone.
+pub async fn delivery_eta(
+    app: &App,
+    author: &Member,
+    sent_at: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
     let s = settings::load(app).await?;
-    Ok(eta(app, &s, sent_at))
+    Ok(eta(app, &s, author.hold_minutes, sent_at))
 }
 
-fn eta(app: &App, s: &settings::Settings, sent_at: DateTime<Utc>) -> DateTime<Utc> {
+/// In batches, the next slot after the hold; otherwise the author's own
+/// hold, if they keep one.
+pub fn eta(
+    app: &App,
+    s: &settings::Settings,
+    author_hold: i64,
+    sent_at: DateTime<Utc>,
+) -> DateTime<Utc> {
     if s.batched {
         schedule::delivery_time(sent_at, s.hold(), &s.slots, app.cfg.tz)
     } else {
-        sent_at
+        sent_at + Duration::minutes(author_hold)
     }
 }
 
-/// Without batches, a sent post is delivered on the spot.
+/// Without batches, a sent post is delivered on the spot, unless its author
+/// holds their posts for a while (the scheduler delivers it then).
 async fn deliver_if_instant(
     app: &App,
     s: &settings::Settings,
+    author: &Member,
     post_id: i64,
     thread_id: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if !s.batched {
+    if !s.batched && author.hold_minutes == 0 {
         deliver_ids(app, &[(post_id, thread_id)], now).await?;
     }
     Ok(())
@@ -170,7 +184,7 @@ pub async fn new_thread(
     tx.commit().await?;
     if send_now {
         let s = settings::load(app).await?;
-        deliver_if_instant(app, &s, post_id, thread_id, now).await?;
+        deliver_if_instant(app, &s, me, post_id, thread_id, now).await?;
     }
     Ok((
         get_thread(app, thread_id).await?,
@@ -240,8 +254,8 @@ pub async fn send(
         .await?;
     // Images uploaded and then taken out of the text go now.
     uploads::prune(app, Some(post_id)).await?;
-    deliver_if_instant(app, &s, post_id, p.thread_id, now).await?;
-    Ok(eta(app, &s, now))
+    deliver_if_instant(app, &s, me, post_id, p.thread_id, now).await?;
+    Ok(eta(app, &s, me.hold_minutes, now))
 }
 
 /// Refuses a send that would break the posts-per-thread-per-day setting.
@@ -305,8 +319,8 @@ pub async fn reply_now(
     .bind(ts(now))
     .fetch_one(&app.db)
     .await?;
-    deliver_if_instant(app, &s, id, thread_id, now).await?;
-    Ok((get_post(app, id).await?, eta(app, &s, now)))
+    deliver_if_instant(app, &s, me, id, thread_id, now).await?;
+    Ok((get_post(app, id).await?, eta(app, &s, me.hold_minutes, now)))
 }
 
 /// Edits a post's text (and the thread title, when it's the opening post of
@@ -525,18 +539,29 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
 /// and as often as you like. Returns how many posts went out.
 pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
     let s = settings::load(app).await?;
-    // Without batches everything waiting goes (left from when there were).
-    let cutoff = if s.batched {
-        schedule::delivery_cutoff(now, s.hold(), &s.slots, app.cfg.tz)
+    let due: Vec<(i64, i64)> = if s.batched {
+        let cutoff = schedule::delivery_cutoff(now, s.hold(), &s.slots, app.cfg.tz);
+        sqlx::query_as(
+            "SELECT id, thread_id FROM posts WHERE status = 'waiting' AND sent_at <= ? ORDER BY sent_at, id",
+        )
+        .bind(ts(cutoff))
+        .fetch_all(&app.db)
+        .await?
     } else {
-        now
+        // Without batches a post waits only for its author's own hold
+        // (and anything left from when there were batches goes at once).
+        let waiting: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT p.id, p.thread_id, p.sent_at, m.hold_minutes FROM posts p JOIN members m ON m.id = p.author_id
+             WHERE p.status = 'waiting' AND p.sent_at IS NOT NULL ORDER BY p.sent_at, p.id",
+        )
+        .fetch_all(&app.db)
+        .await?;
+        waiting
+            .into_iter()
+            .filter(|(_, _, sent, hold)| parse_ts(sent) + Duration::minutes(*hold) <= now)
+            .map(|(id, thread, _, _)| (id, thread))
+            .collect()
     };
-    let due: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, thread_id FROM posts WHERE status = 'waiting' AND sent_at <= ? ORDER BY sent_at, id",
-    )
-    .bind(ts(cutoff))
-    .fetch_all(&app.db)
-    .await?;
     if !due.is_empty() {
         deliver_ids(app, &due, now).await?;
     }
@@ -544,17 +569,14 @@ pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
 }
 
 /// An admin's announcement skips the queue ("the server moves tonight").
-pub async fn deliver_now(
-    app: &App,
-    admin: &Member,
-    post_id: i64,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    if !admin.is_admin() {
+/// Without batches anyone may skip their own hold.
+pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc>) -> Result<()> {
+    let s = settings::load(app).await?;
+    if s.batched && !me.is_admin() {
         return forbidden("Only admins can deliver a post at once.");
     }
     let p = get_post(app, post_id).await?;
-    own_post(&p, admin)?;
+    own_post(&p, me)?;
     if p.status != "waiting" {
         return invalid("Send the post first; only a waiting post can be delivered at once.");
     }
@@ -620,8 +642,7 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
         .into_iter()
         .map(|v| {
             let sent = parse_ts(v.post.sent_at.as_deref().unwrap_or(&v.post.created_at));
-            let eta = schedule::delivery_time(sent, s.hold(), &s.slots, app.cfg.tz);
-            (v, eta)
+            (v, eta(app, &s, me.hold_minutes, sent))
         })
         .collect();
     let read = read_position(app, me, thread_id).await?;
@@ -882,7 +903,7 @@ pub async fn my_queue(app: &App, me: &Member) -> Result<Vec<Queued>> {
         let eta = post
             .sent_at
             .as_deref()
-            .map(|t| schedule::delivery_time(parse_ts(t), s.hold(), &s.slots, app.cfg.tz));
+            .map(|t| eta(app, &s, me.hold_minutes, parse_ts(t)));
         out.push(Queued {
             post,
             thread,

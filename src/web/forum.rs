@@ -47,7 +47,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let unread = posts::unread(&app, &cx.me).await?;
     let index = board_list(&cx).await?;
     let (_, waiting) = cx.queue;
-    let next = cx.eta_label();
+    let next = cx.next_delivery_label();
     let body = html! {
         h1 { (t("New since your last visit")) }
         @if waiting > 0 {
@@ -663,7 +663,7 @@ async fn new_thread(
     Ok(match a {
         Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
         Act::Send => {
-            let eta = posts::delivery_eta(&app, cx.now).await?;
+            let eta = posts::delivery_eta(&app, &cx.me, cx.now).await?;
             go(&format!("/t/{}", thread.id), Some(&cx.sent_notice(eta)))
         }
         Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
@@ -780,7 +780,7 @@ async fn edit_page(
     };
     let eta = match (p.status.as_str(), p.sent_at.as_deref()) {
         ("waiting", Some(s)) => Some(layout::slot_label(
-            posts::delivery_eta(&app, crate::db::parse_ts(s)).await?,
+            posts::delivery_eta(&app, &cx.me, crate::db::parse_ts(s)).await?,
             cx.now,
             cx.tz(),
         )),
@@ -923,7 +923,11 @@ async fn deliver_now(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<
     posts::deliver_now(&app, &me, id, app.now()).await?;
     Ok(go(
         &format!("/t/{}#p-{}", p.thread_id, p.id),
-        Some("Delivered now."),
+        Some(if me.is_admin() {
+            "Delivered now."
+        } else {
+            "Posted."
+        }),
     ))
 }
 

@@ -945,4 +945,28 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
+    (
+        "Sent. Others will see it at {}; until then you can edit or withdraw it.",
+        "Lähetetty. Muut näkevät sen klo {}; siihen asti voit muokata tai perua sen.",
+    ),
+    ("Post now", "Julkaise heti"),
+    ("Hold my posts", "Pidätä viestejäni"),
+    (
+        "Your posts wait this long before others see them, so you can still fix or withdraw them.",
+        "Viestisi odottavat näin kauan ennen kuin muut näkevät ne, joten ehdit vielä korjata tai perua ne.",
+    ),
+    (
+        "This forum delivers in batches, which already gives you that time, so this applies only if it switches to instant delivery.",
+        "Tämä foorumi jakelee viestit erissä, mikä antaa jo tämän ajan, joten asetus koskee vain välitöntä jakelua.",
+    ),
+    ("No, post at once", "Ei, julkaise heti"),
+    ("{} minutes", "{} minuuttia"),
+    (
+        "Posts appear as soon as they're sent. If you'd like a few minutes to fix them first, choose a hold on your profile.",
+        "Viestit näkyvät heti, kun ne lähetetään. Jos haluat muutaman minuutin aikaa korjata ne ensin, valitse pidätys profiilistasi.",
+    ),
+    (
+        "Choose how long to hold your posts.",
+        "Valitse, kuinka kauan viestejäsi pidätetään.",
+    ),
 ];

@@ -1675,3 +1675,41 @@ async fn every_way_back_to_the_thread_keeps_the_round() {
     assert!(r.location().contains(&format!("v={older}")));
     assert!(!r.location().contains(&format!("v={}", older + 1)));
 }
+
+#[tokio::test]
+async fn homes_list_and_its_links_share_one_cutoff() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (a, a_first) = posts::new_thread(&h.app, &admin, board.id, "A", "Hello", true, h.now())
+        .await
+        .unwrap();
+    // Home took its cutoff here; B and a reply in A arrive while it builds.
+    let v = posts::newest_seq(&h.app).await.unwrap();
+    posts::new_thread(&h.app, &admin, board.id, "B", "Later", true, h.now())
+        .await
+        .unwrap();
+    posts::reply_now(&h.app, &admin, a.id, "Later in A", h.now())
+        .await
+        .unwrap();
+    let list = posts::unread_through(&h.app, &anna, v).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].thread.id, list[0].new_posts), (a.id, 1));
+    assert_eq!(list[0].last_unread_seq, v);
+    assert_eq!(list[0].first_unread.post.id, a_first.id);
+    // Opening A in that round: B is news for the next round, not next.
+    let s = sign_in(&h, &anna).await;
+    let page = send(&h, get(&format!("/t/{}?v={v}", a.id), Some(&s)))
+        .await
+        .body;
+    assert_eq!(next_link(&page), Some("/".to_string()));
+    assert!(page.contains("New posts have arrived."));
+    // Home drawn now starts a new round: opening A read its reply, so B.
+    let home = send(&h, get("/", Some(&s))).await.body;
+    let now_v = posts::newest_seq(&h.app).await.unwrap();
+    assert!(home.contains(&format!("?v={now_v}#p-")));
+    let list = posts::unread_through(&h.app, &anna, now_v).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_ne!(list[0].thread.id, a.id);
+}

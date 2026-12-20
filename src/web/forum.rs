@@ -44,10 +44,12 @@ pub fn routes() -> Router<App> {
 
 async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
-    let unread = posts::unread(&app, &cx.me).await?;
-    // This visit's finish line: titles opened from here lead on to the next
-    // unread thread up to it, and no further.
-    let round = Some(posts::newest_seq(&app).await?).filter(|&s| s > 0);
+    // This visit's finish line, taken before the list so both agree:
+    // titles opened from here lead on to the next unread thread up to it,
+    // and no further.
+    let newest = posts::newest_seq(&app).await?;
+    let round = Some(newest).filter(|&s| s > 0);
+    let unread = posts::unread_through(&app, &cx.me, newest).await?;
     let index = board_list(&cx, round).await?;
     let (_, waiting) = cx.queue;
     let next = cx.eta_label();

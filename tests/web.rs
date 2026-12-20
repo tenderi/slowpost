@@ -1109,6 +1109,65 @@ async fn bulk_read_accepts_a_long_list_even_after_another_tab_caught_up() {
     }
 }
 
+#[tokio::test]
+async fn a_long_run_of_read_posts_folds_away_but_stays_in_the_page() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, _) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+    let mut ids = Vec::new();
+    for i in 1..20 {
+        h.advance(chrono::Duration::minutes(1));
+        let (p, _) = posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+        ids.push(p.id);
+    }
+    let a = sign_in(&h, &anna).await;
+    let path = format!("/t/{}", thread.id);
+    // Nothing read yet: nothing folded.
+    let first = send(&h, get(&path, Some(&a))).await;
+    assert!(!first.body.contains("details class=\"fold\""));
+
+    // Five more arrive after Anna read posts 0 to 19.
+    for i in 20..25 {
+        h.advance(chrono::Duration::minutes(1));
+        posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+    }
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    // Posts 1 to 16 are folded; 0 and 17 to 19 stay in view above the new ones.
+    let fold_at = page.find("<details class=\"fold\">").expect("a fold");
+    let fold_end = fold_at + page[fold_at..].find("</details>").unwrap();
+    assert!(page[fold_at..fold_end].contains("Show 16 earlier posts"));
+    for i in 0..25 {
+        let at = page
+            .find(&format!("<p>Post {i}</p>"))
+            .unwrap_or_else(|| panic!("post {i}"));
+        assert_eq!(
+            (fold_at..fold_end).contains(&at),
+            (1..17).contains(&i),
+            "post {i}"
+        );
+    }
+    assert!(page.find("id=\"new\"").unwrap() > fold_end);
+    // Read again in full, it opens from the start unfolded.
+    let again = send(&h, get(&path, Some(&a))).await.body;
+    assert!(!again.contains("details class=\"fold\""));
+    // A permalink to a folded post still leads to it.
+    let r = send(&h, get(&format!("/p/{}", ids[4]), Some(&a))).await;
+    assert!(
+        r.location().ends_with(&format!("#p-{}", ids[4])),
+        "{}",
+        r.location()
+    );
+}
+
 fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }

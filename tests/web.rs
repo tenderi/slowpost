@@ -452,6 +452,58 @@ async fn writing_and_reading_a_thread() {
 }
 
 #[tokio::test]
+async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let cookie = sign_in(&h, &reader).await;
+    let (thread, post) = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Coffee",
+        "Coffee beans",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let draft = posts::save_reply(&h.app, &reader, thread.id, "Draft", h.now())
+        .await
+        .unwrap();
+    let thread_url = format!("/t/{}", thread.id);
+    let post_url = format!("/p/{}", post.id);
+    let resume = format!("{thread_url}#p-{}", post.id);
+    let edit = format!("/p/{}/edit", draft.id);
+    for (path, expected) in [
+        ("/", vec![Some(&resume)]),
+        ("/b/general", vec![Some(&thread_url)]),
+        ("/search?q=Coffee", vec![Some(&thread_url), Some(&post_url)]),
+        ("/mine", vec![Some(&edit)]),
+        (thread_url.as_str(), vec![None]),
+    ] {
+        let page = send(&h, get(path, Some(&cookie))).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let items: Vec<_> = page.body.split("data-nav-item").skip(1).collect();
+        assert_eq!(items.len(), expected.len(), "{path}");
+        for (item, target) in items.into_iter().zip(expected) {
+            assert_eq!(
+                item.matches("data-nav-open").count(),
+                usize::from(target.is_some()),
+                "{path}"
+            );
+            if let Some(target) = target {
+                assert!(
+                    item.contains(&format!("data-nav-open href=\"{target}\"")),
+                    "{path}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn images_through_the_pages() {
     let h = h().await;
     let admin = h.admin().await;

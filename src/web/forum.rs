@@ -60,9 +60,9 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
             }
         } @else {
             div.cards { @for u in &unread {
-                article.card.unread {
+                article.card.unread data-nav-item {
                     p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
-                    h2 { a href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
+                    h2 { a data-nav-open href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
                     p.small {
                         @if u.is_new_thread {
                             (tf("New thread by {}", &[&u.first_unread.author_name]))
@@ -201,14 +201,14 @@ async fn board(
         @if rows.is_empty() { p.muted { (t("No threads yet. Start the first one?")) } }
         ul.threads {
             @for r in &rows {
-                li class=[r.unread.then_some("unread")] {
+                li data-nav-item class=[r.unread.then_some("unread")] {
                     @match drafts.get(&r.thread.id) {
                         Some(p) if p.status == "draft" => {
-                            a.title href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { (t("draft")) }
+                            a.title data-nav-open href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { (t("draft")) }
                         }
-                        Some(_) => { a.title href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
+                        Some(_) => { a.title data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
                         None => {
-                            a.title href={"/t/" (r.thread.id)} { (r.thread.title) }
+                            a.title data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) }
                             @if r.unread { " " span.badge.new { (t("new")) } }
                             @match r.pref {
                                 prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
@@ -436,8 +436,8 @@ async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let (waiting, drafts): (Vec<_>, Vec<_>) = q.iter().partition(|x| x.post.status == "waiting");
     let row = |x: &posts::Queued| {
         html! {
-            li {
-                a href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
+            li data-nav-item {
+                a data-nav-open href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
                 span.small.muted { " " (tf("in {}", &[&x.board.name])) }
                 @if let Some(eta) = x.eta { " " span.badge { (tf("delivered at {}", &[&layout::slot_label(eta, cx.now, cx.tz())])) } }
                 @let ex = markdown::excerpt(&x.post.body_md, 140);
@@ -1002,7 +1002,7 @@ async fn search_page(
                 h2 { (t("Threads")) }
                 ul.threads {
                     @for th in &titles {
-                        li { a.title href={"/t/" (th.thread_id)} { (th.title) } " " span.small.muted { (tf("in {}", &[&th.board_name])) } }
+                        li data-nav-item { a.title data-nav-open href={"/t/" (th.thread_id)} { (th.title) } " " span.small.muted { (tf("in {}", &[&th.board_name])) } }
                     }
                 }
             }
@@ -1010,8 +1010,8 @@ async fn search_page(
             @if hits.is_empty() { p.muted { (t("No posts match.")) } }
             ul.hits {
                 @for h in &hits {
-                    li {
-                        a.title href={"/p/" (h.post_id)} { (h.thread_title) }
+                    li data-nav-item {
+                        a.title data-nav-open href={"/p/" (h.post_id)} { (h.thread_title) }
                         span.small.muted { " · " (h.author_name) ", " (layout::when(crate::db::parse_ts(&h.delivered_at), cx.now, cx.tz())) " · " (h.board_name) }
                         p.excerpt { (snippet(&h.snippet)) }
                     }

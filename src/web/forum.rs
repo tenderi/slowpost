@@ -79,7 +79,11 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
             } }
             div.caught-up {
                 p { (t("That's everything. You're all caught up once you've read these.")) }
-                form method="post" action="/read-all" { button type="submit" { (t("Mark everything as read")) } }
+                form method="post" action="/read-all" {
+                    @let listed = unread.iter().map(|u| u.last_unread_seq.to_string()).collect::<Vec<_>>().join(",");
+                    input type="hidden" name="listed" value=(listed);
+                    button type="submit" { (t("Mark listed threads as read")) }
+                }
                 @if let Some(next) = &next { p.muted.small { (tf("The next delivery is at {}.", &[next])) } }
             }
         }
@@ -108,9 +112,38 @@ fn board_list(summaries: &[boards::BoardSummary]) -> Html {
     }
 }
 
-async fn read_all(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
-    posts::mark_all_read(&app, &me).await?;
-    Ok(go("/", Some("Everything is marked as read.")))
+#[derive(Deserialize)]
+struct ReadList {
+    listed: String,
+}
+
+async fn read_all(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    req: axum::extract::Request,
+) -> WebResult {
+    use axum::extract::FromRequest;
+    let count = posts::delivered_thread_count(&app).await?;
+    // One decimal i64 and a URL-encoded comma (%2C) per row.
+    let limit = "listed=".len() + count * (19 + 3);
+    let (parts, body) = req.into_parts();
+    if let Ok(body) = axum::body::to_bytes(body, limit).await
+        && let Ok(axum::Form(ReadList { listed })) =
+            axum::Form::from_request(axum::extract::Request::from_parts(parts, body.into()), &app)
+                .await
+        && let Ok(listed) = listed
+            .split(',')
+            .map(str::parse)
+            .collect::<Result<Vec<i64>, _>>()
+        && listed.len() <= count
+        && posts::mark_listed_read(&app, &me, &listed).await?
+    {
+        return Ok(go("/", Some("Listed threads marked as read.")));
+    }
+    Ok(go_error(
+        "/",
+        "This list has expired. Reload the home page.",
+    ))
 }
 
 async fn boards_index(

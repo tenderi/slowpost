@@ -54,14 +54,16 @@ async fn search_finds_delivered_posts_only() {
     // Waiting and draft text isn't searchable yet.
     reply(&h, &anna, t, "Secret lentil trick").await;
 
-    let (hits, more) = search::posts(&h.app, &anna, "lentil", 0).await.unwrap();
+    let (hits, more) = search::posts(&h.app, &anna, "lentil", Default::default(), 0)
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert!(!more);
     assert_eq!(hits[0].thread_title, "Soup night");
     assert!(hits[0].snippet.contains("\u{2}lentil\u{3}"));
     // Prefixes and diacritics.
     assert_eq!(
-        search::posts(&h.app, &anna, "kahv", 0)
+        search::posts(&h.app, &anna, "kahv", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -69,7 +71,7 @@ async fn search_finds_delivered_posts_only() {
         1
     );
     assert_eq!(
-        search::posts(&h.app, &anna, "\"'*", 0)
+        search::posts(&h.app, &anna, "\"'*", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -79,7 +81,7 @@ async fn search_finds_delivered_posts_only() {
 
     next_delivery(&h).await;
     assert_eq!(
-        search::posts(&h.app, &anna, "lentil", 0)
+        search::posts(&h.app, &anna, "lentil", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -92,15 +94,27 @@ async fn search_finds_delivered_posts_only() {
         .await
         .unwrap();
     assert_eq!(
-        search::posts(&h.app, &anna, "lentil", 0)
+        search::posts(&h.app, &anna, "lentil", Default::default(), 0)
             .await
             .unwrap()
             .0
             .len(),
         1
     );
-    assert_eq!(search::titles(&h.app, "soup").await.unwrap().len(), 1);
-    assert_eq!(search::titles(&h.app, "%").await.unwrap().len(), 0);
+    assert_eq!(
+        search::titles(&h.app, "soup", Default::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        search::titles(&h.app, "%", Default::default())
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 // ---------------------------------------------------------------- mute and follow
@@ -917,7 +931,7 @@ async fn search_keeps_finnish_letters_apart() {
         let h = &h;
         let admin = &admin;
         async move {
-            search::posts(&h.app, admin, q, 0)
+            search::posts(&h.app, admin, q, Default::default(), 0)
                 .await
                 .unwrap()
                 .0
@@ -1482,4 +1496,106 @@ async fn email_in_reads_envelope_headers_groups_and_attachments() {
         body.starts_with("A photo.") && body.contains("](/uploads/"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn search_narrows_by_board_and_author_and_can_browse_without_words() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let kitchen = h.board(&admin, "Kitchen").await;
+    let garden = h.board(&admin, "Garden").await;
+    thread(&h, &admin, kitchen.id, "Soup", "Tomato soup for winter").await;
+    thread(&h, &anna, kitchen.id, "Bread", "Rye bread and tomato").await;
+    thread(&h, &anna, garden.id, "Beds", "Tomato plants in May").await;
+    let found = |q: &'static str, f: search::Filters| {
+        let (h, anna) = (&h, &anna);
+        async move {
+            search::posts(&h.app, anna, q, f, 0)
+                .await
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|x| x.thread_title)
+                .collect::<Vec<_>>()
+        }
+    };
+    let any = search::Filters::default();
+    assert_eq!(found("tomato", any).await.len(), 3);
+    let in_kitchen = search::Filters {
+        board_id: kitchen.id,
+        ..any
+    };
+    let mut k = found("tomato", in_kitchen).await;
+    k.sort();
+    assert_eq!(k, ["Bread", "Soup"]);
+    let by_anna = search::Filters {
+        author_id: anna.id,
+        ..any
+    };
+    let mut a = found("tomato", by_anna).await;
+    a.sort();
+    assert_eq!(a, ["Beds", "Bread"]);
+    let both = search::Filters {
+        board_id: kitchen.id,
+        author_id: anna.id,
+        ..any
+    };
+    assert_eq!(found("tomato", both).await, ["Bread"]);
+    // Newest first, with or without words.
+    let newest = search::Filters {
+        newest: true,
+        ..by_anna
+    };
+    assert_eq!(found("tomato", newest).await, ["Beds", "Bread"]);
+    assert_eq!(
+        found("", by_anna).await,
+        ["Beds", "Bread"],
+        "everything Anna wrote"
+    );
+    // Something typed with nothing searchable in it is a search that finds
+    // nothing, not a request to browse; blank space is.
+    assert!(found("!!! 🍅", by_anna).await.is_empty());
+    assert_eq!(found("   ", by_anna).await.len(), 2);
+    // No words and no filter: nothing, as before.
+    assert!(found("", any).await.is_empty());
+    // An unknown board or author matches nothing, never everything.
+    assert!(
+        found(
+            "tomato",
+            search::Filters {
+                board_id: -1,
+                ..any
+            }
+        )
+        .await
+        .is_empty()
+    );
+    // Titles follow the board; an author filter leaves them out.
+    assert_eq!(search::titles(&h.app, "b", any).await.unwrap().len(), 2);
+    assert_eq!(
+        search::titles(&h.app, "b", in_kitchen).await.unwrap().len(),
+        1
+    );
+    assert!(
+        search::titles(&h.app, "b", by_anna)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Browsing never shows what isn't delivered yet.
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna_held = h.reload(&anna).await;
+    posts::new_thread(
+        &h.app,
+        &anna_held,
+        garden.id,
+        "Held",
+        "Not yet",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    assert!(!found("", by_anna).await.contains(&"Held".to_string()));
 }

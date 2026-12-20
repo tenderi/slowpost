@@ -2230,3 +2230,178 @@ async fn hsts_is_sent_only_over_https() {
         "max-age=31536000"
     );
 }
+
+#[tokio::test]
+async fn an_image_sent_without_javascript_is_kept_not_dropped() {
+    // Without the script, choosing a file doesn't upload it: it arrives with
+    // whichever button was pressed. Send must not drop it.
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    send(&h, form("/admin/boards", Some(&ca), "name=Photos")).await;
+
+    // A new thread: kept as a draft with the image, not sent without it.
+    let r = send(
+        &h,
+        multipart(
+            "/b/photos/new",
+            &cn,
+            &[("title", "Lake"), ("body", "Saturday"), ("action", "send")],
+            Some(&jpeg(900, 600)),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let to = r.location().to_string();
+    assert!(to.contains("/edit"), "{to}");
+    assert!(
+        to.contains("press+Send") || to.contains("press%20Send"),
+        "{to}"
+    );
+    let edit = to.split('?').next().unwrap().to_string();
+    let page = send(&h, get(&edit, Some(&cn))).await.body;
+    assert!(
+        page.contains("Saturday\n\n![](/uploads/"),
+        "image added to the draft"
+    );
+    let board = send(&h, get("/b/photos", Some(&ca))).await.body;
+    assert!(!board.contains("Lake"), "not sent until Anna checks it");
+
+    // Sending it now (no file) delivers the post with its image.
+    let body = page[page.find("Saturday").unwrap()..]
+        .split("</textarea>")
+        .next()
+        .unwrap()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    let r = send(
+        &h,
+        multipart(
+            &edit,
+            &cn,
+            &[("title", "Lake"), ("body", &body), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let thread = r.location().split(['?', '#']).next().unwrap().to_string();
+    let seen = send(&h, get(&thread, Some(&ca))).await.body;
+    assert!(
+        seen.contains("Saturday") && seen.contains("/uploads/"),
+        "{thread}"
+    );
+
+    // A reply with a file and Send: the image lands in a draft reply too.
+    let r = send(
+        &h,
+        multipart(
+            &format!("{thread}/reply"),
+            &ca,
+            &[("body", "Nice"), ("action", "send")],
+            Some(&jpeg(600, 400)),
+        ),
+    )
+    .await;
+    let to = r.location().to_string();
+    assert!(
+        to.contains("press+Send") || to.contains("press%20Send"),
+        "{to}"
+    );
+    let seen = send(&h, get(&thread, Some(&cn))).await.body;
+    assert!(
+        !seen.contains("Nice"),
+        "the reply waits for the admin to check it"
+    );
+}
+
+#[tokio::test]
+async fn an_unselected_file_input_still_sends_but_a_broken_file_does_not() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    send(&h, form("/admin/boards", Some(&ca), "name=Photos")).await;
+    // A browser's empty file input: no name, no bytes.
+    let with_file_part = |title: &str, file_name: &str| {
+        let mut body = Vec::new();
+        for (k, v) in [("title", title), ("body", "Words"), ("action", "send")] {
+            body.extend_from_slice(
+                format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--{BOUNDARY}--\r\n")
+                .as_bytes(),
+        );
+        Request::post("/b/photos/new")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .header(header::COOKIE, format!("slowpost_session={cn}"))
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let r = send(&h, with_file_part("Plain", "")).await;
+    assert!(r.location().starts_with("/t/"), "{}", r.location());
+    let r = send(&h, with_file_part("Broken", "photo.jpg")).await;
+    let to = r.location().to_string();
+    assert!(to.contains("/edit") && to.contains("error="), "{to}");
+    let board = send(&h, get("/b/photos", Some(&ca))).await.body;
+    assert!(board.contains("Plain"), "the unselected input delivered");
+    assert!(
+        !board.contains("Broken"),
+        "the broken photo kept it a draft"
+    );
+}
+
+#[tokio::test]
+async fn saving_an_image_onto_a_delivered_post_shows_it_at_once() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    send(&h, form("/admin/boards", Some(&ca), "name=Photos")).await;
+    let r = send(
+        &h,
+        multipart(
+            "/b/photos/new",
+            &cn,
+            &[("title", "Lake"), ("body", "Saturday"), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    let thread = r.location().split(['?', '#']).next().unwrap().to_string();
+    let seen = send(&h, get(&thread, Some(&ca))).await.body;
+    let at = seen.find("/p/").expect("post link");
+    let id: String = seen[at + 3..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let r = send(
+        &h,
+        multipart(
+            &format!("/p/{id}/edit"),
+            &cn,
+            &[("title", "Lake"), ("body", "Saturday"), ("action", "save")],
+            Some(&jpeg(800, 600)),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let seen = send(&h, get(&thread, Some(&ca))).await.body;
+    assert!(
+        seen.contains("/uploads/"),
+        "an edit to a delivered post is live"
+    );
+}

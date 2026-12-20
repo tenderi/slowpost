@@ -720,11 +720,25 @@ enum Act {
 
 fn act(f: &MultiForm) -> Act {
     match f.get("action") {
-        "send" => Act::Send,
         "upload" => Act::Upload,
         "autosave" => Act::Autosave,
+        // Without JavaScript, a chosen image arrives with whichever button
+        // was pressed. Add it and keep the post as a draft to check, rather
+        // than send without it or drop it.
+        _ if f.file.is_some() => Act::Upload,
+        "send" => Act::Send,
         "save" => Act::Save,
         _ => Act::Draft,
+    }
+}
+
+/// The notice after adding an image: a member who pressed Send learns
+/// that the post still waits for them.
+fn image_notice(f: &MultiForm, usual: &'static str) -> &'static str {
+    if f.get("action") == "send" {
+        "Image added. Check your post, then press Send."
+    } else {
+        usual
     }
 }
 
@@ -860,7 +874,7 @@ async fn new_thread(
                 posts::edit(&app, &cx.me, post.id, None, &new_body, cx.now).await?;
                 go(
                     &format!("{edit_url}#compose"),
-                    Some("Image added. Your draft is saved."),
+                    Some(image_notice(&f, "Image added. Your draft is saved.")),
                 )
             }
             Err(AppError::Invalid(m)) => go_error(&edit_url, &format!("{m} Your draft is saved.")),
@@ -922,7 +936,7 @@ async fn reply(
                 posts::edit(&app, &cx.me, draft.id, None, &new_body, cx.now).await?;
                 go(
                     &back_to("#reply"),
-                    Some("Image added. Your draft is saved."),
+                    Some(image_notice(&f, "Image added. Your draft is saved.")),
                 )
             }
             Err(AppError::Invalid(m)) => {
@@ -1068,7 +1082,7 @@ async fn edit(
                 posts::edit(&app, &cx.me, p.id, None, &new_body, cx.now).await?;
                 go(
                     &with_v(&format!("/p/{id}/edit#compose"), round),
-                    Some("Image added."),
+                    Some(image_notice(&f, "Image added.")),
                 )
             }
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),

@@ -117,9 +117,9 @@ time. The board name opens the board. The latest title follows the same
 resume rule as the thread list. Show “No posts to show” when no delivered
 post remains visible.
 
-The reading round is still pending. When it ships, carry the cutoff
-through Home’s latest-title links as well as its unread cards. Keep live
-navigation on `/boards` and individual board pages. Test the same title
+The reading round shipped in December 2026 (#17). It carries the cutoff
+through Home’s latest-title links as well as its unread cards, and keeps live
+navigation on `/boards` and individual board pages. The tests check the same title
 from all three locations.
 
 Keep muted threads out of counts. A board can have unread activity even

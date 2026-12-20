@@ -164,6 +164,7 @@ mark { background: var(--waiting); color: var(--text); padding: 0 2px; border-ra
 form.search-big input { font-size: 18px; }
 .kb-selected { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius); }
 ul.threads li.kb-selected, ul.hits li.kb-selected, ul.queue li.kb-selected { outline-offset: 0; background: var(--surface); }
+.forum-index tr.kb-selected { outline-offset: -2px; }
 dialog#shortcuts { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 18px 24px; min-width: 420px; }
 dialog#shortcuts::backdrop { background: rgb(0 0 0 / 0.35); }
 dialog#shortcuts h2 { margin-top: 0; }

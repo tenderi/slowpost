@@ -783,6 +783,52 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
     Ok(out)
 }
 
+/// The newest delivery's sequence: where a reading round started on Home
+/// ends.
+pub async fn newest_seq(app: &App) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
+
+/// Where a reading round goes after the open thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoundNext {
+    /// The thread whose first unread post is the oldest up to the cutoff.
+    Next(Box<Unread>),
+    /// Nothing left up to the cutoff; `more` if something newer arrived.
+    Done { more: bool },
+}
+
+/// The next stop in a reading round that ends at `cutoff`, leaving out the
+/// open thread. Uses Home's rules for what counts as unread.
+pub async fn round_next(
+    app: &App,
+    me: &Member,
+    cutoff: i64,
+    open_thread: i64,
+) -> Result<RoundNext> {
+    let rest: Vec<Unread> = unread(app, me)
+        .await?
+        .into_iter()
+        .filter(|u| u.thread.id != open_thread)
+        .collect();
+    // `unread` lists oldest news first.
+    match rest
+        .iter()
+        .position(|u| u.first_unread.post.seq.is_some_and(|s| s <= cutoff))
+    {
+        Some(i) => Ok(RoundNext::Next(Box::new(
+            rest.into_iter().nth(i).expect("found"),
+        ))),
+        None => Ok(RoundNext::Done {
+            more: !rest.is_empty(),
+        }),
+    }
+}
+
 /// One row on a board's thread list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadRow {

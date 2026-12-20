@@ -5,7 +5,7 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **Calm, at the pace you choose.** Posts appear as soon as they're sent. When there's a lot to read, an admin can switch to delivery in batches at fixed times of day (like 07:00 and 18:00); until its batch goes out, a post can still be edited or withdrawn.
 - **Humans only.** Members join by invitation, and the forum remembers who vouched for whom. No passwords: sign in with an emailed link or a passkey.
 - **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
-- **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up.
+- **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up. Each thread you open from it leads to the next one, until the list you started with is done, even if more arrives meanwhile.
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
 - **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow, and replies by email if you configure a mailbox.
 - **Yours to take away.** Search everything delivered, and download all you wrote as Markdown whenever you like.

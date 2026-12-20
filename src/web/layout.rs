@@ -247,6 +247,8 @@ pub struct PostCtx<'a> {
     pub me: &'a Member,
     pub now: DateTime<Utc>,
     pub tz: Tz,
+    /// The reading round's cutoff, kept in every link and form.
+    pub round: Option<i64>,
 }
 
 pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
@@ -274,12 +276,12 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
             }
             div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
             footer.actions {
-                a.quote href={"/t/" (p.thread_id) "?quote=" (p.id) "#reply"} data-quote=(p.id) { (t("Quote")) }
-                @if mine { a href={"/p/" (p.id) "/edit"} { (t("Edit")) } }
+                a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
+                @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
                 @if mine || c.me.is_admin() {
                     details.confirm {
                         summary { (t("Delete")) }
-                        form method="post" action={"/p/" (p.id) "/delete"} {
+                        form method="post" action=(super::with_v(&format!("/p/{}/delete", p.id), c.round)) {
                             button.danger type="submit" { (t("Delete this post for good")) }
                         }
                     }
@@ -300,12 +302,12 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
             }
             div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
             footer.actions {
-                a href={"/p/" (p.id) "/edit"} { (t("Edit")) }
-                form.inline method="post" action={"/p/" (p.id) "/withdraw"} {
+                a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) }
+                form.inline method="post" action=(super::with_v(&format!("/p/{}/withdraw", p.id), c.round)) {
                     button.link type="submit" { (t("Withdraw to drafts")) }
                 }
                 @if c.me.is_admin() {
-                    form.inline method="post" action={"/p/" (p.id) "/deliver-now"} {
+                    form.inline method="post" action=(super::with_v(&format!("/p/{}/deliver-now", p.id), c.round)) {
                         button.link type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) }
                     }
                 }

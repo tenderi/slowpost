@@ -531,7 +531,9 @@ async fn board_index_resumes_unread_activity_and_excludes_private_posts() {
     posts::new_thread(&h.app, &admin, empty.id, "Secret", "Private", true, h.now())
         .await
         .unwrap();
-    for path in ["/", "/boards"] {
+    // Home carries its reading round; /boards navigates live.
+    let round = posts::newest_seq(&h.app).await.unwrap();
+    for (path, v) in [("/", format!("?v={round}")), ("/boards", String::new())] {
         let page = send(&h, get(path, Some(&cookie))).await;
         assert_eq!(page.status, StatusCode::OK);
         let table = page
@@ -543,7 +545,10 @@ async fn board_index_resumes_unread_activity_and_excludes_private_posts() {
             .unwrap()
             .0;
         assert!(table.find("Travel").unwrap() < table.find("Books").unwrap());
-        assert!(table.contains(&format!("href=\"/t/{}#p-{}\">Camping", thread.id, first.id)));
+        assert!(table.contains(&format!(
+            "href=\"/t/{}{v}#p-{}\">Camping",
+            thread.id, first.id
+        )));
         assert!(table.contains("Pekka · <time"));
         assert!(table.contains("class=\"count\">2"));
         assert!(table.contains("No posts to show"));
@@ -592,7 +597,8 @@ async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
     let board_url = format!("/b/{}", board.slug);
     let thread_url = format!("/t/{}", thread.id);
     let post_url = format!("/p/{}", post.id);
-    let resume = format!("{thread_url}#p-{}", post.id);
+    let round = posts::newest_seq(&h.app).await.unwrap();
+    let resume = format!("{thread_url}?v={round}#p-{}", post.id);
     let edit = format!("/p/{}/edit", draft.id);
     for (path, expected) in [
         ("/", vec![Some(&resume), Some(&board_url)]),
@@ -1456,4 +1462,216 @@ async fn the_theme_limit_holds_when_two_saves_race() {
         themes::list_for(&h.app, &anna).await.unwrap().len() as i64,
         themes::MAX_PER_MEMBER
     );
+}
+
+/// The "next unread" link at the end of a thread in a reading round.
+fn next_link(body: &str) -> Option<String> {
+    let nav = body
+        .split_once("<nav class=\"round\"")?
+        .1
+        .split_once("</nav>")?
+        .0;
+    let i = nav.find("href=\"")?;
+    let rest = &nav[i + 6..];
+    Some(rest[..rest.find('"').unwrap()].replace("&amp;", "&"))
+}
+
+#[tokio::test]
+async fn a_reading_round_ends_where_home_was_drawn() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let mut threads = Vec::new();
+    for name in ["A", "B", "C"] {
+        h.advance(chrono::Duration::minutes(1));
+        let (t, p) = posts::new_thread(&h.app, &admin, board.id, name, "Hello", true, h.now())
+            .await
+            .unwrap();
+        threads.push((t.id, p.id));
+    }
+    let [(a_id, a_first), (b_id, b_first), (c_id, c_first)] = threads[..] else {
+        unreachable!()
+    };
+    let s = sign_in(&h, &anna).await;
+    let home = send(&h, get("/", Some(&s))).await.body;
+    let v = posts::newest_seq(&h.app).await.unwrap();
+    assert!(home.contains(&format!("href=\"/t/{b_id}?v={v}#p-{b_first}\"")));
+
+    // B first: A is next.
+    let b = send(&h, get(&format!("/t/{b_id}?v={v}"), Some(&s)))
+        .await
+        .body;
+    assert_eq!(next_link(&b), Some(format!("/t/{a_id}?v={v}#p-{a_first}")));
+    // A new reply in B waits for the next round; one in C is read with C.
+    h.advance(chrono::Duration::minutes(1));
+    posts::reply_now(&h.app, &admin, b_id, "Later in B", h.now())
+        .await
+        .unwrap();
+    posts::reply_now(&h.app, &admin, c_id, "Later in C", h.now())
+        .await
+        .unwrap();
+    let a = send(&h, get(&format!("/t/{a_id}?v={v}"), Some(&s)))
+        .await
+        .body;
+    assert_eq!(next_link(&a), Some(format!("/t/{c_id}?v={v}#p-{c_first}")));
+    // A tab left open over a weekend keeps its finish line.
+    h.advance(chrono::Duration::days(3));
+    let c = send(&h, get(&format!("/t/{c_id}?v={v}"), Some(&s)))
+        .await
+        .body;
+    assert!(c.contains("Later in C"), "the whole thread is shown");
+    assert!(c.contains("You've gone through the reading list."));
+    assert!(c.contains("New posts have arrived."));
+    assert!(c.contains("href=\"/\">Show new posts"));
+    assert!(!c.contains("You're all caught up"));
+    // C was read through its new reply; only B's is left, for a new round.
+    let unread = posts::unread(&h.app, &anna).await.unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].thread.id, b_id);
+
+    // A fresh round from Home, and with B read nothing is said to remain.
+    let v2 = posts::newest_seq(&h.app).await.unwrap();
+    let b = send(&h, get(&format!("/t/{b_id}?v={v2}"), Some(&s)))
+        .await
+        .body;
+    assert!(b.contains("You've gone through the reading list."));
+    assert!(!b.contains("New posts have arrived."));
+
+    // No round, or a broken or future one: live navigation, no box.
+    for q in ["", "?v=abc", "?v=0", &format!("?v={}", v2 + 1)] {
+        let page = send(&h, get(&format!("/t/{a_id}{q}"), Some(&s))).await.body;
+        assert!(!page.contains("class=\"round\""), "{q}");
+    }
+}
+
+#[tokio::test]
+async fn every_way_back_to_the_thread_keeps_the_round() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (t, first) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+            .await
+            .unwrap();
+    let (mine, _) = posts::reply_now(&h.app, &anna, t.id, "Mine", h.now())
+        .await
+        .unwrap();
+    let s = sign_in(&h, &anna).await;
+    let v = posts::newest_seq(&h.app).await.unwrap();
+    let path = format!("/t/{}", t.id);
+    let tp = format!("{path}?v={v}");
+
+    // Rendered links and forms on the thread page.
+    let page = send(&h, get(&tp, Some(&s))).await.body;
+    for want in [
+        format!("action=\"/t/{}/reply?v={v}\"", t.id),
+        format!("action=\"/t/{}/pref?v={v}\"", t.id),
+        format!("href=\"/t/{}?quote={}&amp;v={v}#reply\"", t.id, first.id),
+        format!("href=\"/p/{}/edit?v={v}\"", mine.id),
+        format!("action=\"/p/{}/delete?v={v}\"", mine.id),
+    ] {
+        assert!(page.contains(&want), "{want}");
+    }
+    // A quote keeps it too.
+    let quoted = send(
+        &h,
+        get(&format!("{path}?quote={}&v={v}", first.id), Some(&s)),
+    )
+    .await
+    .body;
+    assert!(quoted.contains(&format!("action=\"/t/{}/reply?v={v}\"", t.id)));
+    // The edit page's form and way back.
+    let edit = send(&h, get(&format!("/p/{}/edit?v={v}", mine.id), Some(&s)))
+        .await
+        .body;
+    assert!(edit.contains(&format!("action=\"/p/{}/edit?v={v}\"", mine.id)));
+    assert!(edit.contains(&format!("href=\"/t/{}?v={v}\"", t.id)));
+
+    // Redirects back: each keeps v before the fragment.
+    let keeps = |loc: &str| {
+        let base = loc.split('#').next().unwrap();
+        assert!(base.contains(&format!("v={v}")), "{loc}");
+    };
+    let reply = format!("/t/{}/reply?v={v}", t.id);
+    let r = send(
+        &h,
+        multipart(&reply, &s, &[("body", "Draft"), ("action", "draft")], None),
+    )
+    .await;
+    assert!(r.location().starts_with(&format!("{tp}&notice=")) && r.location().ends_with("#reply"));
+    // An invalid send and the retry.
+    let r = send(
+        &h,
+        multipart(&reply, &s, &[("body", " "), ("action", "send")], None),
+    )
+    .await;
+    if r.status == StatusCode::SEE_OTHER {
+        keeps(r.location());
+    } else {
+        assert!(
+            r.body
+                .contains(&format!("action=\"/t/{}/reply?v={v}\"", t.id)),
+            "re-rendered form keeps it"
+        );
+    }
+    let r = send(
+        &h,
+        multipart(&reply, &s, &[("body", "Sent"), ("action", "send")], None),
+    )
+    .await;
+    keeps(r.location());
+    // An upload error (no file) still comes back to the round.
+    let r = send(
+        &h,
+        multipart(&reply, &s, &[("body", "Pic"), ("action", "upload")], None),
+    )
+    .await;
+    keeps(r.location());
+    let draft = posts::reply_draft(&h.app, &anna, t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (to, body) in [
+        (format!("/t/{}/pref?v={v}", t.id), "mode=followed"),
+        (format!("/p/{}/discard?v={v}", draft.id), ""),
+        (format!("/p/{}/delete?v={v}", mine.id), ""),
+    ] {
+        let r = send(&h, form(&to, Some(&s), body)).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{to}");
+        keeps(r.location());
+    }
+    let (other, _) = posts::reply_now(&h.app, &anna, t.id, "Another", h.now())
+        .await
+        .unwrap();
+    let r = send(
+        &h,
+        multipart(
+            &format!("/p/{}/edit?v={v}", other.id),
+            &s,
+            &[("body", "Edited"), ("action", "save")],
+            None,
+        ),
+    )
+    .await;
+    keeps(r.location());
+
+    // Two tabs: the older one keeps its own finish line.
+    let older = v;
+    posts::reply_now(&h.app, &admin, t.id, "Newer", h.now())
+        .await
+        .unwrap();
+    let r = send(
+        &h,
+        multipart(
+            &format!("/t/{}/reply?v={older}", t.id),
+            &s,
+            &[("body", "From the old tab"), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    assert!(r.location().contains(&format!("v={older}")));
+    assert!(!r.location().contains(&format!("v={}", older + 1)));
 }

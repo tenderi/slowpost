@@ -248,6 +248,22 @@ struct ThreadQuery {
     error: Option<String>,
 }
 
+// Opening a thread spends its read mark. Refuse speculative visits before
+// serving the page or redirecting a permalink, since a redirect can lose
+// the header. Never cache the refusal for the subsequent real visit.
+fn reject_prefetch(headers: &HeaderMap) -> Option<Response> {
+    let speculative = ["sec-purpose", "purpose"].iter().any(|name| {
+        headers.get_all(*name).iter().any(|value| {
+            value.to_str().is_ok_and(|s| {
+                s.split([',', ';'])
+                    .any(|token| token.trim().eq_ignore_ascii_case("prefetch"))
+            })
+        })
+    });
+    speculative
+        .then(|| (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response())
+}
+
 async fn thread(
     State(app): State<App>,
     Viewer(me): Viewer,
@@ -255,15 +271,8 @@ async fn thread(
     Query(q): Query<ThreadQuery>,
     headers: HeaderMap,
 ) -> WebResult {
-    // thread_page advances the read mark. Do not serve a speculative copy
-    // that could either spend the mark now or replace a later real visit.
-    if headers.get_all("sec-purpose").iter().any(|value| {
-        value.to_str().is_ok_and(|s| {
-            s.split([',', ';'])
-                .any(|token| token.trim().eq_ignore_ascii_case("prefetch"))
-        })
-    }) {
-        return Ok((StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response());
+    if let Some(response) = reject_prefetch(&headers) {
+        return Ok(response);
     }
     let mut cx = Ctx::new(&app, me).await?;
     let tp = posts::thread_page(&app, &cx.me, id).await?;
@@ -430,7 +439,16 @@ async fn thread_admin(
     }
 }
 
-async fn permalink(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+async fn permalink(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> WebResult {
+    if let Some(response) = reject_prefetch(&headers) {
+        return Ok(response);
+    }
+
     let p = posts::get_post(&app, id).await?;
     let t = posts::get_thread(&app, p.thread_id).await?;
     if !(p.status == "delivered" || p.status == "deleted" || p.author_id == me.id)

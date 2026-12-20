@@ -292,7 +292,7 @@ async fn speculative_thread_fetch_does_not_consume_unread_posts() {
     let reader = h.join(Some(&admin), "Anna", "member").await;
     let board = h.board(&admin, "General").await;
     let cookie = sign_in(&h, &reader).await;
-    let (thread, _) = posts::new_thread(
+    let (thread, post) = posts::new_thread(
         &h.app,
         &admin,
         board.id,
@@ -304,16 +304,25 @@ async fn speculative_thread_fetch_does_not_consume_unread_posts() {
     .await
     .unwrap();
     let path = format!("/t/{}", thread.id);
-    for purpose in ["prefetch", "prefetch;prerender"] {
-        let mut req = get(&path, Some(&cookie));
-        req.headers_mut()
-            .insert("sec-purpose", purpose.parse().unwrap());
-        let res = send(&h, req).await;
-        assert_eq!(res.status, StatusCode::FORBIDDEN);
-        assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
-        assert!(res.body.is_empty());
-        assert_eq!(posts::unread(&h.app, &reader).await.unwrap().len(), 1);
+    let permalink = format!("/p/{}", post.id);
+    for path in [&path, &permalink] {
+        for (name, purpose) in [
+            ("sec-purpose", "prefetch"),
+            ("sec-purpose", "prefetch;prerender"),
+            ("purpose", "prefetch"),
+        ] {
+            let mut req = get(path, Some(&cookie));
+            req.headers_mut().insert(name, purpose.parse().unwrap());
+            let res = send(&h, req).await;
+            assert_eq!(res.status, StatusCode::FORBIDDEN);
+            assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+            assert!(res.body.is_empty());
+            assert_eq!(posts::unread(&h.app, &reader).await.unwrap().len(), 1);
+        }
     }
+    let redirect = send(&h, get(&permalink, Some(&cookie))).await;
+    assert_eq!(redirect.status, StatusCode::SEE_OTHER);
+    assert_eq!(redirect.location(), format!("{path}#p-{}", post.id));
     let visit = send(&h, get(&path, Some(&cookie))).await;
     assert_eq!(visit.status, StatusCode::OK);
     assert!(visit.body.contains("Coffee beans"));

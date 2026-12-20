@@ -435,9 +435,12 @@ impl MultiForm {
         };
         while let Some(field) = mp.next_field().await.map_err(bad)? {
             let name = field.name().unwrap_or("").to_string();
-            if field.file_name().is_some() {
+            if let Some(file_name) = field.file_name().map(str::to_string) {
                 let bytes = field.bytes().await.map_err(bad)?;
-                if !bytes.is_empty() {
+                // An unselected file input arrives with no name and no bytes.
+                // A named but empty file is a broken upload: keep it, so it
+                // fails validation instead of vanishing.
+                if !bytes.is_empty() || !file_name.is_empty() {
                     f.file = Some(bytes.to_vec());
                 }
             } else {

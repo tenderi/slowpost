@@ -2230,3 +2230,89 @@ async fn hsts_is_sent_only_over_https() {
         "max-age=31536000"
     );
 }
+
+#[tokio::test]
+async fn an_image_sent_without_javascript_is_kept_not_dropped() {
+    // Without the script, choosing a file doesn't upload it: it arrives with
+    // whichever button was pressed. Send must not drop it.
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    send(&h, form("/admin/boards", Some(&ca), "name=Photos")).await;
+
+    // A new thread: kept as a draft with the image, not sent without it.
+    let r = send(
+        &h,
+        multipart(
+            "/b/photos/new",
+            &cn,
+            &[("title", "Lake"), ("body", "Saturday"), ("action", "send")],
+            Some(&jpeg(900, 600)),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let to = r.location().to_string();
+    assert!(to.contains("/edit"), "{to}");
+    assert!(
+        to.contains("press+Send") || to.contains("press%20Send"),
+        "{to}"
+    );
+    let edit = to.split('?').next().unwrap().to_string();
+    let page = send(&h, get(&edit, Some(&cn))).await.body;
+    assert!(
+        page.contains("Saturday\n\n![](/uploads/"),
+        "image added to the draft"
+    );
+    let board = send(&h, get("/b/photos", Some(&ca))).await.body;
+    assert!(!board.contains("Lake"), "not sent until Anna checks it");
+
+    // Sending it now (no file) delivers the post with its image.
+    let body = page[page.find("Saturday").unwrap()..]
+        .split("</textarea>")
+        .next()
+        .unwrap()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    let r = send(
+        &h,
+        multipart(
+            &edit,
+            &cn,
+            &[("title", "Lake"), ("body", &body), ("action", "send")],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let thread = r.location().split(['?', '#']).next().unwrap().to_string();
+    let seen = send(&h, get(&thread, Some(&ca))).await.body;
+    assert!(
+        seen.contains("Saturday") && seen.contains("/uploads/"),
+        "{thread}"
+    );
+
+    // A reply with a file and Send: the image lands in a draft reply too.
+    let r = send(
+        &h,
+        multipart(
+            &format!("{thread}/reply"),
+            &ca,
+            &[("body", "Nice"), ("action", "send")],
+            Some(&jpeg(600, 400)),
+        ),
+    )
+    .await;
+    let to = r.location().to_string();
+    assert!(
+        to.contains("press+Send") || to.contains("press%20Send"),
+        "{to}"
+    );
+    let seen = send(&h, get(&thread, Some(&cn))).await.body;
+    assert!(
+        !seen.contains("Nice"),
+        "the reply waits for the admin to check it"
+    );
+}

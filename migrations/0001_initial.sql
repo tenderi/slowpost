@@ -11,6 +11,7 @@ CREATE TABLE members (
   invited_by INTEGER REFERENCES members(id),        -- the invite tree; NULL for the first admin
   digest TEXT NOT NULL DEFAULT 'daily' CHECK (digest IN ('daily', 'weekly', 'off')),
   language TEXT NOT NULL DEFAULT '' CHECK (language IN ('', 'en', 'fi')),   -- '' = the forum's
+  hold_minutes INTEGER NOT NULL DEFAULT 0 CHECK (hold_minutes IN (0, 5, 10, 30)),  -- own posts wait this long (instant mode)
   theme TEXT NOT NULL DEFAULT '',                   -- '' = the forum's; a preset name; or 't<id>' of a theme
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest
@@ -70,7 +71,11 @@ CREATE TABLE threads (
   created_by INTEGER NOT NULL REFERENCES members(id),
   created_at TEXT NOT NULL,
   last_delivered_at TEXT,                           -- NULL until its first post is delivered
-  last_seq INTEGER NOT NULL DEFAULT 0               -- seq of its newest delivered post
+  last_seq INTEGER NOT NULL DEFAULT 0,              -- seq of its newest delivered post
+  note_md TEXT NOT NULL DEFAULT '',                 -- the starter's optional thread note
+  note_visible INTEGER NOT NULL DEFAULT 0,          -- shown to others only when the starter says so
+  note_edited_at TEXT,
+  note_edited_by INTEGER REFERENCES members(id)
 );
 CREATE INDEX threads_board ON threads (board_id, last_delivered_at);
 

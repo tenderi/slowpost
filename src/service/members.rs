@@ -15,6 +15,9 @@ pub struct Member {
     pub digest: String,
     /// "en", "fi", or "" for the forum's language.
     pub language: String,
+    /// Minutes the member's own posts wait before others see them, in
+    /// instant mode. 0 = at once.
+    pub hold_minutes: i64,
     /// "" for the forum's theme, a preset name, or "t<id>" (see `themes`).
     pub theme: String,
     pub status: String,
@@ -52,7 +55,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
     };
 }
 
@@ -103,6 +106,60 @@ pub async fn update_profile(
         .bind(me.id)
         .execute(&app.db)
         .await?;
+    get(app, me.id).await
+}
+
+/// The choices for holding one's own posts, in minutes.
+pub const HOLDS: [i64; 4] = [0, 5, 10, 30];
+
+/// How long the member's own posts wait before others see them (instant
+/// mode only; batches already wait). Posts already waiting follow the new
+/// setting on the scheduler's next tick.
+pub async fn set_hold(app: &App, me: &Member, minutes: i64) -> Result<()> {
+    if !HOLDS.contains(&minutes) {
+        return invalid("Choose how long to hold your posts.");
+    }
+    sqlx::query("UPDATE members SET hold_minutes = ? WHERE id = ?")
+        .bind(minutes)
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+/// Everything the profile form sets, checked as a whole and saved at once,
+/// so a mistake in one field changes nothing.
+pub struct ProfileForm<'a> {
+    pub display_name: &'a str,
+    pub bio: &'a str,
+    pub digest: &'a str,
+    pub language: &'a str,
+    pub hold_minutes: i64,
+}
+
+pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
+    let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
+    let bio = text::bio(f.bio).map_err(AppError::Invalid)?;
+    if !matches!(f.digest, "daily" | "weekly" | "off") {
+        return invalid("Choose daily, weekly or no digest.");
+    }
+    if !f.language.is_empty() && crate::i18n::Lang::parse(f.language).is_none() {
+        return invalid("Unknown language.");
+    }
+    if !HOLDS.contains(&f.hold_minutes) {
+        return invalid("Choose how long to hold your posts.");
+    }
+    sqlx::query(
+        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ? WHERE id = ?",
+    )
+    .bind(name)
+    .bind(bio)
+    .bind(f.digest)
+    .bind(f.language)
+    .bind(f.hold_minutes)
+    .bind(me.id)
+    .execute(&app.db)
+    .await?;
     get(app, me.id).await
 }
 

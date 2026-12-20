@@ -487,12 +487,29 @@ impl Ctx {
             me: &self.me,
             now: self.now,
             tz: self.tz(),
+            batched: self.settings.batched,
         }
     }
 
-    /// "18:00 today": when a post sent now would be delivered. None when
-    /// posts appear at once.
+    /// "18:00 today": when a post the viewer sends now reaches everyone. None
+    /// when it appears at once.
     pub fn eta_label(&self) -> Option<String> {
+        if !self.settings.batched {
+            let hold = self.me.hold_minutes;
+            return (hold > 0).then(|| {
+                layout::slot_label(
+                    self.now + chrono::Duration::minutes(hold),
+                    self.now,
+                    self.tz(),
+                )
+            });
+        }
+        self.next_delivery_label()
+    }
+
+    /// The forum's next batch, if it delivers in batches: nothing anyone
+    /// sends appears before then.
+    pub fn next_delivery_label(&self) -> Option<String> {
         if !self.settings.batched {
             return None;
         }
@@ -507,7 +524,12 @@ impl Ctx {
 
     /// The notice after sending: when it will be delivered, or that it's up.
     pub fn sent_notice(&self, eta: chrono::DateTime<chrono::Utc>) -> String {
-        if self.settings.batched {
+        if !self.settings.batched && eta > self.now {
+            crate::i18n::tf(
+                "Sent. Others will see it at {}; until then you can edit or withdraw it.",
+                &[&layout::slot_label(eta, self.now, self.tz())],
+            )
+        } else if self.settings.batched {
             crate::i18n::tf(
                 "Sent. It will be delivered at {}.",
                 &[&layout::slot_label(eta, self.now, self.tz())],

@@ -24,6 +24,39 @@ struct Row {
     created_at: String,
 }
 
+/// A thread note that belongs in the export.
+#[derive(Debug, sqlx::FromRow)]
+struct NoteRow {
+    thread_id: i64,
+    title: String,
+    board_slug: String,
+    board_name: String,
+    note_md: String,
+    note_visible: bool,
+}
+
+fn note_md(n: &NoteRow) -> String {
+    let hidden = if n.note_visible {
+        ""
+    } else {
+        " (visible only to you)"
+    };
+    let mut md = format!("> **Thread note{hidden}**\n>\n");
+    for line in n.note_md.lines() {
+        md.push_str(&format!("> {line}\n"));
+    }
+    md.push('\n');
+    md
+}
+
+fn thread_file(board_slug: &str, thread_id: i64, title: &str) -> String {
+    let slug = text::slugify(title);
+    format!(
+        "threads/{board_slug}/{thread_id}-{}.md",
+        if slug.is_empty() { "thread" } else { &slug }
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Scope<'a> {
     Member(&'a Member),
@@ -66,6 +99,31 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             .await?
         }
     };
+    // Thread notes, fetched on their own: a starter whose posts in a thread
+    // are all gone still owns its note. A member's own notes, hidden ones
+    // included; in the forum export, the visible ones.
+    const NOTES: &str =
+        "SELECT t.id AS thread_id, t.title, b.slug AS board_slug, b.name AS board_name,
+                t.note_md, t.note_visible
+         FROM threads t JOIN boards b ON b.id = t.board_id WHERE t.note_md != ''";
+    let note_rows: Vec<NoteRow> =
+        match scope {
+            Scope::Member(m) => {
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "{NOTES} AND t.created_by = ? ORDER BY t.id"
+                )))
+                .bind(m.id)
+                .fetch_all(&app.db)
+                .await?
+            }
+            Scope::Everything => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{NOTES} AND t.note_visible = 1 AND t.last_delivered_at IS NOT NULL ORDER BY t.id"
+            )))
+            .fetch_all(&app.db)
+            .await?,
+        };
+    let mut notes: BTreeMap<i64, NoteRow> =
+        note_rows.into_iter().map(|n| (n.thread_id, n)).collect();
     let ups: Vec<uploads::Upload> = match scope {
         Scope::Member(m) => uploads::owned_by(app, m.id).await?,
         Scope::Everything => uploads::visible_to_all(app).await?,
@@ -88,6 +146,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
     while i < rows.len() {
         let t = &rows[i];
         let mut md = format!("# {}\n\nBoard: {}\n\n", t.title, t.board_name);
+        if let Some(n) = notes.remove(&t.thread_id) {
+            md.push_str(&note_md(&n));
+        }
         let mut j = i;
         while j < rows.len() && rows[j].thread_id == t.thread_id {
             let r = &rows[j];
@@ -115,17 +176,13 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             ));
             j += 1;
         }
-        let slug = text::slugify(&t.title);
-        files.push((
-            format!(
-                "threads/{}/{}-{}.md",
-                t.board_slug,
-                t.thread_id,
-                if slug.is_empty() { "thread" } else { &slug }
-            ),
-            md,
-        ));
+        files.push((thread_file(&t.board_slug, t.thread_id, &t.title), md));
         i = j;
+    }
+    // Notes on threads with none of the member's posts left.
+    for n in notes.values() {
+        let md = format!("# {}\n\nBoard: {}\n\n{}", n.title, n.board_name, note_md(n));
+        files.push((thread_file(&n.board_slug, n.thread_id, &n.title), md));
     }
 
     let s = super::settings::load(app).await?;

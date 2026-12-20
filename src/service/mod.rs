@@ -10,6 +10,7 @@ pub mod export;
 pub mod inbound;
 pub mod mail;
 pub mod members;
+pub mod notes;
 pub mod passkeys;
 pub mod posts;
 pub mod prefs;

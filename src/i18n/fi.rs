@@ -945,6 +945,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
+    ("Show {} earlier posts", "Näytä {} aiempaa viestiä"),
     (
         "A theme needs a name of at most 60 characters.",
         "Teemalla pitää olla nimi, enintään 60 merkkiä.",
@@ -1087,6 +1088,57 @@ pub static TABLE: &[(&str, &str)] = &[
         "{}: {} taustalla {}: kontrasti on {}:1. Tekstille tarvitaan vähintään {}:1.",
     ),
     ("← All themes", "← Kaikki teemat"),
+    ("Thread note", "Ketjun muistiinpano"),
+    (
+        "Only you can see this note until you make it visible.",
+        "Vain sinä näet tämän muistiinpanon, kunnes teet siitä näkyvän.",
+    ),
+    (
+        "Hidden from others by the thread's starter.",
+        "Ketjun aloittaja on piilottanut tämän muilta.",
+    ),
+    ("Add a thread note", "Lisää ketjuun muistiinpano"),
+    ("Edit the thread note", "Muokkaa ketjun muistiinpanoa"),
+    (
+        "A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.",
+        "Lyhyt yhteenveto ketjun alkuun: tähänastiset päätökset, päivämäärät, linkit. Markdown toimii. Jätä tyhjäksi, niin muistiinpano poistuu.",
+    ),
+    ("Show the note to everyone", "Näytä muistiinpano kaikille"),
+    ("Keep the note visible", "Pidä muistiinpano näkyvissä"),
+    ("Save the note", "Tallenna muistiinpano"),
+    ("Thread note saved.", "Ketjun muistiinpano tallennettu."),
+    (
+        "Only the thread's starter can write its note.",
+        "Vain ketjun aloittaja voi kirjoittaa sen muistiinpanon.",
+    ),
+    (
+        "Keep the note under {} characters.",
+        "Pidä muistiinpano alle {} merkissä.",
+    ),
+    (
+        "Sent. Others will see it at {}; until then you can edit or withdraw it.",
+        "Lähetetty. Muut näkevät sen klo {}; siihen asti voit muokata tai perua sen.",
+    ),
+    ("Post now", "Julkaise heti"),
+    ("Hold my posts", "Pidätä viestejäni"),
+    (
+        "Your posts wait this long before others see them, so you can still fix or withdraw them.",
+        "Viestisi odottavat näin kauan ennen kuin muut näkevät ne, joten ehdit vielä korjata tai perua ne.",
+    ),
+    (
+        "This forum delivers in batches, which already gives you that time, so this applies only if it switches to instant delivery.",
+        "Tämä foorumi jakelee viestit erissä, mikä antaa jo tämän ajan, joten asetus koskee vain välitöntä jakelua.",
+    ),
+    ("No, post at once", "Ei, julkaise heti"),
+    ("{} minutes", "{} minuuttia"),
+    (
+        "Posts appear as soon as they're sent. If you'd like a few minutes to fix them first, choose a hold on your profile.",
+        "Viestit näkyvät heti, kun ne lähetetään. Jos haluat muutaman minuutin aikaa korjata ne ensin, valitse pidätys profiilistasi.",
+    ),
+    (
+        "Choose how long to hold your posts.",
+        "Valitse, kuinka kauan viestejäsi pidätetään.",
+    ),
     (
         "You're away until {}. No emails are sent to you meanwhile.",
         "Olet poissa {} asti. Sillä välin sinulle ei lähetetä sähköpostia.",

@@ -2,11 +2,12 @@
 
 A small, self-hosted forum for a closed circle of friends, built for slow conversation instead of instant messaging.
 
-- **Calm, at the pace you choose.** Posts appear as soon as they're sent. When there's a lot to read, an admin can switch to delivery in batches at fixed times of day (like 07:00 and 18:00); until its batch goes out, a post can still be edited or withdrawn.
+- **Calm, at the pace you choose.** Posts appear as soon as they're sent. When there's a lot to read, an admin can switch to delivery in batches at fixed times of day (like 07:00 and 18:00); until its batch goes out, a post can still be edited or withdrawn. Without batches, anyone can hold their own posts for 5, 10 or 30 minutes to get the same window.
 - **Humans only.** Members join by invitation, and the forum remembers who vouched for whom. No passwords: sign in with an emailed link or a passkey.
 - **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
 - **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up.
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
+- **Thread notes.** Whoever starts a thread can pin a short note at its top ("where we are": decisions, dates, links) and choose whether others see it.
 - **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow, and replies by email if you configure a mailbox. Going away? Pause it all until a date, and come back to a summary on the front page instead of a backlog.
 - **Yours to take away.** Search everything delivered, and download all you wrote as Markdown whenever you like.
 - **Finnish and English.** The forum is Finnish by default; a button on every page switches the language, and members' choice carries over to their emails. Posts are marked as written in the forum's language, so browsers hyphenate and spell-check them correctly.

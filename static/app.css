@@ -209,6 +209,16 @@ ul.passkeys input[type=text] { width: 240px; padding: 5px 9px; }
 input[type=number], input[name=digest_time], input[name=delivery_slots] { max-width: 320px; }
 fieldset:has(input[name=delivery][value=instant]:checked) .batch-settings { opacity: 0.55; }
 
+/* Thread note */
+aside.thread-note { background: var(--chip); border-left: 4px solid var(--accent); border-radius: var(--radius); padding: 10px 18px; margin: 4px 0 14px; }
+aside.thread-note .body > :first-child { margin-top: 0; }
+aside.thread-note .body > :last-child { margin-bottom: 4px; }
+details.note-edit { margin: 0 0 14px; }
+details.note-edit textarea { width: 100%; }
+/* Read posts folded away in a long thread */
+details.fold { margin: 14px 0; }
+details.fold > summary { cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; padding: 8px 0; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); text-align: center; }
+details.fold[open] > summary { margin-bottom: 14px; }
 /* Themes */
 ul.themes li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 ul.themes li details.confirm { flex-basis: 100%; }

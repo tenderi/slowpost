@@ -67,7 +67,7 @@ Fonts are the ones already on the reader's computer (system font stacks). A them
 
 ## Readability check
 
-A theme can't be saved if any text would be hard to read. Each text colour (`text`, `muted`, `accent`, `ok`, `bad`, `accent-text`, and `bar-text` when bars are on) must have a contrast of at least 4.5:1 (WCAG AA) against the background it sits on, in every palette the theme has. The editor names each failing pair and its ratio. Borders that barely differ from the background (under 1.15:1) only get a warning.
+A theme can't be saved if any text would be hard to read. Each text colour (`text`, `muted`, `accent`, `ok`, `bad`, `accent-text`, and `bar-text` when bars are on) must have a contrast of at least 4.5:1 (WCAG AA) against the background it sits on, in every palette the theme has. That includes links in posts waiting for their batch (`accent` on `waiting`). Danger buttons, such as Delete, have a `bad-bg` background in every button style except `classic`, so their `bad` text stays readable on striped rows. The editor names each failing pair and its ratio. Borders that barely differ from the background (under 1.15:1) only get a warning.
 
 The **Preview** button shows the editor page itself in the theme, even one that fails the check, so you can see the problem.
 

@@ -401,3 +401,22 @@ Then ask a test reader to complete these tasks.
   Check instant delivery and the waiting, edit and withdraw flow in batches.
 - Verify that another member cannot see private drafts or waiting post
   content in any index, latest-post link or reading shortcut.
+
+### Regression check for post links
+
+Open a long thread at the first unread reply in the middle of the page.
+Run this in the browser console after the page settles. Repeat for an
+ordinary permalink and one near the end. Use the viewport sizes above with
+site scripting enabled and disabled.
+
+```js
+const post = document.querySelector(".post:target")
+const divider = post.previousElementSibling
+const start = divider?.matches(".divider") ? divider : post
+const header = document.querySelector("header.top")
+const body = post.querySelector(".body")
+const line = document.createRange()
+line.selectNodeContents(body)
+console.assert(start.getBoundingClientRect().top >= Math.max(0, header.getBoundingClientRect().bottom))
+console.assert(line.getClientRects()[0].top + parseFloat(getComputedStyle(body).lineHeight) <= innerHeight)
+```

@@ -67,29 +67,40 @@ pub async fn set(app: &App, me: &Member, back_on: NaiveDate, now: DateTime<Utc>)
     Ok(())
 }
 
-/// Back early. The summary waits on Home.
-pub async fn back(app: &App, me: &Member, now: DateTime<Utc>) -> Result<()> {
-    if let (true, Some(since)) = (me.is_away(now), &me.away_since) {
-        let mut tx = app.db.begin().await?;
-        sqlx::query("UPDATE members SET away_until = ? WHERE id = ?")
-            .bind(ts(now))
-            .bind(me.id)
-            .execute(&mut *tx)
-            .await?;
+/// Back early from the time away that began at `since`, as the page that
+/// offered the button showed it. A form left open from an earlier trip
+/// must not end a later one; then nothing changes and this returns false.
+/// The summary waits on Home.
+pub async fn back(app: &App, me: &Member, since: &str, now: DateTime<Utc>) -> Result<bool> {
+    let mut tx = app.db.begin().await?;
+    let ended = sqlx::query(
+        "UPDATE members SET away_until = ?1 WHERE id = ?2 AND away_since = ?3 AND away_until > ?1",
+    )
+    .bind(ts(now))
+    .bind(me.id)
+    .bind(since)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if ended {
         sqlx::query("UPDATE away_spans SET until = ? WHERE member_id = ? AND started_at = ?")
             .bind(ts(now))
             .bind(me.id)
             .bind(since)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
     }
-    Ok(())
+    tx.commit().await?;
+    Ok(ended)
 }
 
-pub async fn dismiss(app: &App, me: &Member) -> Result<()> {
-    sqlx::query("UPDATE members SET away_since_seq = NULL WHERE id = ?")
+/// Dismiss the summary of the time away that began at `since` (a stale
+/// form can't hide a newer summary).
+pub async fn dismiss(app: &App, me: &Member, since: &str) -> Result<()> {
+    sqlx::query("UPDATE members SET away_since_seq = NULL WHERE id = ? AND away_since = ?")
         .bind(me.id)
+        .bind(since)
         .execute(&app.db)
         .await?;
     Ok(())

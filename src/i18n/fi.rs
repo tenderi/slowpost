@@ -1180,4 +1180,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "You can be away for a year at most.",
         "Voit olla poissa enintään vuoden.",
     ),
+    (
+        "That time away had already ended.",
+        "Se poissaolo oli jo päättynyt.",
+    ),
 ];

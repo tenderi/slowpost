@@ -1181,7 +1181,8 @@ async fn away_members_get_no_email_and_come_back_to_a_summary() {
     next_delivery(&h).await;
     assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
 
-    away::dismiss(&h.app, &anna).await.unwrap();
+    let since = h.reload(&anna).await.away_since.unwrap();
+    away::dismiss(&h.app, &anna, &since).await.unwrap();
     let anna = h.reload(&anna).await;
     assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
 }
@@ -1217,11 +1218,15 @@ async fn email_after_coming_back_leaves_out_the_whole_time_away() {
         if early {
             let a = h.reload(&anna).await;
             h.set(hel(2026, 12, 22, 23, 0));
-            away::back(&h.app, &a, h.now()).await.unwrap();
+            away::back(&h.app, &a, a.away_since.as_deref().unwrap(), h.now())
+                .await
+                .unwrap();
         }
         // Back; the summary dismissed doesn't change what email leaves out.
         let a = h.reload(&anna).await;
-        away::dismiss(&h.app, &a).await.unwrap();
+        away::dismiss(&h.app, &a, a.away_since.as_deref().unwrap())
+            .await
+            .unwrap();
         h.set(hel(2026, 12, 23, 12, 0));
         reply(&h, &admin, t, "After return").await;
         h.set(hel(2026, 12, 23, 18, 1));

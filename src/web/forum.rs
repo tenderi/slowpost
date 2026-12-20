@@ -124,7 +124,10 @@ fn away_box(cx: &Ctx, summary: Option<away::Summary>, round: Option<i64>) -> Htm
             section.away-box {
                 p {
                     (tf("You're away until {}. No emails are sent to you meanwhile.", &[&until])) " "
-                    form.inline method="post" action="/away/back" { button type="submit" { (t("I'm back")) } }
+                    form.inline method="post" action="/away/back" {
+                        input type="hidden" name="since" value=(cx.me.away_since.as_deref().unwrap_or_default());
+                        button type="submit" { (t("I'm back")) }
+                    }
                 }
             }
         };
@@ -151,7 +154,10 @@ fn away_box(cx: &Ctx, summary: Option<away::Summary>, round: Option<i64>) -> Htm
                     p.small.muted { (tf("And {} more threads below.", &[&(s.threads - s.top.len() as i64)])) }
                 }
             }
-            form method="post" action="/away/dismiss" { button type="submit" { (t("Got it")) } }
+            form method="post" action="/away/dismiss" {
+                input type="hidden" name="since" value=(cx.me.away_since.as_deref().unwrap_or_default());
+                button type="submit" { (t("Got it")) }
+            }
         }
     }
 }

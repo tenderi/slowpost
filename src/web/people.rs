@@ -182,7 +182,10 @@ async fn profile_page(
             @let until = m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive());
             p {
                 (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) " "
-                form.inline method="post" action="/away/back" { button type="submit" { (t("I'm back")) } }
+                form.inline method="post" action="/away/back" {
+                    input type="hidden" name="since" value=(m.away_since.as_deref().unwrap_or_default());
+                    button type="submit" { (t("I'm back")) }
+                }
             }
         } @else {
             p.small.muted { (t("Going away for a while? Pause your digest and follow emails. When you're back, the front page sums up what happened instead of an email backlog.")) }
@@ -247,13 +250,31 @@ async fn away_set(
     }
 }
 
-async fn away_back(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
-    away::back(&app, &me, app.now()).await?;
-    Ok(go("/", Some("Welcome back.")))
+/// Which time away a return or dismiss form was shown for.
+#[derive(Deserialize)]
+struct AwaySince {
+    #[serde(default)]
+    since: String,
 }
 
-async fn away_dismiss(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
-    away::dismiss(&app, &me).await?;
+async fn away_back(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<AwaySince>,
+) -> WebResult {
+    Ok(if away::back(&app, &me, &f.since, app.now()).await? {
+        go("/", Some("Welcome back."))
+    } else {
+        go("/", Some("That time away had already ended."))
+    })
+}
+
+async fn away_dismiss(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<AwaySince>,
+) -> WebResult {
+    away::dismiss(&app, &me, &f.since).await?;
     Ok(go("/", None))
 }
 

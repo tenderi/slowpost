@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use common::{H, h, h_instant, hel};
+use common::{H, h, h_instant, h_mail, hel};
 use http_body_util::BodyExt;
 use slowpost::service::members::Member;
 use slowpost::service::{auth, posts};
@@ -2049,23 +2049,89 @@ async fn going_away_and_coming_back_through_the_pages() {
     );
     let home = send(&h, get("/", Some(&a))).await.body;
     assert!(home.contains("You're away until"));
+    let since = away_since_in(&home);
 
     let (t, p) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
         .await
         .unwrap();
-    let r = send(&h, form("/away/back", Some(&a), "")).await;
-    assert!(r.location().starts_with("/?notice="));
+    let r = send(&h, form("/away/back", Some(&a), &since)).await;
+    assert!(r.location().starts_with("/?notice=Welcome"));
     let home = send(&h, get("/", Some(&a))).await.body;
     assert!(home.contains("While you were away"));
     assert!(home.contains("1 new post in 1 thread."));
     // The summary's links are Home's, so they carry its reading round.
     let v = posts::newest_seq(&h.app).await.unwrap();
     assert!(home.contains(&format!("href=\"/t/{}?v={v}#p-{}\"", t.id, p.id)));
-    send(&h, form("/away/dismiss", Some(&a), "")).await;
+    send(&h, form("/away/dismiss", Some(&a), &away_since_in(&home))).await;
     assert!(
         !send(&h, get("/", Some(&a)))
             .await
             .body
             .contains("While you were away")
     );
+}
+
+/// The `since=` form body of the first away form on a page.
+fn away_since_in(body: &str) -> String {
+    let i = body.find("name=\"since\" value=\"").expect("an away form") + 20;
+    let v = &body[i..i + body[i..].find('"').unwrap()];
+    format!(
+        "since={}",
+        url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()
+    )
+}
+
+#[tokio::test]
+async fn an_old_tabs_back_button_cant_end_a_later_trip() {
+    let h = h_mail().await;
+    let mut st = slowpost::service::settings::load(&h.app).await.unwrap();
+    st.batched = false;
+    slowpost::service::settings::save(&h.app, &st)
+        .await
+        .unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    slowpost::service::prefs::set(
+        &h.app,
+        &anna,
+        t.id,
+        slowpost::service::prefs::Mode::Followed,
+    )
+    .await
+    .unwrap();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    let s = sign_in(&h, &anna).await;
+    // Trip A, with Home left open on it.
+    h.set(hel(2026, 12, 21, 9, 0));
+    send(&h, form("/away", Some(&s), "back_on=2026-12-23")).await;
+    let old_tab = away_since_in(&send(&h, get("/", Some(&s))).await.body);
+    // A runs out; trip B starts in another tab.
+    h.set(hel(2026, 12, 24, 9, 0));
+    send(&h, form("/away", Some(&s), "back_on=2026-12-28")).await;
+    let profile = send(&h, get("/profile", Some(&s))).await.body;
+    let b_tab = away_since_in(&profile);
+    assert_ne!(old_tab, b_tab);
+    // The old tab's button changes nothing.
+    let r = send(&h, form("/away/back", Some(&s), &old_tab)).await;
+    assert!(r.location().contains("already"), "{}", r.location());
+    assert!(h.reload(&anna).await.is_away(h.now()));
+    h.advance(chrono::Duration::hours(1));
+    posts::reply_now(&h.app, &admin, t.id, "While on B", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    assert!(h.mail.take().iter().all(|e| e.to != anna.email));
+    // B's own button works.
+    let r = send(&h, form("/away/back", Some(&s), &b_tab)).await;
+    assert!(r.location().starts_with("/?notice=Welcome"));
+    assert!(!h.reload(&anna).await.is_away(h.now()));
 }

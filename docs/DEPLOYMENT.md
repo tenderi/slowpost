@@ -159,7 +159,7 @@ Retention: database snapshots for 30 days (Litestream), and images and config as
 Do this on a second, throwaway server, and again a couple of times a year:
 
 1. Run `deploy/install.sh` there (any domain will do).
-2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above. **Don't start or enable Litestream or `slowpost-backup.timer` there.** The copy would then write into the real forum's backups, and two servers replicating to the same place can make later restores fail. If you can, give the drill a read-only key instead of the server's.
+2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above. **Don't start or enable Litestream or `slowpost-backup.timer` there.** The copy would then write into the real forum's backups, and two servers replicating to the same place can make later restores fail. If you can, give the drill a read-only key instead of the server's. That works for restic too, because a drill reads it with `--no-lock`; so don't run a drill during the live server's nightly backup, which prunes.
 3. Run `./deploy/restore.sh --drill --force`. It restores the database and images and starts Slowpost on the fresh install's own config, so the copy sends no email and never reads the real forum's inbox. Litestream and the nightly backup stay off on that server. The backed-up `config.toml` is left in `/root/slowpost-restored/` (root only), so you can check it came back too.
 4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there. Then delete the server.
 

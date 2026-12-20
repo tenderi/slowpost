@@ -154,6 +154,10 @@ STUB
 # The snapshot: the live config, with mail in and out, and one upload.
 cat > "$R/stubs/restic" <<STUB
 #!/usr/bin/env bash
+echo "restic \$*" >> "$R/calls"
+# Like a read-only key: taking the repository lock fails.
+if [ "\$1" = --no-lock ]; then shift
+elif [ -n "\$READ_ONLY" ]; then echo "unable to create lock" >&2; exit 1; fi
 [ "\$1" = restore ] || exit 0
 t="\${@: -1}"; mkdir -p "\$t/var/lib/slowpost/uploads"
 printf 'base_url = "https://live"\n[mail]\nimap_host = "imap.example.org"\n' > "\$t/var/lib/slowpost/config.toml"
@@ -176,7 +180,8 @@ restore() {
         bash "$here/restore.sh" "$@" > /dev/null
 }
 if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
-restore --drill || fail "drill"
+READ_ONLY=1 restore --drill || fail "drill with a read-only key"
+[ "$(grep -c '^restic --no-lock ' "$R/calls")" = 2 ] || fail "a drill took restic's lock"
 [ "$(sqlite3 "$R/data/forum.db" 'SELECT b FROM posts')" = restored ] || fail "drill did not restore the database"
 grep -q "^start slowpost$" "$R/calls" || fail "drill did not start slowpost"
 [ "$(cat "$R/started-with")" = 'base_url = "https://drill"' ] || fail "a drill started on the backed-up config (live mail)"
@@ -187,6 +192,7 @@ grep -E "^(start|enable|restart)( --now)? .*(litestream|slowpost-backup)" "$R/ca
     && fail "a drill started or enabled replication"
 grep -q "^disable litestream" "$R/calls" || fail "drill did not disable litestream"
 restore --failover --force || fail "failover"
+grep -q '^restic --no-lock' "$R/calls" && fail "failover skipped restic's lock"
 grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start litestream"
 [ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover did not start on the backed-up config"
 [ -e "$R/data/uploads/1.jpg" ] || fail "failover did not restore the uploads"

@@ -8,7 +8,10 @@
 #       config is left in $stage, root-only, to compare. Litestream and the
 #       nightly restic backup are never started: the copy must not write into
 #       the real forum's backups, where a second writer can make later
-#       restores fail. Use read-only credentials for it if you can.
+#       restores fail. Use read-only credentials for it if you can: a drill
+#       reads restic's repository with --no-lock, because a read-only key
+#       can't write restic's lock. Don't run it while the live server's
+#       nightly backup is pruning.
 #
 #   ./restore.sh --failover [--force]
 #       The real forum's server is gone and this one replaces it. Only after
@@ -60,11 +63,15 @@ fi
 
 echo "== uploads and config (restic)"
 set -a; . "$etc/slowpost/restic.env"; set +a
-restic snapshots --tag slowpost --latest 1
+# A drill only reads, and may hold a read-only key, which can't create
+# restic's lock. A failover is the new writer and locks normally.
+lock=()
+[ "$mode" = drill ] && lock=(--no-lock)
+restic "${lock[@]}" snapshots --tag slowpost --latest 1
 # Into a root-only staging folder, never straight over the live paths: a
 # drill must not pick up the real config (mail in and out, the real address).
 rm -rf "$stage"; mkdir -m 700 "$stage"
-restic restore latest --tag slowpost --target "$stage"
+restic "${lock[@]}" restore latest --tag slowpost --target "$stage"
 rm -rf "$data/uploads"
 cp -a "$stage$snap/uploads" "$data/uploads"
 if [ "$mode" = failover ]; then

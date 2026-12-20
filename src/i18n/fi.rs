@@ -1188,6 +1188,21 @@ pub static TABLE: &[(&str, &str)] = &[
         "That page was out of date, so nothing was changed. Check the dates and try again.",
         "Sivu oli vanhentunut, joten mitään ei muutettu. Tarkista päivät ja yritä uudelleen.",
     ),
+    (
+        "Choose which threads to follow automatically.",
+        "Valitse, mitä ketjuja seurataan automaattisesti.",
+    ),
+    ("Follow automatically", "Seuraa automaattisesti"),
+    (
+        "Followed threads are emailed to you after each delivery. You can stop following any thread from its page, and it stays that way.",
+        "Seuraamiesi ketjujen uudet viestit lähetetään sinulle sähköpostilla jokaisen jaon jälkeen. Voit lopettaa minkä tahansa ketjun seuraamisen sen sivulta, ja valinta pysyy.",
+    ),
+    ("Only the threads I choose", "Vain itse valitsemani ketjut"),
+    (
+        "Threads I start or reply in",
+        "Aloittamani ketjut ja ne, joihin vastaan",
+    ),
+    ("Threads I start", "Aloittamani ketjut"),
     ("All boards", "Kaikki alueet"),
     ("Anyone", "Kuka tahansa"),
     ("Best match", "Osuvimmat ensin"),

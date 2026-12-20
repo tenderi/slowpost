@@ -128,6 +128,8 @@ async fn deliver_if_instant(
     thread_id: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    // Every send passes through here: the web, and email replies and threads.
+    super::prefs::auto_follow(app, author, thread_id).await?;
     if !s.batched && author.hold_minutes == 0 {
         deliver_ids(app, &[(post_id, thread_id)], now).await?;
     }

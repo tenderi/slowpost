@@ -1064,6 +1064,7 @@ async fn a_failed_profile_save_leaves_the_hold_alone() {
         digest: "hourly",
         language: "",
         hold_minutes: 0,
+        auto_follow: "",
         layout: "",
     };
     assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
@@ -1496,6 +1497,110 @@ async fn email_in_reads_envelope_headers_groups_and_attachments() {
         body.starts_with("A photo.") && body.contains("](/uploads/"),
         "{body}"
     );
+}
+
+async fn set_auto_follow(h: &H, m: &Member, rule: &str) -> Member {
+    let form = members::ProfileForm {
+        display_name: &m.display_name,
+        bio: "",
+        digest: &m.digest,
+        language: "",
+        hold_minutes: 0,
+        auto_follow: rule,
+        layout: "",
+    };
+    members::save_profile(&h.app, m, &form).await.unwrap()
+}
+
+#[tokio::test]
+async fn auto_follow_follows_once_and_respects_what_you_chose_after() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let mode = |t: i64| {
+        let (h, anna) = (&h, &anna);
+        async move { prefs::get(&h.app, &h.reload(anna).await, t).await.unwrap() }
+    };
+    // Off (the default): nothing is followed.
+    assert_eq!(anna.auto_follow, "off");
+    let t0 = thread(&h, &anna, b.id, "Mine, before", "Hi").await;
+    assert_eq!(mode(t0).await, Mode::Normal);
+    // A bad value is refused; "" keeps the setting.
+    let form = members::ProfileForm {
+        display_name: "Anna",
+        bio: "",
+        digest: "daily",
+        language: "",
+        hold_minutes: 0,
+        auto_follow: "everything",
+        layout: "",
+    };
+    assert!(members::save_profile(&h.app, &anna, &form).await.is_err());
+
+    // "started": her own threads, not ones she replies in.
+    let anna = set_auto_follow(&h, &anna, "started").await;
+    assert_eq!(set_auto_follow(&h, &anna, "").await.auto_follow, "started");
+    let mine = thread(&h, &anna, b.id, "Mine", "Hello").await;
+    let theirs = thread(&h, &admin, b.id, "Theirs", "Hi all").await;
+    assert_eq!(mode(mine).await, Mode::Followed);
+    reply(&h, &anna, theirs, "Hi!").await;
+    assert_eq!(mode(theirs).await, Mode::Normal);
+    // A draft is not a post.
+    let drafted = posts::new_thread(&h.app, &anna, b.id, "Draft", "x", false, h.now())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(mode(drafted.id).await, Mode::Normal);
+
+    // The follow emails the admin's reply in her thread.
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.mail.take();
+    reply(&h, &admin, mine, "Welcome").await;
+    next_delivery(&h).await;
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+    assert!(h.mail.take()[0].text.contains("Welcome"));
+
+    // Unfollowing sticks when she posts there again.
+    let anna = h.reload(&anna).await;
+    prefs::set(&h.app, &anna, mine, Mode::Normal).await.unwrap();
+    reply(&h, &anna, mine, "Thanks").await;
+    assert_eq!(mode(mine).await, Mode::Normal);
+
+    // "joined": replies follow too, but a mute set first wins.
+    let anna = set_auto_follow(&h, &anna, "joined").await;
+    let other = thread(&h, &admin, b.id, "Other", "Hey").await;
+    let noisy = thread(&h, &admin, b.id, "Noisy", "Bla").await;
+    prefs::set(&h.app, &anna, noisy, Mode::Muted).await.unwrap();
+    reply(&h, &anna, other, "Me too").await;
+    reply(&h, &anna, noisy, "Hm").await;
+    assert_eq!(mode(other).await, Mode::Followed);
+    assert_eq!(mode(noisy).await, Mode::Muted);
+    // Where the old rule didn't apply, nothing was recorded, so the new
+    // rule follows the thread the next time she posts there.
+    reply(&h, &anna, theirs, "Again").await;
+    assert_eq!(mode(theirs).await, Mode::Followed);
+    // Follow, then Normal, before ever posting: that choice sticks too.
+    let chosen = thread(&h, &admin, b.id, "Chosen", "Hm").await;
+    let anna = h.reload(&anna).await;
+    prefs::set(&h.app, &anna, chosen, Mode::Followed)
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, chosen, Mode::Normal)
+        .await
+        .unwrap();
+    reply(&h, &anna, chosen, "First reply").await;
+    assert_eq!(mode(chosen).await, Mode::Normal);
+
+    // One-click unsubscribe also turns automatic following off.
+    let url = email_tokens::unsubscribe_url(&h.app, &anna).await.unwrap();
+    let token = url.rsplit('/').next().unwrap();
+    digest::unsubscribe(&h.app, token).await.unwrap().unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(anna.auto_follow, "off");
+    let fresh = thread(&h, &admin, b.id, "Fresh", "New").await;
+    reply(&h, &anna, fresh, "Hello").await;
+    assert_eq!(mode(fresh).await, Mode::Normal);
 }
 
 #[tokio::test]

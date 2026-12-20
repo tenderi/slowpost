@@ -1,14 +1,14 @@
 # /etc/litestream.yml: continuous replication of the database to S3.
-# Credentials come from /etc/default/litestream:
+# For Litestream 0.5 (older 0.3 configs used `replicas:` and per-replica
+# `retention`, which 0.5 ignores with only a warning).
+# Credentials come from /etc/default/litestream, read through
+# deploy/litestream-env.conf:
 #   AWS_ACCESS_KEY_ID=...
 #   AWS_SECRET_ACCESS_KEY=...
+snapshot:
+  interval: 24h
+  retention: 720h   # keep 30 days of snapshots
 dbs:
   - path: /var/lib/slowpost/forum.db
-    replicas:
-      - type: s3
-        bucket: YOUR-BUCKET
-        path: litestream/forum.db
-        region: eu-north-1
-        sync-interval: 1m
-        snapshot-interval: 24h
-        retention: 720h   # keep 30 days of snapshots
+    replica:
+      url: s3://YOUR-BUCKET/litestream/forum.db?region=eu-north-1

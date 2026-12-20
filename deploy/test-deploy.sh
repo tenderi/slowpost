@@ -138,3 +138,105 @@ rm "$T/tip"
 if send "$T/fx2" "$B" 2>/dev/null; then fail "an unreadable tip should fail closed"; fi
 [ ! -e "$T/sent" ] || fail "sent without knowing main's tip"
 echo "send.sh: all checks passed"
+
+# restore.sh: a drill restores and starts Slowpost, and never starts or
+# enables Litestream or the nightly backup; a failover starts both.
+R="$T/restore"; mkdir -p "$R/stubs" "$R/etc/slowpost" "$R/etc/default" "$R/data"
+touch "$R/etc/slowpost/restic.env" "$R/etc/default/litestream" "$R/etc/litestream.yml"
+sqlite3 "$R/seed.db" "CREATE TABLE posts (b TEXT); INSERT INTO posts VALUES ('restored')"
+cat > "$R/stubs/systemctl" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$R/calls"
+[ -n "\$FAIL_TIMER" ] && [ "\$*" = "enable --now slowpost-backup.timer" ] && exit 1
+# Which config Slowpost starts on.
+[ "\$*" = "start slowpost" ] && head -n1 "$R/data/config.toml" > "$R/started-with"
+exit 0
+STUB
+# The snapshot: the live config, with mail in and out, and one upload.
+cat > "$R/stubs/restic" <<STUB
+#!/usr/bin/env bash
+echo "restic \$*" >> "$R/calls"
+# Like a read-only key: taking the repository lock fails.
+if [ "\$1" = --no-lock ]; then shift
+elif [ -n "\$READ_ONLY" ]; then echo "unable to create lock" >&2; exit 1; fi
+[ "\$1" = restore ] || exit 0
+t="\${@: -1}"; mkdir -p "\$t/var/lib/slowpost/uploads"
+printf 'base_url = "https://live"\n[mail]\nimap_host = "imap.example.org"\n' > "\$t/var/lib/slowpost/config.toml"
+echo jpeg > "\$t/var/lib/slowpost/uploads/1.jpg"
+STUB
+cat > "$R/stubs/litestream" <<STUB
+#!/usr/bin/env bash
+[ "\$1" = restore ] || exit 1
+out=\$(echo "\$@" | sed -E 's/.* -o ([^ ]+) .*/\1/')
+cp "$R/seed.db" "\$out"
+STUB
+printf '#!/bin/sh\necho 0\n' > "$R/stubs/id"
+printf '#!/bin/sh\nexit 0\n' > "$R/stubs/chown"
+# Healthy, unless CURL_FAILS says how many checks fail first. Every check
+# must carry a --max-time of 1-5 s; CURL_STALL makes each one time out
+# (curl's exit 28) as a server that never answers would.
+cat > "$R/stubs/curl" <<STUB
+#!/usr/bin/env bash
+t=\$(echo "\$*" | sed -nE 's/.*--max-time ([0-9]+).*/\\1/p')
+[ -n "\$t" ] && [ "\$t" -ge 1 ] && [ "\$t" -le 5 ] || { echo "no bounded --max-time" >> "$R/curl-errors"; exit 2; }
+[ -n "\$CURL_STALL" ] && exit 28
+n=\$(cat "$R/curl-count" 2>/dev/null || echo 0); echo \$((n + 1)) > "$R/curl-count"
+[ "\$n" -ge "\${CURL_FAILS:-0}" ] && echo ok
+STUB
+mkdir -p "$R/units"
+chmod +x "$R/stubs/"*
+restore() {
+    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
+    printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
+    PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
+        SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
+        bash "$here/restore.sh" "$@" > "$R/out" 2>&1
+}
+if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
+READ_ONLY=1 restore --drill || fail "drill with a read-only key"
+[ "$(grep -c '^restic --no-lock ' "$R/calls")" = 2 ] || fail "a drill took restic's lock"
+[ "$(sqlite3 "$R/data/forum.db" 'SELECT b FROM posts')" = restored ] || fail "drill did not restore the database"
+grep -q "^start slowpost$" "$R/calls" || fail "drill did not start slowpost"
+[ "$(cat "$R/started-with")" = 'base_url = "https://drill"' ] || fail "a drill started on the backed-up config (live mail)"
+[ -e "$R/data/uploads/1.jpg" ] || fail "drill did not restore the uploads"
+[ ! -e "$R/stage/var/lib/slowpost/uploads" ] || fail "drill left a second copy of the uploads"
+grep -q imap "$R/stage/var/lib/slowpost/config.toml" || fail "drill did not keep the backed-up config to compare"
+[ "$(stat -c %a "$R/stage")" = 700 ] || fail "the staging folder is not root-only"
+grep -E "^(start|enable|restart)( --now)? .*(litestream|slowpost-backup)" "$R/calls" \
+    && fail "a drill started or enabled replication"
+grep -q "^disable litestream" "$R/calls" || fail "drill did not disable litestream"
+restore --failover --force || fail "failover"
+grep -q '^restic --no-lock' "$R/calls" && fail "failover skipped restic's lock"
+grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start litestream"
+[ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover did not start on the backed-up config"
+[ -e "$R/data/uploads/1.jpg" ] || fail "failover did not restore the uploads"
+[ ! -e "$R/stage/var/lib/slowpost/uploads" ] || fail "failover left a second copy of the uploads"
+grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
+[ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
+  "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"
+# Slowpost never gets healthy: both modes fail, say nothing of success,
+# and failover switches on no backups. A slow start still cuts over.
+for m in --drill --failover; do
+    if CURL_FAILS=99 restore $m --force; then fail "restore $m succeeded with slowpost unhealthy"; fi
+    grep -qi 'restored\|is up' "$R/out" && fail "restore $m announced success with slowpost unhealthy"
+    grep -E "(enable|start).*(litestream|slowpost-backup)" "$R/calls" | grep -v disable \
+        && fail "restore $m switched on backups with slowpost unhealthy"
+done
+CURL_FAILS=2 restore --failover --force || fail "failover after a slow start"
+grep -q "^enable --now litestream$" "$R/calls" || fail "failover after a slow start did not start litestream"
+[ -e "$R/units/slowpost-backup.timer" ] && [ -e "$R/units/slowpost-backup.service" ] \
+    || fail "failover did not install the nightly backup units"
+[ "$(grep -n '^daemon-reload$' "$R/calls" | cut -d: -f1)" -lt "$(grep -n 'slowpost-backup.timer$' "$R/calls" | tail -1 | cut -d: -f1)" ] \
+    || fail "failover enabled the timer before daemon-reload"
+# A server that accepts and never answers: the wait still ends, and fails.
+start=$SECONDS
+if CURL_STALL=1 timeout 20 bash -c "$(declare -f restore); R='$R' here='$here' restore --failover --force"; then
+    fail "failover succeeded against a stalled health check"
+fi
+[ $((SECONDS - start)) -le 8 ] || fail "a stalled health check outlasted the wait"
+grep -E "^enable.*(litestream|slowpost-backup)" "$R/calls" && fail "a stalled health check let failover start backups"
+# The nightly backup can't start: failover fails and gives no DNS advice.
+if FAIL_TIMER=1 restore --failover --force; then fail "failover succeeded without the nightly backup"; fi
+grep -q "DNS record here" "$R/out" && fail "failover advised moving DNS without the nightly backup"
+[ -s "$R/curl-errors" ] && fail "a health check had no bounded --max-time"
+echo "restore.sh: all checks passed"

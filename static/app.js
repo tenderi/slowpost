@@ -140,17 +140,28 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
   // Posts inside a closed fold aren't drawn, so they're skipped.
   const items = () => Array.from(document.querySelectorAll("main [data-nav-item]"))
     .filter((el) => el.getClientRects().length > 0);
-  let current = -1;
-  const select = (i) => {
+  // The selection is the element itself, not a position: opening or
+  // closing a fold changes which posts are drawn, and so every position.
+  let current = null;
+  const drawn = (el) => el && el.isConnected && el.getClientRects().length > 0;
+  const selected = () => {
+    if (drawn(current)) return current;
+    if (current) current.classList.remove("kb-selected");
+    current = null;
+    return null;
+  };
+  const step = (d) => {
     const list = items();
     if (!list.length) return;
-    current = Math.max(0, Math.min(list.length - 1, i));
+    const at = list.indexOf(selected());
+    const i = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + d));
     list.forEach((el) => el.classList.remove("kb-selected"));
-    const el = list[current];
-    el.classList.add("kb-selected");
-    el.scrollIntoView({ block: "nearest" });
+    current = list[i];
+    current.classList.add("kb-selected");
+    current.scrollIntoView({ block: "nearest" });
   };
-  const selected = () => items()[current];
+  // A selection folded away is dropped at once, so nothing acts on it.
+  document.querySelectorAll("details.fold").forEach((d) => d.addEventListener("toggle", selected));
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   let pendingG = false;
   const dialog = document.getElementById("shortcuts");
@@ -173,8 +184,8 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
         break;
       }
       case "?": if (dialog) { e.preventDefault(); dialog.showModal(); } break;
-      case "j": e.preventDefault(); select(current + 1); break;
-      case "k": e.preventDefault(); select(current < 0 ? 0 : current - 1); break;
+      case "j": e.preventDefault(); step(1); break;
+      case "k": e.preventDefault(); step(-1); break;
       case "o": case "Enter": {
         const el = selected();
         const a = el?.querySelector("a[data-nav-open]");

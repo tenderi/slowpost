@@ -78,8 +78,10 @@ macro_rules! hit_from {
 }
 
 /// Posts matching `q` within `f`, best (or newest) first; and whether there
-/// are more pages. With no words but a board or author chosen, every
+/// are more pages. With a blank `q` but a board or author chosen, every
 /// delivered post there, newest first, so "everything Anna wrote" works.
+/// A `q` with nothing searchable in it (only punctuation, say) finds
+/// nothing, filters or not: it was a search, not a request to browse.
 pub async fn posts(
     app: &App,
     _me: &Member,
@@ -118,7 +120,7 @@ pub async fn posts(
                 .fetch_all(&app.db)
                 .await?
         }
-        None if f.any() => {
+        None if q.trim().is_empty() && f.any() => {
             sqlx::query_as(concat!(
                 hit_cols!(),
                 "substr(p.body_md, 1, 240) AS snippet FROM posts p",

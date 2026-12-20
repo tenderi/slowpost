@@ -1552,6 +1552,10 @@ async fn search_narrows_by_board_and_author_and_can_browse_without_words() {
         ["Beds", "Bread"],
         "everything Anna wrote"
     );
+    // Something typed with nothing searchable in it is a search that finds
+    // nothing, not a request to browse; blank space is.
+    assert!(found("!!! 🍅", by_anna).await.is_empty());
+    assert_eq!(found("   ", by_anna).await.len(), 2);
     // No words and no filter: nothing, as before.
     assert!(found("", any).await.is_empty());
     // An unknown board or author matches nothing, never everything.

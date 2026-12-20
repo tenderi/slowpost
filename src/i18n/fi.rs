@@ -935,4 +935,16 @@ pub static TABLE: &[(&str, &str)] = &[
         "The About page: Markdown; the community's norms, shown to every member. If one language is left empty, its readers see the other.",
         "Tietoa-sivu: Markdownia; yhteisön pelisäännöt, näkyy kaikille jäsenille. Jos toisen kielen teksti jätetään tyhjäksi, sen lukijat näkevät toisen.",
     ),
+    (
+        "Mark listed threads as read",
+        "Merkitse listan keskustelut luetuiksi",
+    ),
+    (
+        "Listed threads marked as read.",
+        "Listan keskustelut on merkitty luetuiksi.",
+    ),
+    (
+        "This list has expired. Reload the home page.",
+        "Lista ehti vanhentua. Lataa etusivu uudelleen.",
+    ),
 ];

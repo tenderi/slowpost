@@ -382,7 +382,7 @@ async fn writing_and_reading_a_thread() {
     h.deliver().await;
     let home = send(&h, get("/", Some(&ca))).await.body;
     assert!(home.contains("New thread by Anna"));
-    assert!(home.contains("Mark everything as read"));
+    assert!(home.contains("Mark listed threads as read"));
     let r = send(&h, get(&thread_path, Some(&ca))).await;
     assert!(r.body.contains("Green or"));
     assert!(
@@ -819,4 +819,108 @@ async fn the_about_page_comes_in_the_readers_language() {
     send(&h, form("/language", Some(&c), "lang=en")).await;
     let r = send(&h, get("/about", Some(&c))).await;
     assert!(r.body.contains("Ole kiltti"));
+}
+
+#[tokio::test]
+async fn bulk_read_only_covers_the_list_that_was_shown() {
+    use slowpost::service::prefs;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let cookie = sign_in(&h, &reader).await;
+    let mut ids = Vec::new();
+    for title in ["First", "Second", "Muted"] {
+        let (thread, _) =
+            posts::new_thread(&h.app, &admin, board.id, title, "Hello", true, h.now())
+                .await
+                .unwrap();
+        ids.push(thread.id);
+    }
+    let home = send(&h, get("/", Some(&cookie))).await;
+    let listed = home
+        .body
+        .split_once("name=\"listed\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let body = format!("listed={}", listed.replace(',', "%2C"));
+    prefs::set(&h.app, &reader, ids[2], prefs::Mode::Muted)
+        .await
+        .unwrap();
+    posts::reply_now(&h.app, &admin, ids[0], "Later", h.now())
+        .await
+        .unwrap();
+    posts::new_thread(&h.app, &admin, board.id, "New", "Later", true, h.now())
+        .await
+        .unwrap();
+    for bad in [
+        "",
+        "listed=bad",
+        "listed=1&listed=2",
+        "listed=1,999999",
+        "listed=1,2,3,4,5",
+    ] {
+        let res = send(&h, form("/read-all", Some(&cookie), bad)).await;
+        assert!(res.location().starts_with("/?error="));
+        assert_eq!(posts::unread(&h.app, &reader).await.unwrap().len(), 3);
+    }
+    let res = send(&h, form("/read-all", Some(&cookie), &body)).await;
+    assert!(res.location().starts_with("/?notice="));
+    prefs::set(&h.app, &reader, ids[2], prefs::Mode::Normal)
+        .await
+        .unwrap();
+    let unread = posts::unread(&h.app, &reader).await.unwrap();
+    assert_eq!(
+        unread
+            .iter()
+            .map(|u| u.thread.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Muted", "First", "New"]
+    );
+    assert_eq!(unread[1].new_posts, 1);
+    // Replaying the old form must not undo newer progress in another tab.
+    posts::thread_page(&h.app, &reader, ids[0]).await.unwrap();
+    send(&h, form("/read-all", Some(&cookie), &body)).await;
+    assert_eq!(posts::unread(&h.app, &reader).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bulk_read_accepts_a_long_list_even_after_another_tab_caught_up() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let cookie = sign_in(&h, &reader).await;
+    for i in 0..205 {
+        posts::new_thread(
+            &h.app,
+            &admin,
+            board.id,
+            &format!("Thread {i}"),
+            "Hello",
+            true,
+            h.now(),
+        )
+        .await
+        .unwrap();
+    }
+    let home = send(&h, get("/", Some(&cookie))).await;
+    let listed = home
+        .body
+        .split_once("name=\"listed\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(listed.split(',').count(), 205);
+    let body = format!("listed={}", listed.replace(',', "%2C"));
+    for _ in 0..2 {
+        let res = send(&h, form("/read-all", Some(&cookie), &body)).await;
+        assert!(res.location().starts_with("/?notice="));
+        assert!(posts::unread(&h.app, &reader).await.unwrap().is_empty());
+    }
 }

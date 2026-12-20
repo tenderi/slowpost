@@ -736,7 +736,12 @@ async fn new_since_last_visit() {
     h.set(hel(2026, 12, 20, 18, 0));
     h.deliver().await;
     assert_eq!(posts::unread(&h.app, &late).await.unwrap().len(), 1);
-    posts::mark_all_read(&h.app, &late).await.unwrap();
+    let list = posts::unread(&h.app, &late).await.unwrap();
+    assert!(
+        posts::mark_listed_read(&h.app, &late, &[list[0].last_unread_seq])
+            .await
+            .unwrap()
+    );
     assert!(posts::unread(&h.app, &late).await.unwrap().is_empty());
 }
 

@@ -665,16 +665,47 @@ pub async fn mark_read(app: &App, me: &Member, thread_id: i64, seq: i64) -> Resu
     Ok(())
 }
 
-pub async fn mark_all_read(app: &App, me: &Member) -> Result<()> {
+/// The unread count can shrink in another tab. Size the form against
+/// delivered threads, which remain even when a delivered post is erased.
+pub async fn delivered_thread_count(app: &App) -> Result<usize> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM threads WHERE last_seq > 0")
+        .fetch_one(&app.db)
+        .await?;
+    Ok(count as usize)
+}
+
+/// Each delivery sequence identifies both a thread and the last post the
+/// reader chose to mark. Never substitute the thread's current last_seq.
+/// False means the form was stale or malformed and no marks were written.
+pub async fn mark_listed_read(app: &App, me: &Member, listed: &[i64]) -> Result<bool> {
+    let maximum: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+        .fetch_one(&app.db)
+        .await?;
+    if listed.is_empty()
+        || listed
+            .iter()
+            .any(|&seq| seq <= me.joined_seq || seq > maximum)
+    {
+        return Ok(false);
+    }
+
+    // One atomic statement, including the mute check. Grouping also makes
+    // repeated entries harmless. Only delivered posts have usable sequences.
     sqlx::query(
         "INSERT INTO read_marks (member_id, thread_id, last_read_seq)
-         SELECT ?, id, last_seq FROM threads WHERE last_delivered_at IS NOT NULL
+         SELECT ?1, p.thread_id, MAX(p.seq) FROM posts p
+         WHERE p.seq IN (SELECT value FROM json_each(?2))
+           AND p.status = 'delivered' AND p.author_id != ?1
+           AND NOT EXISTS (SELECT 1 FROM thread_prefs tp WHERE tp.member_id = ?1
+                           AND tp.thread_id = p.thread_id AND tp.mode = 'muted')
+         GROUP BY p.thread_id
          ON CONFLICT (member_id, thread_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)",
     )
     .bind(me.id)
+    .bind(serde_json::json!(listed).to_string())
     .execute(&app.db)
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 /// One thread on the "new since your last visit" page.
@@ -683,6 +714,7 @@ pub struct Unread {
     pub thread: Thread,
     pub board: Board,
     pub new_posts: i64,
+    pub last_unread_seq: i64,
     pub authors: Vec<String>,
     pub first_unread: PostView,
     /// True when the whole thread is new to the viewer.
@@ -739,6 +771,7 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
             is_new_thread: first_seq.is_some_and(|s| s > read) && first.post.seq == first_seq,
             thread,
             new_posts: new.len() as i64,
+            last_unread_seq: new.last().unwrap().post.seq.unwrap(),
             authors,
             first_unread: first,
         });

@@ -5,7 +5,7 @@ use super::{Ctx, Flash, MultiForm, Viewer, WebResult, go, go_error};
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, auth, digest, export, members};
+use crate::service::{App, AppError, auth, away, digest, export, members};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::header;
@@ -18,6 +18,9 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/members", get(members_page))
         .route("/profile", get(profile_page).post(profile_save))
+        .route("/away", post(away_set))
+        .route("/away/back", post(away_back))
+        .route("/away/dismiss", post(away_dismiss))
         .route("/profile/avatar", post(avatar_upload))
         .route("/profile/avatar/remove", post(avatar_remove))
         .route("/profile/email", post(email_change))
@@ -82,6 +85,7 @@ async fn profile_page(
     let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
     let keys = crate::service::passkeys::list(&app, &cx.me).await?;
     let m = &cx.me;
+    let today = cx.now.with_timezone(&cx.tz()).date_naive();
     let digest_opt = |v: &str, label: &str| {
         html! {
             label.check { input type="radio" name="digest" value=(v) checked[m.digest == v]; " " (label) }
@@ -173,6 +177,25 @@ async fn profile_page(
         }
         h2 { (t("Theme")) }
         p { (t("Choose how the forum looks to you, or write a theme of your own.")) " " a href="/themes" { (t("Themes")) } }
+        h2 #away { (t("Away")) }
+        @if m.is_away(cx.now) {
+            @let until = m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive());
+            p {
+                (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) " "
+                form.inline method="post" action="/away/back" {
+                    input type="hidden" name="since" value=(m.away_since.as_deref().unwrap_or_default());
+                    button type="submit" { (t("I'm back")) }
+                }
+            }
+        } @else {
+            p.small.muted { (t("Going away for a while? Pause your digest and follow emails. When you're back, the front page sums up what happened instead of an email backlog.")) }
+        }
+        form.row method="post" action="/away" {
+            // Which time away the date belongs to; empty starts a new one.
+            input type="hidden" name="since" value=(if m.is_away(cx.now) { m.away_since.as_deref().unwrap_or_default() } else { "" });
+            label { (t("Back on")) " " input type="date" name="back_on" required min=(today.succ_opt().unwrap_or(today)) value=[m.is_away(cx.now).then(|| m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive().to_string())).flatten()]; }
+            button type="submit" { @if m.is_away(cx.now) { (t("Change the date")) } @else { (t("Go away")) } }
+        }
         h2 { (t("Sign-ins")) }
         p { @if sessions == 1 { (t("You're signed in on 1 device.")) } @else { (tf("You're signed in on {} devices.", &[&sessions])) } }
         form method="post" action="/profile/sessions" {
@@ -206,6 +229,58 @@ struct ProfileForm {
     language: String,
     #[serde(default)]
     hold_minutes: i64,
+}
+
+#[derive(Deserialize)]
+struct AwayForm {
+    #[serde(default)]
+    back_on: String,
+    #[serde(default)]
+    since: String,
+}
+
+async fn away_set(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<AwayForm>,
+) -> WebResult {
+    let Ok(day) = chrono::NaiveDate::parse_from_str(&f.back_on, "%Y-%m-%d") else {
+        return Ok(go_error("/profile#away", "Choose a day after today."));
+    };
+    let editing = Some(f.since.as_str()).filter(|s| !s.is_empty());
+    match away::set(&app, &me, editing, day, app.now()).await {
+        Ok(()) => Ok(go("/profile#away", Some("You're away. Enjoy!"))),
+        Err(AppError::Invalid(m)) => Ok(go_error("/profile#away", &m)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Which time away a return or dismiss form was shown for.
+#[derive(Deserialize)]
+struct AwaySince {
+    #[serde(default)]
+    since: String,
+}
+
+async fn away_back(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<AwaySince>,
+) -> WebResult {
+    Ok(if away::back(&app, &me, &f.since, app.now()).await? {
+        go("/", Some("Welcome back."))
+    } else {
+        go("/", Some("That time away had already ended."))
+    })
+}
+
+async fn away_dismiss(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Form(f): Form<AwaySince>,
+) -> WebResult {
+    away::dismiss(&app, &me, &f.since).await?;
+    Ok(go("/", None))
 }
 
 async fn profile_save(

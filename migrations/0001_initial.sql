@@ -16,6 +16,9 @@ CREATE TABLE members (
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest
   joined_seq INTEGER NOT NULL DEFAULT 0,            -- posts up to this seq count as read
+  away_until TEXT,                                  -- away (no email) until this time
+  away_since TEXT,                                  -- when the last time away began
+  away_since_seq INTEGER,                           -- newest seq then; set until the summary is dismissed
   created_at TEXT NOT NULL
 );
 
@@ -158,6 +161,16 @@ CREATE TABLE thread_prefs (
   mode TEXT NOT NULL CHECK (mode IN ('muted', 'followed')),
   since_seq INTEGER NOT NULL DEFAULT 0,             -- follow emails start after this
   PRIMARY KEY (member_id, thread_id)
+);
+
+-- Each time a member was away: posts delivered in [started_at, until) are
+-- never emailed to them. Kept until both the member's digest cursor and the
+-- follow cursor have passed `until`, so a second absence can't undo a first.
+CREATE TABLE away_spans (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  until TEXT NOT NULL,
+  PRIMARY KEY (member_id, started_at)
 );
 
 -- Capabilities that ride in email: a member's reply address for a thread,

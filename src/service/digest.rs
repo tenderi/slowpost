@@ -161,7 +161,8 @@ async fn render(
 }
 
 /// The digest for one member, if they have anything unread, and the seq it
-/// covers up to.
+/// covers up to. Leaves out posts delivered while they were away
+/// (`away_spans`), however long ago they came back.
 pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>, i64)> {
     let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
         .fetch_one(&app.db)
@@ -177,6 +178,8 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
            AND p.seq > COALESCE(rm.last_read_seq, ?)
            AND NOT EXISTS (SELECT 1 FROM thread_prefs tp
                            WHERE tp.thread_id = p.thread_id AND tp.member_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM away_spans a WHERE a.member_id = ?
+                           AND p.delivered_at >= a.started_at AND p.delivered_at < a.until)
          ORDER BY p.seq",
     )
     .bind(m.id)
@@ -184,6 +187,7 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
     .bind(max_seq)
     .bind(m.id)
     .bind(m.joined_seq)
+    .bind(m.id)
     .bind(m.id)
     .fetch_all(&app.db)
     .await?;
@@ -251,8 +255,10 @@ pub async fn send_all(app: &App, at: DateTime<Utc>) -> Result<usize> {
         .into_iter()
         .filter(|m| m.is_active() && (m.digest == "daily" || (m.digest == "weekly" && weekly)))
         .collect();
+    // Away members get no digest meanwhile, and the next one leaves out
+    // what was delivered while they were away (see `build`).
     let mut sent = 0;
-    for m in members {
+    for m in members.into_iter().filter(|m| !m.is_away(at)) {
         let (email, upto) = build(app, &m, &s).await?;
         if let Some(email) = email {
             if let Err(e) = app.mailer.send(email).await {
@@ -266,6 +272,17 @@ pub async fn send_all(app: &App, at: DateTime<Utc>) -> Result<usize> {
             .bind(m.id)
             .execute(&app.db)
             .await?;
+        // A time away both cursors have passed can't match any later email.
+        sqlx::query(concat!(
+            "DELETE FROM away_spans WHERE member_id = ?1",
+            " AND until <= COALESCE((SELECT p.delivered_at FROM posts p, members m",
+            "   WHERE m.id = ?1 AND p.seq = m.last_digest_seq), '')",
+            " AND until <= COALESCE((SELECT p.delivered_at FROM posts p, settings s",
+            "   WHERE s.key = 'state.last_follow_seq' AND p.seq = CAST(s.value AS INTEGER)), '')"
+        ))
+        .bind(m.id)
+        .execute(&app.db)
+        .await?;
     }
     Ok(sent)
 }
@@ -286,7 +303,7 @@ pub async fn run_if_due(app: &App, now: DateTime<Utc>) -> Result<Option<usize>> 
 /// Emails followers the posts delivered in their followed threads since the
 /// last run. Called after every delivery check; does nothing when nothing
 /// new was delivered. Returns how many emails went out.
-pub async fn send_followed(app: &App) -> Result<usize> {
+pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
     let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
         .fetch_one(&app.db)
         .await?;
@@ -312,7 +329,8 @@ pub async fn send_followed(app: &App) -> Result<usize> {
     let mut sent = 0;
     for id in followers {
         let m = super::members::get(app, id).await?;
-        if !m.is_active() {
+        // Away members miss these for good; Home sums them up later.
+        if !m.is_active() || m.is_away(now) {
             continue;
         }
         let rows: Vec<Row> = sqlx::query_as(
@@ -324,11 +342,14 @@ pub async fn send_followed(app: &App) -> Result<usize> {
              JOIN members a ON a.id = p.author_id
              WHERE p.status = 'delivered' AND p.seq > ? AND p.seq <= ? AND p.author_id != ?
                AND p.seq > tp.since_seq
+               AND NOT EXISTS (SELECT 1 FROM away_spans a WHERE a.member_id = ?
+                               AND p.delivered_at >= a.started_at AND p.delivered_at < a.until)
              ORDER BY p.seq LIMIT ?",
         )
         .bind(m.id)
         .bind(since)
         .bind(max_seq)
+        .bind(m.id)
         .bind(m.id)
         .bind(MAX_POSTS as i64)
         .fetch_all(&app.db)

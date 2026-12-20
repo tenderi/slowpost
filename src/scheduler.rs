@@ -14,7 +14,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     if delivered > 0 {
         tracing::info!("delivered {delivered} post(s)");
     }
-    let followed = digest::send_followed(app).await?;
+    let followed = digest::send_followed(app, now).await?;
     if followed > 0 {
         tracing::info!("sent {followed} follow email(s)");
     }

@@ -146,15 +146,15 @@ async fn following_emails_each_delivery_and_skips_the_digest() {
     let b = h.board(&admin, "General").await;
     let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
     // The opening post was delivered before following: no email for it.
-    digest::send_followed(&h.app).await.unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
     prefs::set(&h.app, &anna, t, Mode::Followed).await.unwrap();
     h.mail.take();
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
 
     reply(&h, &admin, t, "The coast.").await;
     reply(&h, &anna, t, "Yes!").await;
     next_delivery(&h).await;
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 1);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
     let mail = h.mail.take();
     assert_eq!(mail.len(), 1);
     assert_eq!(mail[0].to, anna.email);
@@ -164,7 +164,7 @@ async fn following_emails_each_delivery_and_skips_the_digest() {
     let reply_to = mail[0].reply_to.clone().expect("a reply address");
     assert!(reply_to.starts_with("forum+") && reply_to.ends_with("@example.org"));
     // Nothing new: nothing sent.
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
 
     // Followed threads stay out of the digest.
     h.set(hel(2026, 12, 21, 7, 0));
@@ -1088,4 +1088,321 @@ async fn posting_now_twice_at_once_delivers_once() {
         .await
         .unwrap();
     assert_eq!(posts::unread(&h.app, &admin).await.unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------- away
+
+#[tokio::test]
+async fn away_members_get_no_email_and_come_back_to_a_summary() {
+    use chrono::NaiveDate;
+    use slowpost::service::away;
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let trip = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    let noise = thread(&h, &admin, b.id, "Noise", "Bla").await;
+    prefs::set(&h.app, &anna, trip, Mode::Followed)
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, noise, Mode::Muted).await.unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+
+    // Sat 19 Dec 2026, 18:00; back on Wed 23 Dec.
+    h.set(hel(2026, 12, 19, 18, 0));
+    let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    assert!(
+        away::set(&h.app, &anna, None, today, h.now())
+            .await
+            .is_err()
+    );
+    assert!(
+        away::set(&h.app, &anna, None, today + Duration::days(366), h.now())
+            .await
+            .is_err()
+    );
+    away::set(
+        &h.app,
+        &anna,
+        None,
+        NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let anna = h.reload(&anna).await;
+    assert!(anna.is_away(h.now()));
+    assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
+    h.mail.take();
+
+    // While away: replies in a followed thread, a new thread, a muted one.
+    reply(&h, &admin, trip, "The coast.").await;
+    reply(&h, &admin, trip, "Or the hills.").await;
+    reply(&h, &admin, noise, "More bla").await;
+    let camp = thread(&h, &admin, b.id, "Camping", "Tents?").await;
+    next_delivery(&h).await;
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.set(hel(2026, 12, 21, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    assert!(
+        h.mail.take().iter().all(|e| e.to != anna.email),
+        "no email while away"
+    );
+
+    // Moving the date keeps the start.
+    let since = h.reload(&anna).await.away_since.unwrap();
+    away::set(
+        &h.app,
+        &anna,
+        Some(&since),
+        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let moved = h.reload(&anna).await;
+    assert_eq!(moved.away_since, anna.away_since);
+
+    // Back on the 22nd: no backlog by email, a summary on Home.
+    h.set(hel(2026, 12, 22, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    assert!(
+        h.mail.take().iter().all(|e| e.to != anna.email),
+        "no backlog"
+    );
+    let anna = h.reload(&anna).await;
+    assert!(!anna.is_away(h.now()));
+    let s = away::summary(&h.app, &anna, h.now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.posts, s.threads), (3, 2), "the muted thread is left out");
+    assert_eq!(s.top[0].thread_id, trip);
+    assert_eq!(s.top[0].posts, 2);
+    assert_eq!(s.top[1].thread_id, camp);
+    // Read marks are untouched: it's all still unread.
+    assert_eq!(posts::unread(&h.app, &anna).await.unwrap().len(), 2);
+
+    // Emails resume.
+    reply(&h, &admin, trip, "Booked.").await;
+    next_delivery(&h).await;
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+
+    let since = h.reload(&anna).await.away_since.unwrap();
+    away::dismiss(&h.app, &anna, &since).await.unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
+}
+
+/// Posts delivered while away stay out of email after the return too,
+/// however the digest and follow runs fall around it.
+#[tokio::test]
+async fn email_after_coming_back_leaves_out_the_whole_time_away() {
+    use chrono::NaiveDate;
+    use slowpost::service::away;
+    for early in [false, true] {
+        let h = h_mail().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let b = h.board(&admin, "General").await;
+        let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+        posts::thread_page(&h.app, &anna, t).await.unwrap();
+        h.set(hel(2026, 12, 19, 18, 30));
+        let back_on = if early { 30 } else { 23 };
+        away::set(
+            &h.app,
+            &anna,
+            None,
+            NaiveDate::from_ymd_opt(2026, 12, back_on).unwrap(),
+            h.now(),
+        )
+        .await
+        .unwrap();
+        // Delivered at 18:00 the evening before the return.
+        h.set(hel(2026, 12, 22, 12, 0));
+        reply(&h, &admin, t, "While away").await;
+        h.set(hel(2026, 12, 22, 18, 1));
+        h.deliver().await;
+        if early {
+            let a = h.reload(&anna).await;
+            h.set(hel(2026, 12, 22, 23, 0));
+            away::back(&h.app, &a, a.away_since.as_deref().unwrap(), h.now())
+                .await
+                .unwrap();
+        }
+        // Back; the summary dismissed doesn't change what email leaves out.
+        let a = h.reload(&anna).await;
+        away::dismiss(&h.app, &a, a.away_since.as_deref().unwrap())
+            .await
+            .unwrap();
+        h.set(hel(2026, 12, 23, 12, 0));
+        reply(&h, &admin, t, "After return").await;
+        h.set(hel(2026, 12, 23, 18, 1));
+        h.deliver().await;
+        h.mail.take();
+        h.set(hel(2026, 12, 24, 7, 0));
+        digest::run_if_due(&h.app, h.now()).await.unwrap();
+        let mail = h.mail.take();
+        let to_anna: Vec<_> = mail.iter().filter(|e| e.to == anna.email).collect();
+        assert_eq!(to_anna.len(), 1, "early={early}");
+        assert!(to_anna[0].text.contains("After return"), "early={early}");
+        assert!(!to_anna[0].text.contains("While away"), "early={early}");
+        // Both are still unread.
+        let unread = posts::unread(&h.app, &anna).await.unwrap();
+        assert_eq!(unread[0].new_posts, 2, "early={early}");
+    }
+}
+
+#[tokio::test]
+async fn a_follow_run_spanning_the_return_sends_only_what_came_after() {
+    use chrono::NaiveDate;
+    use slowpost::service::{away, settings};
+    let h = h_mail().await;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, t.id, Mode::Followed)
+        .await
+        .unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.set(hel(2026, 12, 19, 18, 0));
+    away::set(
+        &h.app,
+        &anna,
+        None,
+        NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    h.set(hel(2026, 12, 22, 23, 59));
+    posts::reply_now(&h.app, &admin, t.id, "Just before midnight", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 23, 0, 1));
+    posts::reply_now(&h.app, &admin, t.id, "Just after", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+    let mail = h.mail.take();
+    assert!(mail[0].text.contains("Just after"));
+    assert!(!mail[0].text.contains("Just before midnight"));
+}
+
+#[tokio::test]
+async fn the_summary_links_to_the_first_post_it_counts() {
+    use chrono::NaiveDate;
+    use slowpost::service::away;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 19, 18, 0));
+    away::set(
+        &h.app,
+        &anna,
+        None,
+        NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let (gone, _) = posts::reply_now(&h.app, &admin, t.id, "Oops", h.now())
+        .await
+        .unwrap();
+    let (kept, _) = posts::reply_now(&h.app, &admin, t.id, "Kept", h.now())
+        .await
+        .unwrap();
+    posts::delete(&h.app, &admin, gone.id).await.unwrap();
+    h.set(hel(2026, 12, 23, 9, 0));
+    let anna = h.reload(&anna).await;
+    let s = away::summary(&h.app, &anna, h.now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.posts, s.top[0].posts), (1, 1));
+    assert_eq!(s.top[0].first_post_id, kept.id);
+}
+
+#[tokio::test]
+async fn a_second_time_away_keeps_the_first_out_of_a_weekly_digest() {
+    use chrono::NaiveDate;
+    use slowpost::service::{away, settings};
+    let h = h_mail().await;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    sqlx::query("UPDATE members SET digest = 'weekly' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    posts::thread_page(&h.app, &anna, t.id).await.unwrap();
+    let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    // Away Tuesday to Wednesday, and again Thursday to Friday.
+    h.set(hel(2026, 12, 22, 9, 0));
+    away::set(&h.app, &h.reload(&anna).await, None, day(23), h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 22, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "First absence", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 23, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "In between", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 24, 9, 0));
+    away::set(&h.app, &h.reload(&anna).await, None, day(25), h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 24, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Second absence", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 26, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Saturday", h.now())
+        .await
+        .unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.mail.take();
+    // Monday's weekly digest.
+    h.set(hel(2026, 12, 28, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    let mail = h.mail.take();
+    let to_anna: Vec<_> = mail.iter().filter(|e| e.to == anna.email).collect();
+    assert_eq!(to_anna.len(), 1);
+    let text = &to_anna[0].text;
+    assert!(
+        text.contains("In between") && text.contains("Saturday"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("First absence") && !text.contains("Second absence"),
+        "{text}"
+    );
+    let unread = posts::unread(&h.app, &anna).await.unwrap();
+    assert_eq!(unread[0].new_posts, 4);
+    // Both cursors are past both absences now: nothing left to keep.
+    let spans: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM away_spans")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(spans, 0);
 }

@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use common::{H, h, h_instant, hel};
+use common::{H, h, h_instant, h_mail, hel};
 use http_body_util::BodyExt;
 use slowpost::service::members::Member;
 use slowpost::service::{auth, posts};
@@ -2028,4 +2028,192 @@ async fn homes_list_and_its_links_share_one_cutoff() {
     let list = posts::unread_through(&h.app, &anna, now_v).await.unwrap();
     assert_eq!(list.len(), 1);
     assert_ne!(list[0].thread.id, a.id);
+}
+
+#[tokio::test]
+async fn going_away_and_coming_back_through_the_pages() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let a = sign_in(&h, &anna).await;
+    let profile = send(&h, get("/profile", Some(&a))).await.body;
+    assert!(profile.contains("Go away") && profile.contains("type=\"date\""));
+    let r = send(&h, form("/away", Some(&a), "back_on=nonsense")).await;
+    assert!(r.location().starts_with("/profile?error="));
+    let r = send(&h, form("/away", Some(&a), "back_on=2027-01-10")).await;
+    assert!(
+        r.location().starts_with("/profile?notice="),
+        "{}",
+        r.location()
+    );
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(home.contains("You're away until"));
+    let since = away_since_in(&home);
+
+    let (t, p) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    let r = send(&h, form("/away/back", Some(&a), &since)).await;
+    assert!(r.location().starts_with("/?notice=Welcome"));
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(home.contains("While you were away"));
+    assert!(home.contains("1 new post in 1 thread."));
+    // The summary's links are Home's, so they carry its reading round.
+    let v = posts::newest_seq(&h.app).await.unwrap();
+    assert!(home.contains(&format!("href=\"/t/{}?v={v}#p-{}\"", t.id, p.id)));
+    send(&h, form("/away/dismiss", Some(&a), &away_since_in(&home))).await;
+    assert!(
+        !send(&h, get("/", Some(&a)))
+            .await
+            .body
+            .contains("While you were away")
+    );
+}
+
+/// The `since=` form body of the first away form on a page.
+fn away_since_in(body: &str) -> String {
+    let i = body.find("name=\"since\" value=\"").expect("an away form") + 20;
+    let v = &body[i..i + body[i..].find('"').unwrap()];
+    format!(
+        "since={}",
+        url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()
+    )
+}
+
+#[tokio::test]
+async fn an_old_tabs_back_button_cant_end_a_later_trip() {
+    let h = h_mail().await;
+    let mut st = slowpost::service::settings::load(&h.app).await.unwrap();
+    st.batched = false;
+    slowpost::service::settings::save(&h.app, &st)
+        .await
+        .unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    slowpost::service::prefs::set(
+        &h.app,
+        &anna,
+        t.id,
+        slowpost::service::prefs::Mode::Followed,
+    )
+    .await
+    .unwrap();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    let s = sign_in(&h, &anna).await;
+    // Trip A, with Home left open on it.
+    h.set(hel(2026, 12, 21, 9, 0));
+    send(&h, form("/away", Some(&s), "back_on=2026-12-23")).await;
+    let old_tab = away_since_in(&send(&h, get("/", Some(&s))).await.body);
+    // A runs out; trip B starts in another tab.
+    h.set(hel(2026, 12, 24, 9, 0));
+    send(&h, form("/away", Some(&s), "back_on=2026-12-28")).await;
+    let profile = send(&h, get("/profile", Some(&s))).await.body;
+    let b_tab = away_since_in(&profile);
+    assert_ne!(old_tab, b_tab);
+    // The old tab's button changes nothing.
+    let r = send(&h, form("/away/back", Some(&s), &old_tab)).await;
+    assert!(r.location().contains("already"), "{}", r.location());
+    assert!(h.reload(&anna).await.is_away(h.now()));
+    h.advance(chrono::Duration::hours(1));
+    posts::reply_now(&h.app, &admin, t.id, "While on B", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    assert!(h.mail.take().iter().all(|e| e.to != anna.email));
+    // B's own button works.
+    let r = send(&h, form("/away/back", Some(&s), &b_tab)).await;
+    assert!(r.location().starts_with("/?notice=Welcome"));
+    assert!(!h.reload(&anna).await.is_away(h.now()));
+}
+
+#[tokio::test]
+async fn an_old_tabs_date_form_cant_move_a_later_trip() {
+    let h = h_mail().await;
+    let mut st = slowpost::service::settings::load(&h.app).await.unwrap();
+    st.batched = false;
+    slowpost::service::settings::save(&h.app, &st)
+        .await
+        .unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    slowpost::service::prefs::set(
+        &h.app,
+        &anna,
+        t.id,
+        slowpost::service::prefs::Mode::Followed,
+    )
+    .await
+    .unwrap();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    let s = sign_in(&h, &anna).await;
+    let not_away_tab = away_since_in_form(&send(&h, get("/profile", Some(&s))).await.body);
+    // Trip A until Dec 28, with Profile left open on it.
+    h.set(hel(2026, 12, 21, 9, 0));
+    send(&h, form("/away", Some(&s), "since=&back_on=2026-12-28")).await;
+    let a_tab = away_since_in(&send(&h, get("/profile", Some(&s))).await.body);
+    // Back early in another tab, then trip B until Jan 5.
+    h.set(hel(2026, 12, 22, 9, 0));
+    send(&h, form("/away/back", Some(&s), &a_tab)).await;
+    send(&h, form("/away", Some(&s), "since=&back_on=2027-01-05")).await;
+    let b_until = h.reload(&anna).await.away_until.unwrap();
+    let ends = || async {
+        let m = h.reload(&anna).await.away_until.unwrap();
+        let span: String = sqlx::query_scalar("SELECT MAX(until) FROM away_spans")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        (m, span)
+    };
+    // On Dec 24 the old tab's date form, and an even older "Go away" form.
+    h.set(hel(2026, 12, 24, 9, 0));
+    for body in [
+        format!("{a_tab}&back_on=2026-12-28"),
+        format!("{not_away_tab}&back_on=2026-12-28"),
+    ] {
+        let r = send(&h, form("/away", Some(&s), &body)).await;
+        assert!(r.location().contains("error="), "{body}: {}", r.location());
+        assert_eq!(ends().await, (b_until.clone(), b_until.clone()), "{body}");
+    }
+    h.set(hel(2026, 12, 29, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Dec 29", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    assert!(h.mail.take().iter().all(|e| e.to != anna.email));
+    // B's own form moves B.
+    let b_tab = away_since_in(&send(&h, get("/profile", Some(&s))).await.body);
+    let r = send(
+        &h,
+        form("/away", Some(&s), &format!("{b_tab}&back_on=2027-01-03")),
+    )
+    .await;
+    assert!(r.location().contains("notice="), "{}", r.location());
+    let (m, span) = ends().await;
+    assert!(m < b_until && m == span);
+}
+
+/// The `since=` of the Profile date form, which is empty when not away.
+fn away_since_in_form(body: &str) -> String {
+    let form = &body[body.find("action=\"/away\"").unwrap()..];
+    let i = form.find("name=\"since\" value=\"").unwrap() + 20;
+    format!("since={}", &form[i..i + form[i..].find('"').unwrap()])
 }

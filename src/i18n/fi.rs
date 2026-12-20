@@ -1147,4 +1147,45 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("New posts have arrived.", "Uusia viestejä on saapunut."),
     ("Show new posts", "Näytä uudet viestit"),
+    (
+        "You're away until {}. No emails are sent to you meanwhile.",
+        "Olet poissa {} asti. Sillä välin sinulle ei lähetetä sähköpostia.",
+    ),
+    ("I'm back", "Olen palannut"),
+    ("While you were away", "Sillä aikaa kun olit poissa"),
+    ("Nothing new since {}.", "Ei mitään uutta {} jälkeen."),
+    ("Since {}: {} {}.", "{} jälkeen: {} {}."),
+    ("{} new", "{} uutta"),
+    ("And {} more threads below.", "Ja {} ketjua lisää alla."),
+    ("Got it", "Selvä"),
+    ("Away", "Poissa"),
+    (
+        "You're away until {}. No digests or follow emails are sent to you meanwhile.",
+        "Olet poissa {} asti. Sillä välin sinulle ei lähetetä koosteita eikä seurattujen ketjujen sähköposteja.",
+    ),
+    (
+        "Going away for a while? Pause your digest and follow emails. When you're back, the front page sums up what happened instead of an email backlog.",
+        "Lähdössä joksikin aikaa pois? Keskeytä kooste ja seurattujen ketjujen sähköpostit. Kun palaat, etusivu kertoo, mitä sillä välin tapahtui, eikä sähköposteja ole kasautunut.",
+    ),
+    ("Back on", "Takaisin"),
+    ("Change the date", "Vaihda päivä"),
+    ("Go away", "Lähde pois"),
+    (
+        "Choose a day after today.",
+        "Valitse päivä tämän päivän jälkeen.",
+    ),
+    ("You're away. Enjoy!", "Olet poissa. Nauti!"),
+    ("Welcome back.", "Tervetuloa takaisin."),
+    (
+        "You can be away for a year at most.",
+        "Voit olla poissa enintään vuoden.",
+    ),
+    (
+        "That time away had already ended.",
+        "Se poissaolo oli jo päättynyt.",
+    ),
+    (
+        "That page was out of date, so nothing was changed. Check the dates and try again.",
+        "Sivu oli vanhentunut, joten mitään ei muutettu. Tarkista päivät ja yritä uudelleen.",
+    ),
 ];

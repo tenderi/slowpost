@@ -2,16 +2,19 @@
 # Rebuilds an instance from S3, as root. Two modes, and you must pick one:
 #
 #   ./restore.sh --drill [--force]
-#       A restore test on a throwaway server. Restores and starts Slowpost,
-#       and never starts Litestream or the nightly restic backup: the
-#       throwaway copy must not write into the real forum's backups, where a
-#       second writer can make later restores fail. Use read-only
-#       credentials for it if you can.
+#       A restore test on a throwaway server. Restores the database and
+#       uploads and starts Slowpost on the fresh install's own config, so the
+#       copy sends no mail and never reads the real forum's inbox. The backed-up
+#       config is left in $stage, root-only, to compare. Litestream and the
+#       nightly restic backup are never started: the copy must not write into
+#       the real forum's backups, where a second writer can make later
+#       restores fail. Use read-only credentials for it if you can.
 #
 #   ./restore.sh --failover [--force]
 #       The real forum's server is gone and this one replaces it. Only after
-#       the old server has stopped for good: restores, starts Slowpost, then
-#       starts Litestream and the nightly backup from here.
+#       the old server has stopped for good: restores, puts the backed-up
+#       config in place, starts Slowpost, then starts Litestream and the
+#       nightly backup from here.
 #
 # --force replaces an existing database. Before running it:
 #   - deploy/install.sh has been run (binary, user, systemd unit);
@@ -23,7 +26,10 @@ set -euo pipefail
 
 data=${SLOWPOST_DATA:-/var/lib/slowpost}
 etc=${SLOWPOST_ETC:-/etc}
+stage=${SLOWPOST_STAGE:-/root/slowpost-restored}
 db=$data/forum.db
+# Where the backed-up files sit inside a restic snapshot (the live paths).
+snap=/var/lib/slowpost
 usage="usage: restore.sh --drill|--failover [--force]"
 
 mode= force=no
@@ -37,6 +43,10 @@ for arg in "$@"; do
 done
 [ -n "$mode" ] || { echo "$usage" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+if [ "$mode" = drill ] && [ ! -e "$data/config.toml" ]; then
+  echo "$data/config.toml is missing: run deploy/install.sh first, so the drill has its own config" >&2
+  exit 1
+fi
 if [ -e "$db" ] && [ "$force" = no ]; then
   echo "$db already exists; rerun with --force to replace it" >&2
   exit 1
@@ -51,7 +61,17 @@ fi
 echo "== uploads and config (restic)"
 set -a; . "$etc/slowpost/restic.env"; set +a
 restic snapshots --tag slowpost --latest 1
-restic restore latest --tag slowpost --target /
+# Into a root-only staging folder, never straight over the live paths: a
+# drill must not pick up the real config (mail in and out, the real address).
+rm -rf "$stage"; mkdir -m 700 "$stage"
+restic restore latest --tag slowpost --target "$stage"
+rm -rf "$data/uploads"
+cp -a "$stage$snap/uploads" "$data/uploads"
+if [ "$mode" = failover ]; then
+  install -m 600 "$stage$snap/config.toml" "$data/config.toml"
+else
+  echo "(drill: kept this server's config.toml; the backed-up one is in $stage$snap)"
+fi
 
 echo "== database (litestream)"
 rm -f "$db" "$db-wal" "$db-shm"

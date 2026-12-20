@@ -147,11 +147,17 @@ sqlite3 "$R/seed.db" "CREATE TABLE posts (b TEXT); INSERT INTO posts VALUES ('re
 cat > "$R/stubs/systemctl" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$R/calls"
+# Which config Slowpost starts on.
+[ "\$*" = "start slowpost" ] && head -n1 "$R/data/config.toml" > "$R/started-with"
+exit 0
 STUB
+# The snapshot: the live config, with mail in and out, and one upload.
 cat > "$R/stubs/restic" <<STUB
 #!/usr/bin/env bash
-[ "\$1" = restore ] && echo 'base_url = "x"' > "$R/data/config.toml"
-exit 0
+[ "\$1" = restore ] || exit 0
+t="\${@: -1}"; mkdir -p "\$t/var/lib/slowpost/uploads"
+printf 'base_url = "https://live"\n[mail]\nimap_host = "imap.example.org"\n' > "\$t/var/lib/slowpost/config.toml"
+echo jpeg > "\$t/var/lib/slowpost/uploads/1.jpg"
 STUB
 cat > "$R/stubs/litestream" <<STUB
 #!/usr/bin/env bash
@@ -164,19 +170,26 @@ printf '#!/bin/sh\nexit 0\n' > "$R/stubs/chown"
 printf '#!/bin/sh\necho ok\n' > "$R/stubs/curl"
 chmod +x "$R/stubs/"*
 restore() {
-    rm -f "$R/calls" "$R/data/forum.db"
-    PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" \
+    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with"
+    printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
+    PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
         bash "$here/restore.sh" "$@" > /dev/null
 }
 if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
 restore --drill || fail "drill"
 [ "$(sqlite3 "$R/data/forum.db" 'SELECT b FROM posts')" = restored ] || fail "drill did not restore the database"
 grep -q "^start slowpost$" "$R/calls" || fail "drill did not start slowpost"
+[ "$(cat "$R/started-with")" = 'base_url = "https://drill"' ] || fail "a drill started on the backed-up config (live mail)"
+[ -e "$R/data/uploads/1.jpg" ] || fail "drill did not restore the uploads"
+grep -q imap "$R/stage/var/lib/slowpost/config.toml" || fail "drill did not keep the backed-up config to compare"
+[ "$(stat -c %a "$R/stage")" = 700 ] || fail "the staging folder is not root-only"
 grep -E "^(start|enable|restart)( --now)? .*(litestream|slowpost-backup)" "$R/calls" \
     && fail "a drill started or enabled replication"
 grep -q "^disable litestream" "$R/calls" || fail "drill did not disable litestream"
 restore --failover --force || fail "failover"
 grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start litestream"
+[ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover did not start on the backed-up config"
+[ -e "$R/data/uploads/1.jpg" ] || fail "failover did not restore the uploads"
 grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
 [ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
   "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"

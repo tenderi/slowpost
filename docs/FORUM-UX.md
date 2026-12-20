@@ -325,12 +325,11 @@ predictable place to start scanning again.
 | Links and unread marks | Umber `#8A4B2A` and terracotta `#A64C28` |
 | Edges | Thin `#E4DDCD` rules, 2–4 px corner radius, minimal shadows |
 
-Keep the same colours across both layout comparisons. Darken light-mode
-secondary text from `#77705F` to `#6A6352` in both versions for small dates
-and bylines. On the existing paper background this raises contrast from
-4.44 to 5.38 while keeping the warm hue. Trial the forest bars,
-terracotta symbols and alternating tint
-after the layout comparison. The bars separate sections at a glance and
+Keep the same colours across both layout comparisons. Light-mode
+secondary text now uses `#6A6352` for dates, bylines and badges in both
+layouts. On paper, contrast rose from 4.44:1 with `#77705F` to 5.38:1.
+Trial the forest bars, terracotta symbols and alternating tint after
+the layout comparison. The bars separate sections at a glance and
 the tint helps the eye track across wide rows.
 
 For dark mode start with the existing charcoal page `#1B1916`, surface

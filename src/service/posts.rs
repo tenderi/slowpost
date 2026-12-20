@@ -483,8 +483,9 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         "deleted" => return Ok(()),
         _ => return invalid("Withdraw or discard it instead; it hasn't been delivered."),
     }
-    uploads::delete_for_post(app, p.id).await?;
+    let ups = uploads::of_posts(app, &[p.id]).await?;
     let mut tx = app.db.begin().await?;
+    uploads::delete_rows(&mut tx, &ups).await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")
         .bind(p.id)
         .execute(&mut *tx)
@@ -499,6 +500,7 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         moderation::record(&mut tx, app.now(), me, what, target, "").await?;
     }
     tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
     Ok(())
 }
 
@@ -508,9 +510,9 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
     }
-    let n = erase_files_of(app, member_id).await?;
+    let (n, ups) = erase_plan(app, member_id).await?;
     let mut tx = app.db.begin().await?;
-    erase_rows_of(&mut tx, member_id).await?;
+    erase_rows_of(&mut tx, member_id, &ups).await?;
     let target = moderation::Target {
         member: Some(member_id),
         ..Default::default()
@@ -518,37 +520,42 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     let what = moderation::action::DELETE_ALL_POSTS;
     moderation::record(&mut tx, app.now(), admin, what, target, &n.to_string()).await?;
     tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
     Ok(n)
 }
 
 /// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
 /// and the notes on threads they started.
 pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
-    let n = erase_files_of(app, member_id).await?;
+    let (n, ups) = erase_plan(app, member_id).await?;
     let mut tx = app.db.begin().await?;
-    erase_rows_of(&mut tx, member_id).await?;
+    erase_rows_of(&mut tx, member_id, &ups).await?;
     tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
     Ok(n)
 }
 
-/// The first part of erasing a member's posts: their notes, and the images
-/// of every post they wrote. Returns how many posts.
-async fn erase_files_of(app: &App, member_id: i64) -> Result<usize> {
-    super::notes::erase_of(app, member_id).await?;
+/// What erasing a member's posts will remove, read before the transaction:
+/// how many posts, and their images.
+async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )
     .bind(member_id)
     .fetch_all(&app.db)
     .await?;
-    for id in &ids {
-        uploads::delete_for_post(app, *id).await?;
-    }
-    Ok(ids.len())
+    Ok((ids.len(), uploads::of_posts(app, &ids).await?))
 }
 
-/// The rest: the posts themselves, on the caller's transaction.
-async fn erase_rows_of(conn: &mut sqlx::SqliteConnection, member_id: i64) -> Result<()> {
+/// Erases a member's notes, post images (rows only; files after commit)
+/// and posts, on the caller's transaction.
+async fn erase_rows_of(
+    conn: &mut sqlx::SqliteConnection,
+    member_id: i64,
+    ups: &[uploads::Upload],
+) -> Result<()> {
+    super::notes::erase_of(&mut *conn, member_id).await?;
+    uploads::delete_rows(&mut *conn, ups).await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE author_id = ? AND status = 'delivered'")
         .bind(member_id)
         .execute(&mut *conn)

@@ -94,10 +94,10 @@ pub async fn save(
 }
 
 /// A member who leaves and takes their posts takes their notes too.
-pub(crate) async fn erase_of(app: &App, member_id: i64) -> Result<()> {
+pub(crate) async fn erase_of(conn: &mut sqlx::SqliteConnection, member_id: i64) -> Result<()> {
     sqlx::query("UPDATE threads SET note_md = '', note_visible = 0 WHERE created_by = ?")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(conn)
         .await?;
     Ok(())
 }

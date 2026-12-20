@@ -1649,10 +1649,42 @@ async fn admin_changes_and_their_log_entries_are_saved_together() {
             .is_empty()
     );
 
-    // When the log can't be written, the change isn't made either.
+    // When the log can't be written, the change isn't made either, and
+    // nothing it would have deleted is lost: images, files and notes.
     let t = thread(&h, &anna, b.id, "Trip", "Where?").await;
-    let p = reply(&h, &bertta, t, "Coast").await;
+    use slowpost::service::notes;
+    notes::save(&h.app, &anna, t, "Leaving on the 3rd", true, h.now())
+        .await
+        .unwrap();
+    let d = posts::save_reply(&h.app, &bertta, t, "Coast", h.now())
+        .await
+        .unwrap();
+    let kind = uploads::Kind::Post {
+        full_quality: false,
+    };
+    let img = uploads::store(&h.app, &bertta, Some(d.id), jpeg(40, 30), kind, h.now())
+        .await
+        .unwrap();
+    let body = format!("Coast\n\n![](/uploads/{})", img.id);
+    posts::edit(&h.app, &bertta, d.id, None, &body, h.now())
+        .await
+        .unwrap();
+    posts::send(&h.app, &bertta, d.id, h.now()).await.unwrap();
+    let p = d.id;
     next_delivery(&h).await;
+    let file = uploads::file_path(&h.app, &img.path);
+    assert!(file.exists());
+    let intact = || async {
+        assert!(
+            uploads::get(&h.app, img.id).await.is_ok(),
+            "upload row kept"
+        );
+        assert!(file.exists(), "file kept");
+        assert_eq!(
+            notes::get(&h.app, t).await.unwrap().body_md,
+            "Leaving on the 3rd"
+        );
+    };
     sqlx::query(
         "CREATE TRIGGER no_log BEFORE INSERT ON mod_log BEGIN SELECT RAISE(ABORT, 'log down'); END",
     )
@@ -1676,6 +1708,7 @@ async fn admin_changes_and_their_log_entries_are_saved_together() {
         posts::get_post(&h.app, p).await.unwrap().status,
         "delivered"
     );
+    intact().await;
     assert!(
         members::set_status(&h.app, &admin, bertta.id, "suspended")
             .await
@@ -1689,7 +1722,17 @@ async fn admin_changes_and_their_log_entries_are_saved_together() {
     );
     assert_eq!(h.reload(&anna).await.role, "member");
     assert!(posts::delete_all_by(&h.app, &admin, anna.id).await.is_err());
+    assert!(
+        posts::delete_all_by(&h.app, &admin, bertta.id)
+            .await
+            .is_err()
+    );
     assert_eq!(posts::get_thread(&h.app, t).await.unwrap().title, "Trip");
+    assert_eq!(
+        posts::get_post(&h.app, p).await.unwrap().status,
+        "delivered"
+    );
+    intact().await;
 
     // Back up: a retry does it, and logs it.
     sqlx::query("DROP TRIGGER no_log")
@@ -1699,7 +1742,12 @@ async fn admin_changes_and_their_log_entries_are_saved_together() {
     moderation::set_locked(&h.app, &admin, t, true)
         .await
         .unwrap();
+    posts::delete(&h.app, &admin, p).await.unwrap();
+    assert!(uploads::get(&h.app, img.id).await.is_err(), "row gone");
+    assert!(!file.exists(), "file gone after the commit");
+    posts::delete_all_by(&h.app, &admin, anna.id).await.unwrap();
+    assert_eq!(notes::get(&h.app, t).await.unwrap().body_md, "");
     let (log, _) = moderation::entries(&h.app, &admin, 0).await.unwrap();
-    assert_eq!(log.len(), 1);
-    assert_eq!(log[0].action, "lock");
+    let actions: Vec<&str> = log.iter().rev().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["lock", "delete_post", "delete_all_posts"]);
 }

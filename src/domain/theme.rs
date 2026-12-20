@@ -533,8 +533,9 @@ fn text_pairs(t: &Theme) -> Vec<(&'static str, &'static str)> {
         ("ok", "ok-bg"),
         ("bad", "bad-bg"),
         ("bad", "surface"),
-        // Danger buttons with a transparent background (outline, text).
         ("bad", "bg"),
+        // Links in a post waiting for its batch.
+        ("accent", "waiting"),
     ];
     if t.choice("headings") == "bars" {
         v.push(("bar-text", "bar"));
@@ -651,13 +652,17 @@ pub fn css(t: &Theme) -> String {
         );
     }
     s.push_str(match t.choice("buttons") {
-        // A danger button keeps its `bad` text, so it gets the background
-        // that colour is checked against rather than `chip`.
-        "filled" => "button,.button{background:var(--chip);border-color:var(--chip)}\nbutton:hover,.button:hover{border-color:var(--muted)}\nbutton.danger{background:var(--bad-bg);border-color:var(--bad)}\n",
+        "filled" => "button,.button{background:var(--chip);border-color:var(--chip)}\nbutton:hover,.button:hover{border-color:var(--muted)}\n",
         "outline" => "button,.button{background:transparent;color:var(--accent);border-color:var(--accent)}\n",
         "text" => "button,.button{background:transparent;border-color:transparent;color:var(--accent);padding-inline:4px}\nbutton:hover,.button:hover{border-color:transparent;text-decoration:underline}\n",
         _ => "",
     });
+    // A danger button keeps its `bad` text. Rather than sit on chip or on
+    // whatever is behind a transparent button (a stripe, a waiting post),
+    // it gets the opaque background that colour is checked against.
+    if t.choice("buttons") != "classic" {
+        s.push_str("button.danger{background:var(--bad-bg);border-color:var(--bad)}\n");
+    }
     s.push_str(match t.choice("nav") {
         "underline" => "header.top nav a{padding:4px 0;border-bottom:2px solid transparent}\nheader.top nav a.on{border-bottom-color:var(--accent)}\n",
         "pills" => "header.top nav a{padding:3px 10px;border-radius:999px}\nheader.top nav a.on,header.top nav a:hover{background:var(--chip);color:var(--text)}\nnav.tabs{border-bottom:none}\nnav.tabs a{padding:4px 12px;border-radius:999px}\nnav.tabs a.on{border-bottom:none;background:var(--chip)}\n",
@@ -702,12 +707,11 @@ mod tests {
         for style in ["classic", "filled", "outline", "text"] {
             let t = parse(&format!("{src}buttons = {style}\n")).unwrap();
             let css = css(&t);
-            if style == "filled" {
-                assert!(
-                    css.contains("button.danger{background:var(--bad-bg)"),
-                    "{css}"
-                );
-            }
+            assert_eq!(
+                css.contains("button.danger{background:var(--bad-bg)"),
+                style != "classic",
+                "{style}: {css}"
+            );
             // Whatever the style, contrast_problems decides on bad against
             // bg, surface and bad-bg, the backgrounds a danger button sits on.
             let low = contrast_problems(&t);
@@ -718,6 +722,32 @@ mod tests {
         }
         let bad_on_bg = parse(&format!("{src}bg = #fff\n")).unwrap();
         assert!(contrast_problems(&bad_on_bg).iter().all(|c| c.fg != "bad"));
+    }
+
+    /// Stripes behind a transparent button: the danger button brings its own
+    /// background, so bad on stripe never shows.
+    #[test]
+    fn danger_buttons_on_striped_rows_have_their_own_background() {
+        let src = "scheme = light\nrows = stripes\nbg = #fff\nsurface = #fff\nbad-bg = #fff\nbad = #767676\nstripe = #767676\ntext = #000\nmuted = #000\naccent = #000\n";
+        for style in ["outline", "text"] {
+            let t = parse(&format!("{src}buttons = {style}\n")).unwrap();
+            let css = css(&t);
+            let danger = css.find("button.danger{background:var(--bad-bg)");
+            assert!(danger.is_some(), "{style}");
+            // After the style's own button rule, so it wins.
+            assert!(danger > css.find("button,.button{"), "{style}");
+        }
+    }
+
+    #[test]
+    fn links_in_waiting_posts_are_checked() {
+        let t = parse("scheme = light\nbg = #fff\nsurface = #fff\naccent-text = #fff\ntext = #000\nmuted = #000\naccent = #767676\nwaiting = #767676\n").unwrap();
+        let low = contrast_problems(&t);
+        assert!(
+            low.iter()
+                .any(|c| c.fg == "accent" && c.bg == "waiting" && c.blocking),
+            "{low:?}"
+        );
     }
 
     #[test]

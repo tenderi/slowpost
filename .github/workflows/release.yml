@@ -28,7 +28,7 @@ jobs:
           cp -r deploy config.example.toml README.md LICENSE dist/slowpost/
           mkdir -p dist/slowpost/docs && cp docs/*.md dist/slowpost/docs/
           tar -C dist -czf slowpost-x86_64-linux.tar.gz slowpost
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: slowpost-x86_64-linux
           path: slowpost-x86_64-linux.tar.gz

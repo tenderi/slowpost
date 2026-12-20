@@ -240,7 +240,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
     }
     let delivered = p.delivered_at.as_deref().map(crate::db::parse_ts);
     html! {
-        article.post id={"p-" (p.id)} data-author=(v.author_name) {
+        article.post data-nav-item id={"p-" (p.id)} data-author=(v.author_name) {
             header {
                 (avatar(&v.author_name, v.author_avatar, "small"))
                 b.author { (v.author_name) }
@@ -271,7 +271,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
 pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
     let p = &v.post;
     html! {
-        article.post.waiting id={"p-" (p.id)} {
+        article.post.waiting data-nav-item id={"p-" (p.id)} {
             header {
                 (avatar(&v.author_name, v.author_avatar, "small"))
                 b.author { (v.author_name) }

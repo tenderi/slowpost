@@ -126,7 +126,7 @@ function quoteSelection(post) {
 
 document.querySelectorAll("a[data-quote]").forEach((a) => {
   a.addEventListener("click", (e) => {
-    if (quoteSelection(a.closest("article.post"))) e.preventDefault();
+    if (quoteSelection(a.closest("[data-nav-item]"))) e.preventDefault();
   });
 });
 
@@ -137,8 +137,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
 // ---------------------------------------------------------------- keyboard
 
 (() => {
-  const items = () => Array.from(document.querySelectorAll(
-    "main article.post:not(.deleted), main ul.threads > li, main ul.hits > li, main ul.queue > li, main .card"));
+  const items = () => Array.from(document.querySelectorAll("main [data-nav-item]"));
   let current = -1;
   const select = (i) => {
     const list = items();
@@ -163,9 +162,8 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       if (to) { e.preventDefault(); location.href = to; }
       return;
     }
-    // Some keyboards and tools report "?" as Shift+"/".
-    const key = e.key === "/" && e.shiftKey ? "?" : e.key;
-    switch (key) {
+    // Use the resulting character. On Finnish keyboards / requires Shift.
+    switch (e.key) {
       case "g": pendingG = true; setTimeout(() => { pendingG = false; }, 1200); break;
       case "/": {
         const s = document.querySelector("input[data-search]");
@@ -177,7 +175,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       case "k": e.preventDefault(); select(current < 0 ? 0 : current - 1); break;
       case "o": case "Enter": {
         const el = selected();
-        const a = el && (el.querySelector("a.title, h2 a") || (el.tagName === "ARTICLE" ? null : el.querySelector("a")));
+        const a = el?.querySelector("a[data-nav-open]");
         if (a) { e.preventDefault(); location.href = a.href; }
         break;
       }
@@ -192,13 +190,11 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
         break;
       }
       case "q": {
-        const el = selected();
-        const post = el && el.tagName === "ARTICLE" ? el : null;
-        if (post && !quoteSelection(post)) {
-          const a = post.querySelector("a[data-quote]");
-          if (a) { e.preventDefault(); location.href = a.href; }
-        } else if (post) {
+        const post = selected();
+        const link = post?.querySelector("a[data-quote]");
+        if (link) {
           e.preventDefault();
+          if (!quoteSelection(post)) location.href = link.href;
         }
         break;
       }

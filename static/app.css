@@ -71,14 +71,24 @@ h2 { font-family: var(--serif); font-size: 22px; margin: 32px 0 10px; font-weigh
 .errors { background: var(--bad-bg); padding: 10px 14px; border-radius: var(--radius); }
 .badge { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 600; vertical-align: 2px; }
 .badge.new { background: var(--accent); color: var(--accent-text); }
-ul.boards, ul.threads, ul.queue, ul.members, ul.tree { list-style: none; padding: 0; margin: 0; }
-ul.boards li, ul.threads li, ul.queue li { padding: 12px 0; border-bottom: 1px solid var(--line); }
-ul.boards a.name, ul.threads a.title { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
+/* Keep a stable left edge for board names, including on narrow desktops. */
+.forum-index { table-layout: fixed; width: 100%; border-collapse: collapse; background: var(--surface); }
+.forum-index th, .forum-index td { text-align: left; vertical-align: top; font-weight: normal; padding: 12px 16px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.forum-index thead th { padding-block: 7px; background: var(--chip); font-size: 14px; font-weight: 600; }
+.forum-index .name { color: var(--text); font-weight: 650; text-decoration: none; }
+.forum-index .name:hover { text-decoration: underline; }
+.forum-index .small { margin-top: 2px; }
+.visually-hidden, .skip-boards:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.skip-boards:focus { display: inline-block; margin: 8px 2vw; }
+#alueet:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+ul.threads, ul.queue, ul.members, ul.tree { list-style: none; padding: 0; margin: 0; }
+ul.threads li, ul.queue li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+ul.threads a.title { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
 ul.threads li.unread a.title { font-weight: 700; }
 ul.members li { display: flex; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 /* Lists of short items use the width in columns. */
 div.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 0 18px; }
-ul.boards, ul.members { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); column-gap: 36px; }
+ul.members { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); column-gap: 36px; }
 ul.members .bio { margin: 6px 0 0; white-space: pre-line; }
 ul.tree li { padding: 8px 0; border-bottom: 1px solid var(--line); }
 ul.tree li.depth1 { padding-left: 24px; } ul.tree li.depth2 { padding-left: 48px; } ul.tree li.depth3 { padding-left: 72px; }

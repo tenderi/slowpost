@@ -45,7 +45,7 @@ pub fn routes() -> Router<App> {
 async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let unread = posts::unread(&app, &cx.me).await?;
-    let summaries = boards::summaries(&app).await?;
+    let index = board_list(&cx).await?;
     let (_, waiting) = cx.queue;
     let next = cx.eta_label();
     let body = html! {
@@ -87,29 +87,60 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 @if let Some(next) = &next { p.muted.small { (tf("The next delivery is at {}.", &[next])) } }
             }
         }
-        h2 { (t("Boards")) }
-        (board_list(&summaries))
+        h2 #alueet tabindex="-1" { (t("Boards")) }
+        (index)
     };
     Ok(cx.page(t("New"), "new", &flash, body))
 }
 
-fn board_list(summaries: &[boards::BoardSummary]) -> Html {
-    html! {
-        @if summaries.is_empty() {
-            p.muted { (t("There are no boards yet. An admin can create them under Admin → Boards.")) }
-        }
-        ul.boards {
-            @for s in summaries {
-                li {
-                    a.name href={"/b/" (s.board.slug)} { (s.board.name) }
-                    @if !s.board.description.is_empty() { span.muted { " · " (s.board.description) } }
-                    @if let (Some(id), Some(title)) = (s.latest_thread_id, &s.latest_title) {
-                        br; span.small.muted { (t("Latest:")) " " a href={"/t/" (id)} { (title) } }
+async fn board_list(cx: &Ctx) -> WebResult<Html> {
+    if cx.boards.is_empty() {
+        return Ok(
+            html! { p.muted { (t("There are no boards yet. An admin can create them under Admin → Boards.")) } },
+        );
+    }
+    let latest = boards::latest_posts(&cx.app, &cx.me).await?;
+    Ok(html! {
+        table.forum-index aria-label=(t("Boards")) {
+            thead { tr {
+                th scope="col" { (t("Board")) }
+                th scope="col" { (t("Latest post")) }
+            } }
+            tbody {
+                @for board in &cx.boards {
+                    tr {
+                        th scope="row" {
+                            a.name href={"/b/" (board.slug)} { (board.name) }
+                            @if let Some(n) = cx.overview.unread_by_board.get(&board.id) {
+                                " " span.count {
+                                    (n)
+                                    span.visually-hidden { " " (t("unread")) }
+                                }
+                            }
+                            @if !board.description.is_empty() {
+                                div.small.muted { (board.description) }
+                            }
+                        }
+                        td {
+                            @if let Some(last) = latest.get(&board.id) {
+                                a href={"/t/" (last.thread_id) @if let Some(id) = last.first_unread_id { "#p-" (id) }} {
+                                    (last.title)
+                                }
+                                div.small.muted {
+                                    (last.author) " · "
+                                    time datetime=(last.delivered_at) {
+                                        (layout::when(crate::db::parse_ts(&last.delivered_at),cx.now,cx.tz()))
+                                    }
+                                }
+                            } @else {
+                                span.small.muted { (t("No posts yet")) }
+                            }
+                        }
                     }
                 }
             }
         }
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -152,12 +183,12 @@ async fn boards_index(
     Query(flash): Query<Flash>,
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
-    let summaries = boards::summaries(&app).await?;
+    let index = board_list(&cx).await?;
     Ok(cx.page(
         t("Boards"),
         "boards",
         &flash,
-        html! { h1 { (t("Boards")) } (board_list(&summaries)) },
+        html! { h1 { (t("Boards")) } (index) },
     ))
 }
 

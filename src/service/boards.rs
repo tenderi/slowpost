@@ -170,37 +170,43 @@ pub async fn delete(app: &App, admin: &Member, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Boards with the newest thread each, for the boards list.
-#[derive(Debug, Clone)]
-pub struct BoardSummary {
-    pub board: Board,
-    pub threads: i64,
-    pub latest_title: Option<String>,
-    pub latest_thread_id: Option<i64>,
+/// Latest visible post on each nonempty board. Sequence breaks ties within
+/// a batch. All metadata comes from that one post, even after a deletion.
+#[derive(Debug, sqlx::FromRow)]
+pub struct LatestPost {
+    pub board_id: i64,
+    pub thread_id: i64,
+    pub title: String,
+    pub author: String,
+    pub delivered_at: String,
+    pub first_unread_id: Option<i64>,
 }
 
-pub async fn summaries(app: &App) -> Result<Vec<BoardSummary>> {
-    let mut out = Vec::new();
-    for board in list(app).await? {
-        let threads: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM threads WHERE board_id = ? AND last_delivered_at IS NOT NULL",
-        )
-        .bind(board.id)
-        .fetch_one(&app.db)
-        .await?;
-        let latest: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, title FROM threads WHERE board_id = ? AND last_delivered_at IS NOT NULL
-             ORDER BY last_delivered_at DESC, id DESC LIMIT 1",
-        )
-        .bind(board.id)
-        .fetch_optional(&app.db)
-        .await?;
-        out.push(BoardSummary {
-            board,
-            threads,
-            latest_thread_id: latest.as_ref().map(|l| l.0),
-            latest_title: latest.map(|l| l.1),
-        });
-    }
-    Ok(out)
+pub async fn latest_posts(
+    app: &App,
+    me: &Member,
+) -> Result<std::collections::HashMap<i64, LatestPost>> {
+    let rows = sqlx::query_as::<_, LatestPost>(
+        "WITH latest AS (
+             SELECT t.board_id, MAX(p.seq) AS seq
+             FROM threads t JOIN posts p ON p.thread_id = t.id
+             WHERE p.status = 'delivered' GROUP BY t.board_id
+         )
+         SELECT l.board_id, t.id AS thread_id, t.title, m.display_name AS author, p.delivered_at,
+                (SELECT u.id FROM posts u
+                 WHERE u.thread_id = t.id AND u.status = 'delivered'
+                   AND u.author_id != ?1 AND u.seq > COALESCE(r.last_read_seq, ?2)
+                   AND NOT EXISTS (SELECT 1 FROM thread_prefs tp WHERE tp.thread_id = t.id
+                                   AND tp.member_id = ?1 AND tp.mode = 'muted')
+                 ORDER BY u.seq LIMIT 1) AS first_unread_id
+         FROM latest l JOIN posts p ON p.seq = l.seq
+         JOIN threads t ON t.id = p.thread_id
+         JOIN members m ON m.id = p.author_id
+         LEFT JOIN read_marks r ON r.thread_id = t.id AND r.member_id = ?1",
+    )
+    .bind(me.id)
+    .bind(me.joined_seq)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.board_id, row)).collect())
 }

@@ -38,7 +38,7 @@ Edit `/var/lib/slowpost/config.toml`:
 ```toml
 base_url = "https://forum.example.org"
 listen = "127.0.0.1:8080"
-timezone = "Europe/Helsinki"     # delivery times and digests follow this
+timezone = "Europe/Helsinki"     # digests (and delivery times, with batches) follow this
 
 [mail]
 from = "Our forum <forum@example.org>"
@@ -83,6 +83,8 @@ systemctl reload caddy
 
 Caddy gets and renews the certificate by itself. Open `https://forum.example.org`: you should see the sign-in page.
 
+HTTPS on a real domain name is also what makes passkeys work: browsers don't offer them on a plain IP address or over http (except on localhost), so the forum hides the option there.
+
 Firewall: only 22, 80 and 443 need to be open. Slowpost itself listens on localhost only.
 
 ## 4. Become the first member
@@ -94,7 +96,7 @@ sudo -u slowpost slowpost --config /var/lib/slowpost/config.toml invite --admin
 Open the printed link, choose a name and give your email address, then confirm from your inbox. As an admin:
 
 1. **Admin → Boards**: create a few boards ("General", "Food", "Games"). Keep them few.
-2. **Admin → Settings**: name the forum, write the About page (the community's norms), check the delivery times.
+2. **Admin → Settings**: name the forum, choose its language (Finnish by default; members can switch to the other with the button in the header), and write the About page (the community's norms) in Finnish, English or both. Under **Pace**, posts appear at once by default; switch to batches at set times if the forum gets busy.
 3. **Invite** your friends. Each invite link works once, for 7 days; send it however you like.
 
 ## 5. Backups to S3
@@ -168,8 +170,8 @@ Download the new release and run `./deploy/install.sh ./slowpost forum.example.o
 - **Logs:** `journalctl -u slowpost`. Without a `[mail]` section, sign-in links show up here.
 - **Health:** `curl http://127.0.0.1:8080/healthz` prints `ok`.
 - **Storage:** Admin → Settings shows total image storage; set a per-member quota there if needed.
-- **A member lost access to their email:** an admin can't change addresses from the web yet. Invite them again with the new address, and suspend the old account.
-- **An announcement now** ("the server moves tonight"): write it as an admin, send it, then press **Deliver now** on the waiting post.
+- **A member changes email address:** they do it themselves under Profile → Email address, confirming from the new address. If they've lost the old address and can't sign in (no open session, no passkey), an admin can't change it for them: invite them again with the new address, and suspend the old account.
+- **An announcement now** ("the server moves tonight"): with instant delivery, just post it. With batches, write it as an admin, send it, then press **Deliver now** on the waiting post.
 
 ## Running without Caddy
 

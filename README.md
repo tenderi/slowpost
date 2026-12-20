@@ -55,7 +55,9 @@ The code is in layers:
 - `src/i18n/` holds the translations. Text in the source is English and is looked up in `fi.rs`; a test fails if any marked string has no Finnish entry.
 - `src/web/` holds the server-rendered pages (maud) and a little optional JavaScript (`static/app.js`). Every page works without the script.
 
-Schema changes go in a new `migrations/000N_*.sql`. Never edit a migration that has already been released.
+Until the first release, the schema is edited in place in `migrations/0001_initial.sql` (there are no deployed databases to migrate). After a release, schema changes go in a new `migrations/000N_*.sql`, and released migrations are never edited.
+
+`AGENTS.md` has the working conventions for anyone, human or agent, changing the code.
 
 ## Licence
 

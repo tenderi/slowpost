@@ -1,7 +1,7 @@
 # Slowpost config. Copy to config.toml next to where the data should live
 # (forum.db and uploads/ go in the same folder unless data_dir says otherwise).
-# Everything a community tunes (delivery times, limits, the About page) is on
-# the admin settings page, not here.
+# Everything a community tunes (language, delivery, limits, the About page)
+# is on the admin settings page, not here.
 
 # The address members use, without a trailing slash.
 base_url = "https://forum.example.org"
@@ -10,7 +10,8 @@ base_url = "https://forum.example.org"
 # A Unix socket works too: listen = "unix:/run/slowpost/web.sock"
 listen = "127.0.0.1:8080"
 
-# Delivery slots and digests follow this time zone.
+# Digests (and delivery times, if the forum delivers in batches) follow this
+# time zone.
 timezone = "Europe/Helsinki"
 
 # data_dir = "/var/lib/slowpost"

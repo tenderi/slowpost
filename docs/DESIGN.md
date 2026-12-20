@@ -6,7 +6,7 @@ Dec 19, 2026 · @Helge
 
 A small, self-hosted, open-source forum for a closed circle of friends, built for slow conversation instead of instant messaging. Target size is 10–100 members; it should feel as good with 10 as with 100. Anyone may deploy their own instance.
 
-1. **Slow by design.** Slowness is a rule of the system, not just a mood. Posts are delivered in batches, notifications come as digests, and threads reward thought over speed.
+1. **Slow by design.** Calm is a rule of the system, not just a mood: notifications come as digests, there is nothing to refresh for, and threads reward thought over speed. Posts appear as soon as they're sent; when there is a lot to read, an admin can switch to delivery in batches (see “Pace”).
 2. **Humans only.** Every member is vouched for by another member. Trust comes from people, not from bot detection.
 3. **No metrics.** No likes, upvotes, view counts, follower counts, read receipts or online indicators. A reply is the only reaction.
 4. **Chronological, with an end.** No feed algorithm. You see what is new since your last visit, and then you are caught up.
@@ -44,42 +44,48 @@ The structure is the classic forum: boards hold threads, threads hold posts. Eve
 - Per-thread read position, so you resume where you stopped
 - Plain chronological order inside threads; no sorting by popularity
 - Full-text search across the instance (SQLite FTS5)
+- The interface in Finnish or English, switched with one button; Finnish by default
 
 **Writing**
 
 - Markdown with a live preview; long posts are welcome
 - Quote part of an earlier post as a reply
-- Edit window before delivery; after delivery, edits are marked as edited
-- Drafts saved on the server, so a reply can be started on the phone and finished on a laptop
+- Edits after the first five minutes are marked as edited; with batches, a waiting post can be edited or withdrawn without a mark
+- Drafts saved on the server, so a reply can be started on one computer and finished on another
 
 **Email**
 
 - Digest emails with the new posts in full
 - Reply to a digest email to post in that thread
-- Start a thread by emailing a board’s address (later)
+- Start a thread by emailing a board’s address
 
-## Slowness mechanics
+## Pace
 
-Posts are delivered at fixed times of day, not the moment they are written. That one rule removes the pull to refresh and the pressure to answer at once.
+By default a post appears the moment it is sent. A young, small forum is quiet, and waiting hours for an answer would feel broken rather than calm.
 
-A post’s life:
+When the volume grows, an admin can switch to **delivery in batches** (Admin → Settings → Pace). Posts then go out at fixed times of day, not the moment they are written. That one rule removes the pull to refresh and the pressure to answer at once. Switching back to instant delivers whatever is waiting within a minute.
+
+A post’s life with batches:
 
 1. **Draft.** Saved on the server, visible only to the author.
 2. **Waiting.** The author presses Send. The post is visible to them, marked “Delivered at 18:00”, and still freely editable or withdrawable.
 3. **Delivered.** At the next delivery slot after a minimum hold time, all waiting posts go out together. Other members now see them.
 4. **In the digest.** The next digest email includes it in full.
 
+Without batches, steps 2 and 3 happen together when the author presses Send.
+
 Every rule is an instance setting with a gentle default, so each community can tune its own pace:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Delivery slots | 07:00 and 18:00 | Local time of the instance; 1–4 per day |
-| Minimum hold | 30 min | A post sent at 17:50 waits for the next slot |
+| Delivery | Instant | Or in batches at the delivery slots |
+| Delivery slots | 07:00 and 18:00 | Batches only. Local time of the instance; 1–4 per day |
+| Minimum hold | 30 min | Batches only. A post sent at 17:50 waits for the next slot |
 | Digest email | Daily, 07:00 | Members can choose daily, weekly or off |
 | Posts per thread per day | No limit | Optional cap, e.g. 1, for very slow communities |
 | Push notifications | None | By design; email digests are the only notification |
 
-An admin can deliver an announcement immediately, for practical matters like “the server moves tonight”. Ordinary members cannot skip the queue.
+With batches, an admin can deliver an announcement immediately, for practical matters like “the server moves tonight”. Ordinary members cannot skip the queue.
 
 ## Membership, invites and humans-only
 
@@ -197,16 +203,16 @@ The whole forum is one self-contained binary and one SQLite file on a small serv
 
 *Diagram: One binary and one SQLite file run the whole forum (architecture · one server, three outside services)*
 
-The delivery job runs inside the binary at each delivery slot, marking waiting posts as delivered; the digest mailer then sends them out. Backups stream from the data directory to S3.
+A scheduler inside the binary (`src/scheduler.rs`) wakes every 20 seconds. It delivers waiting posts whose slot has come (with batches), sends follow emails and digests that are due, and clears expired links. If a reply mailbox is configured, a second task reads it every minute. Backups stream from the data directory to S3.
 
 | Part | Choice | Why |
 | --- | --- | --- |
 | Language | Rust (decided, see Decisions) | Single static binary, low memory, easy cross-compiling |
-| Pages | Server-rendered HTML, minimal JavaScript | Fast on old phones, works without a build step, nothing to break |
+| Pages | Server-rendered HTML, minimal JavaScript | Fast, works without a build step, nothing to break |
 | Database | SQLite in WAL mode, FTS5 for search | Zero administration; one file to back up |
 | Scheduling | In-process timer for delivery slots and digests | No cron or queue service to run |
 | Markdown | A CommonMark library with HTML sanitising | Safe rendering of member posts |
-| Sign-in | Email magic links, passkeys later | No passwords stored |
+| Sign-in | Email magic links and passkeys | No passwords stored |
 | Assets | Templates, CSS and migrations embedded in the binary | Deploy = copy one file |
 | Licence | AGPL-3.0 | Hosted forks must share their changes |
 
@@ -216,8 +222,8 @@ The reference deployment is the smallest UpCloud Starter server (1 core, 1 GB RA
 
 **Server**
 
-- Debian or Ubuntu, the app as a systemd service under its own user; a Docker Compose file as an alternative
-- Caddy in front for automatic HTTPS (or the app’s built-in Let’s Encrypt support, to keep it to one process)
+- Debian or Ubuntu, the app as a systemd service under its own user (no Docker image is shipped; the static binary doesn’t need one)
+- Caddy in front for automatic HTTPS, or any reverse proxy (the app can listen on a Unix socket)
 - Data directory: `forum.db`, `uploads/`, `config.toml`
 - Upgrades: replace the binary and restart; schema migrations are embedded and run at startup
 
@@ -248,7 +254,7 @@ v0.1 is done when about ten friends can use it daily without help, and it can be
 
 - [x] Invite links, magic-link sign-in, member and admin roles
 - [x] Boards, threads, posts in Markdown with preview
-- [x] Delivery slots and minimum hold; waiting posts editable and withdrawable
+- [x] Delivery slots and minimum hold; waiting posts editable and withdrawable (an option since: instant delivery is the default)
 - [x] “New since your last visit” front page and per-thread read position
 - [x] Image upload with resize, EXIF stripping and the full-quality option
 - [x] Daily digest email (outgoing only)
@@ -293,8 +299,8 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Finnish first.** Most posts will be in Finnish, so the forum's language defaults to Finnish, and post text and the writing box carry `lang` set to the forum's language (not the reader's interface language) for hyphenation and spellchecking. Search turns off `unicode61`'s diacritic folding, so ä and ö stay apart from a and o, which are separate letters in Finnish (`saa` and `sää` are different words). The About page has a text per language. Board names are written once, by the admin.
 - **Layout: the whole window.** Desktop and laptop first: no maximum width; the sidebar scales between 210 and 300 px, post text grows with the window, and lists of short items (unread cards, boards, members) flow into columns.
 - **Language: Rust.** One static musl binary, low memory on a 1 GB server, and the same stack as the author's other small services (axum, maud, sqlx). No Node, no build step for the pages.
-- **Delivery slots: 07:00 and 18:00 by default.** Each instance changes them on the settings page (1–4 a day). A post that misses a slot because the server was down goes out on the next scheduler tick, not at the next slot.
-- **Editing after delivery: allowed at any time, marked “edited”.** Editing a waiting post leaves no mark: nobody has seen it.
+- **Delivery slots (batches): 07:00 and 18:00 by default.** Each instance changes them on the settings page (1–4 a day). A post that misses a slot because the server was down goes out on the next scheduler tick, not at the next slot.
+- **Editing after delivery: allowed at any time, marked “edited”** after a five-minute grace for typos. Editing a waiting post leaves no mark: nobody has seen it.
 - **Withdrawing returns a post to drafts** rather than deleting it. If the member already has a reply draft in that thread, the two are merged, so no text is lost.
 - **HEIC: not decoded.** libheif would break the single static binary. The upload field accepts only JPEG, PNG and WebP, which makes iPhones convert photos to JPEG as they upload. A HEIC file that gets through anyway is refused with instructions.
 - **Image formats.** Resized images become JPEG at quality 82, or lossless WebP if they have real transparency (the encoder in the pure-Rust image library has no lossy WebP). Full-quality originals keep their format and pixels. Their metadata is removed byte by byte, keeping only what colour needs (ICC profiles). A JPEG’s orientation goes back in as a one-tag EXIF block, so portrait photos stay upright.
@@ -304,16 +310,15 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Joining confirms the address first.** The invite page asks for a name and an email address. The member row is created only when the emailed confirmation link is used.
 - **CSRF: browser fetch metadata, not tokens.** State-changing requests are refused when `Sec-Fetch-Site` (or, failing that, `Origin`) says they came from another site, on top of SameSite=Lax cookies. Plain HTML forms keep working without JavaScript.
 - **Digests skip what you’ve already read** on the site, as well as your own posts. A failed send keeps the member’s place, so the next digest carries the posts.
-- **Desktop first.** The layout is a header, a sidebar (boards with unread counts, the next delivery, your queue) and a reading column; writing uses a side-by-side editor and preview. Phones still work, but the layout is tuned for a computer screen. Keyboard shortcuts (`?` lists them) cover reading and writing.
+- **Desktop first.** The layout is a header, a sidebar (boards with unread counts, the next delivery when batches are on, your queue) and a main column; writing uses a side-by-side editor and preview. There is no phone layout: pages have a minimum width of 960 px. Keyboard shortcuts (`?` lists them) cover reading and writing.
 - **Follow means email per delivery; mute means silence.** A followed thread is emailed after each delivery and kept out of the digest; a muted one is kept out of “New” and the digest but stays on its board. Following starts from the moment you follow, never from the backlog.
-- **Reply by email uses per-member plus-addresses.** Each member gets a private `forum+TOKEN@…` address per thread (and per board, for new threads). A message is accepted only if it comes from that member's own address, and it becomes a waiting post like any other, with a confirmation email that links to editing it. Quoted text and signatures are cut off; images become attachments of the post; automatic mail is ignored. Handled messages are deleted from the mailbox.
+- **Reply by email uses per-member plus-addresses.** Each member gets a private `forum+TOKEN@…` address per thread (and per board, for new threads). A message is accepted only if it comes from that member's own address, and it becomes a post like any other (on the forum at once, or waiting for its batch), with a confirmation email that links to it. Quoted text and signatures are cut off; images become attachments of the post; automatic mail is ignored. Handled messages are deleted from the mailbox.
 - **Search covers delivered posts only** (SQLite FTS5, every word must match, as a prefix), plus thread titles. Drafts and waiting posts never show up for anyone.
 - **Leaving is self-service.** A member can leave on their own and choose whether their posts go too; the last admin can't leave.
 - **Exports are Markdown, not a database dump.** A member gets everything they wrote, drafts included; an admin gets every delivered post, the public images, the member list and the About text, but never others' drafts. Backups are a separate matter (Litestream and restic).
 - **Passkeys are hand-rolled WebAuthn, without OpenSSL,** so the binary stays static: a small CBOR reader, and signature checks for ES256 (`p256`), EdDSA (`ed25519-dalek`) and RS256 (computed directly, for Windows Hello). Attestation is "none": which device made a key doesn't matter here. Keys are discoverable, so signing in needs no address typed. Each challenge works once and for five minutes; a signature counter that goes backwards is refused. Email links keep working. Browsers allow passkeys only on a named host over HTTPS (or localhost), so the option is hidden elsewhere.
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
-
-- **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request (the member's choice, else the forum's); emails take the recipient's language explicitly.
+- **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request: the member's saved choice, else a visitor's `slowpost_lang` cookie, else the forum's. The header button saves a member's choice, so their emails follow it. Emails take the recipient's language explicitly. Text in the browser script comes from `data-` attributes the server translates; the stylesheet holds no words.
 
 Schema differences from the sketch above:
 

@@ -15,7 +15,7 @@ async fn thread(h: &H, by: &Member, board: i64, title: &str, body: &str) -> i64 
     let (t, _) = posts::new_thread(&h.app, by, board, title, body, true, h.now())
         .await
         .unwrap();
-    let eta = posts::delivery_eta(&h.app, h.now()).await.unwrap();
+    let eta = posts::delivery_eta(&h.app, by, h.now()).await.unwrap();
     h.set(eta + Duration::minutes(1));
     h.deliver().await;
     t.id
@@ -809,7 +809,10 @@ async fn without_batches_posts_appear_at_once() {
     .unwrap();
     let p = posts::get_post(&h.app, p.id).await.unwrap();
     assert_eq!(p.status, "delivered");
-    assert_eq!(posts::delivery_eta(&h.app, h.now()).await.unwrap(), h.now());
+    assert_eq!(
+        posts::delivery_eta(&h.app, &anna, h.now()).await.unwrap(),
+        h.now()
+    );
     let unread = posts::unread(&h.app, &admin).await.unwrap();
     assert_eq!(unread.len(), 1, "the admin sees it straight away");
 
@@ -926,4 +929,163 @@ async fn search_keeps_finnish_letters_apart() {
     assert_eq!(titles("sää").await, ["Sää"]);
     assert_eq!(titles("SÄÄ").await, ["Sää"], "capitals still match");
     assert_eq!(titles("saa").await, ["Lupa"]);
+}
+
+// ---------------------------------------------------------------- personal hold
+
+#[tokio::test]
+async fn a_personal_hold_keeps_my_posts_back_in_instant_mode() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    members::set_hold(&h.app, &anna, 10).await.unwrap();
+    assert!(members::set_hold(&h.app, &anna, 7).await.is_err());
+    let anna = h.reload(&anna).await;
+    let start = h.now();
+
+    let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, start)
+        .await
+        .unwrap();
+    assert_eq!(p.status, "waiting");
+    assert_eq!(
+        posts::delivery_eta(&h.app, &anna, start).await.unwrap(),
+        start + Duration::minutes(10)
+    );
+    assert!(posts::unread(&h.app, &admin).await.unwrap().is_empty());
+
+    // Nine minutes in, still held; at ten, delivered.
+    h.set(start + Duration::minutes(9));
+    assert_eq!(h.deliver().await, 0);
+    h.set(start + Duration::minutes(10));
+    assert_eq!(h.deliver().await, 1);
+    assert_eq!(posts::unread(&h.app, &admin).await.unwrap().len(), 1);
+
+    // A reply by email is held too, and can be withdrawn meanwhile.
+    let (r, eta) = posts::reply_now(&h.app, &anna, t.id, "Second", h.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.status.as_str(), eta),
+        ("waiting", h.now() + Duration::minutes(10))
+    );
+    posts::withdraw(&h.app, &anna, r.id).await.unwrap();
+    h.advance(Duration::minutes(20));
+    assert_eq!(h.deliver().await, 0);
+    assert_eq!(posts::get_post(&h.app, r.id).await.unwrap().status, "draft");
+
+    // Turning the hold off releases what's waiting on the next tick.
+    let (r, _) = posts::reply_now(&h.app, &anna, t.id, "Third", h.now())
+        .await
+        .unwrap();
+    members::set_hold(&h.app, &anna, 0).await.unwrap();
+    assert_eq!(h.deliver().await, 1);
+    assert_eq!(
+        posts::get_post(&h.app, r.id).await.unwrap().status,
+        "delivered"
+    );
+}
+
+#[tokio::test]
+async fn only_instant_mode_lets_members_skip_the_wait() {
+    // Batches: the hold changes nothing, and only admins deliver at once.
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let plain = posts::delivery_eta(&h.app, &anna, h.now()).await.unwrap();
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(
+        posts::delivery_eta(&h.app, &anna, h.now()).await.unwrap(),
+        plain
+    );
+    let (_, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
+        .await
+        .unwrap();
+    assert!(matches!(
+        posts::deliver_now(&h.app, &anna, p.id, h.now()).await,
+        Err(AppError::Forbidden(_))
+    ));
+
+    // Instant: a held post can be posted at once by its author only.
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    let (_, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
+        .await
+        .unwrap();
+    assert!(
+        posts::deliver_now(&h.app, &admin, p.id, h.now())
+            .await
+            .is_err()
+    );
+    posts::deliver_now(&h.app, &anna, p.id, h.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "delivered"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_profile_save_leaves_the_hold_alone() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    let start = h.now();
+    let (_, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, start)
+        .await
+        .unwrap();
+    let bad = members::ProfileForm {
+        display_name: "Anna",
+        bio: "",
+        digest: "hourly",
+        language: "",
+        hold_minutes: 0,
+    };
+    assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
+    assert_eq!(h.reload(&anna).await.hold_minutes, 30);
+    h.set(start + Duration::minutes(29));
+    assert_eq!(h.deliver().await, 0);
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "waiting"
+    );
+}
+
+#[tokio::test]
+async fn posting_now_twice_at_once_delivers_once() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, board.id, "Trip", "Where to?").await;
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    let (p, _) = posts::reply_now(&h.app, &anna, t, "The coast", h.now())
+        .await
+        .unwrap();
+    let _ = tokio::join!(
+        posts::deliver_now(&h.app, &anna, p.id, h.now()),
+        posts::deliver_now(&h.app, &anna, p.id, h.now()),
+    );
+    let p = posts::get_post(&h.app, p.id).await.unwrap();
+    let thread = posts::get_thread(&h.app, t).await.unwrap();
+    assert_eq!(Some(thread.last_seq), p.seq, "no seq without a post");
+    // Read up to there, the next reply is unread.
+    posts::thread_page(&h.app, &admin, t).await.unwrap();
+    members::set_hold(&h.app, &anna, 0).await.unwrap();
+    let anna = h.reload(&anna).await;
+    posts::reply_now(&h.app, &anna, t, "Booked", h.now())
+        .await
+        .unwrap();
+    assert_eq!(posts::unread(&h.app, &admin).await.unwrap().len(), 1);
 }

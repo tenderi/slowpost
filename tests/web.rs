@@ -1681,3 +1681,67 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
             .contains("Bring boots")
     );
 }
+
+#[tokio::test]
+async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let a = sign_in(&h, &anna).await;
+    assert!(
+        send(&h, get("/profile", Some(&a)))
+            .await
+            .body
+            .contains("Hold my posts")
+    );
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=daily&hold_minutes=7",
+        ),
+    )
+    .await;
+    assert!(r.location().starts_with("/profile?error="));
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=daily&hold_minutes=10",
+        ),
+    )
+    .await;
+    assert_eq!(r.location(), "/profile?notice=Saved.");
+    let anna = h.reload(&anna).await;
+    assert_eq!(anna.hold_minutes, 10);
+    // A mistake elsewhere in the form changes nothing, the hold included.
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=hourly&hold_minutes=0",
+        ),
+    )
+    .await;
+    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(h.reload(&anna).await.hold_minutes, 10);
+
+    let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
+        .await
+        .unwrap();
+    let page = send(&h, get(&format!("/t/{}", t.id), Some(&a))).await.body;
+    assert!(page.contains("Waiting · delivered at") && page.contains("Post now"));
+    let r = send(&h, form(&format!("/p/{}/deliver-now", p.id), Some(&a), "")).await;
+    assert!(r.location().contains("notice=Posted."), "{}", r.location());
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "delivered"
+    );
+    // The reply box says when a reply would go out.
+    let page = send(&h, get(&format!("/t/{}", t.id), Some(&a))).await.body;
+    assert!(page.contains("Sent now, it's delivered at"));
+}

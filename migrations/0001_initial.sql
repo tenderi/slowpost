@@ -11,6 +11,7 @@ CREATE TABLE members (
   invited_by INTEGER REFERENCES members(id),        -- the invite tree; NULL for the first admin
   digest TEXT NOT NULL DEFAULT 'daily' CHECK (digest IN ('daily', 'weekly', 'off')),
   language TEXT NOT NULL DEFAULT '' CHECK (language IN ('', 'en', 'fi')),   -- '' = the forum's
+  hold_minutes INTEGER NOT NULL DEFAULT 0 CHECK (hold_minutes IN (0, 5, 10, 30)),  -- own posts wait this long (instant mode)
   theme TEXT NOT NULL DEFAULT '',                   -- '' = the forum's; a preset name; or 't<id>' of a theme
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest

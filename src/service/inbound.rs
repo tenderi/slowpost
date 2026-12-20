@@ -169,7 +169,7 @@ pub async fn process(app: &App, raw: &[u8], now: DateTime<Utc>) -> Result<Outcom
                     Box::pin(async move {
                         let (_, p) =
                             posts::new_thread(app, m, board_id, &title, &b, true, now).await?;
-                        let eta = posts::delivery_eta(app, now).await?;
+                        let eta = posts::delivery_eta(app, m, now).await?;
                         Ok((p, eta))
                     })
                 })
@@ -187,7 +187,8 @@ pub async fn process(app: &App, raw: &[u8], now: DateTime<Utc>) -> Result<Outcom
     let l = member.lang(s.language);
     match result {
         Ok((p, eta, title)) => {
-            let text = if s.batched {
+            // Batches, or the member's own hold: it waits a while.
+            let text = if eta > now {
                 let when = crate::i18n::slot(l, eta, now, app.cfg.tz);
                 trf(
                     l,

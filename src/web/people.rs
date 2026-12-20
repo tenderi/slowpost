@@ -100,6 +100,20 @@ async fn profile_page(
                 (digest_opt("weekly", t("Weekly, on Mondays")))
                 (digest_opt("off", t("No email")))
             }
+            fieldset {
+                legend { (t("Hold my posts")) }
+                p.small.muted {
+                    (t("Your posts wait this long before others see them, so you can still fix or withdraw them."))
+                    @if cx.settings.batched { " " (t("This forum delivers in batches, which already gives you that time, so this applies only if it switches to instant delivery.")) }
+                }
+                select name="hold_minutes" aria-label=(t("Hold my posts")) {
+                    @for h in members::HOLDS {
+                        option value=(h) selected[m.hold_minutes == h] {
+                            @if h == 0 { (t("No, post at once")) } @else { (tf("{} minutes", &[&h])) }
+                        }
+                    }
+                }
+            }
             label { (t("Language"))
                 select name="language" {
                     option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
@@ -190,6 +204,8 @@ struct ProfileForm {
     digest: String,
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    hold_minutes: i64,
 }
 
 async fn profile_save(
@@ -197,10 +213,14 @@ async fn profile_save(
     Viewer(me): Viewer,
     Form(f): Form<ProfileForm>,
 ) -> WebResult {
-    if let Err(AppError::Invalid(m)) = members::set_language(&app, &me, &f.language).await {
-        return Ok(go_error("/profile", &m));
-    }
-    match members::update_profile(&app, &me, &f.display_name, &f.bio, &f.digest).await {
+    let form = members::ProfileForm {
+        display_name: &f.display_name,
+        bio: &f.bio,
+        digest: &f.digest,
+        language: &f.language,
+        hold_minutes: f.hold_minutes,
+    };
+    match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),
         Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
         Err(e) => Err(e.into()),
@@ -326,7 +346,7 @@ async fn about(
                 li { (tf("Posts are delivered at {} ({}). A post sent less than {} minutes before a delivery time waits for the next one.", &[&slots, &cx.tz().name(), &cx.settings.hold_minutes])) }
                 li { (t("Until it's delivered, you can edit or withdraw what you sent.")) }
             } @else {
-                li { (t("Posts appear as soon as they're sent.")) }
+                li { (t("Posts appear as soon as they're sent. If you'd like a few minutes to fix them first, choose a hold on your profile.")) }
                 li { (t("You can edit your own posts afterwards. Changes after the first five minutes are marked as edited.")) }
             }
             li { (tf("The digest email goes out at {}; choose daily, weekly or none on your profile.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }

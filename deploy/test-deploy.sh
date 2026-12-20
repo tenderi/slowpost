@@ -138,3 +138,46 @@ rm "$T/tip"
 if send "$T/fx2" "$B" 2>/dev/null; then fail "an unreadable tip should fail closed"; fi
 [ ! -e "$T/sent" ] || fail "sent without knowing main's tip"
 echo "send.sh: all checks passed"
+
+# restore.sh: a drill restores and starts Slowpost, and never starts or
+# enables Litestream or the nightly backup; a failover starts both.
+R="$T/restore"; mkdir -p "$R/stubs" "$R/etc/slowpost" "$R/etc/default" "$R/data"
+touch "$R/etc/slowpost/restic.env" "$R/etc/default/litestream" "$R/etc/litestream.yml"
+sqlite3 "$R/seed.db" "CREATE TABLE posts (b TEXT); INSERT INTO posts VALUES ('restored')"
+cat > "$R/stubs/systemctl" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$R/calls"
+STUB
+cat > "$R/stubs/restic" <<STUB
+#!/usr/bin/env bash
+[ "\$1" = restore ] && echo 'base_url = "x"' > "$R/data/config.toml"
+exit 0
+STUB
+cat > "$R/stubs/litestream" <<STUB
+#!/usr/bin/env bash
+[ "\$1" = restore ] || exit 1
+out=\$(echo "\$@" | sed -E 's/.* -o ([^ ]+) .*/\1/')
+cp "$R/seed.db" "\$out"
+STUB
+printf '#!/bin/sh\necho 0\n' > "$R/stubs/id"
+printf '#!/bin/sh\nexit 0\n' > "$R/stubs/chown"
+printf '#!/bin/sh\necho ok\n' > "$R/stubs/curl"
+chmod +x "$R/stubs/"*
+restore() {
+    rm -f "$R/calls" "$R/data/forum.db"
+    PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" \
+        bash "$here/restore.sh" "$@" > /dev/null
+}
+if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
+restore --drill || fail "drill"
+[ "$(sqlite3 "$R/data/forum.db" 'SELECT b FROM posts')" = restored ] || fail "drill did not restore the database"
+grep -q "^start slowpost$" "$R/calls" || fail "drill did not start slowpost"
+grep -E "^(start|enable|restart)( --now)? .*(litestream|slowpost-backup)" "$R/calls" \
+    && fail "a drill started or enabled replication"
+grep -q "^disable litestream" "$R/calls" || fail "drill did not disable litestream"
+restore --failover --force || fail "failover"
+grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start litestream"
+grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
+[ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
+  "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"
+echo "restore.sh: all checks passed"

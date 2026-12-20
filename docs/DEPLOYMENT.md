@@ -159,11 +159,13 @@ Retention: database snapshots for 30 days (Litestream), and images and config as
 Do this on a second, throwaway server, and again a couple of times a year:
 
 1. Run `deploy/install.sh` there (any domain will do).
-2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above.
-3. Run `./deploy/restore.sh --force`.
-4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there.
+2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above. **Don't start or enable Litestream or `slowpost-backup.timer` there.** The copy would then write into the real forum's backups, and two servers replicating to the same place can make later restores fail. If you can, give the drill a read-only key instead of the server's.
+3. Run `./deploy/restore.sh --drill --force`. It restores and starts Slowpost, and keeps Litestream and the nightly backup off on that server.
+4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there. Then delete the server.
 
-The same steps rebuild the real forum if its server is ever lost. Afterwards, move the DNS record to the new server.
+### If the server is lost
+
+The same steps rebuild the real forum on a new server, with `./deploy/restore.sh --failover --force` in step 3. Use it only once the old server has stopped for good: failover starts Litestream and the nightly backup from the new server. Afterwards, move the DNS record to the new server.
 
 ## Upgrading
 

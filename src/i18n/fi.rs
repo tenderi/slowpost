@@ -1184,4 +1184,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "That time away had already ended.",
         "Se poissaolo oli jo päättynyt.",
     ),
+    (
+        "That page was out of date, so nothing was changed. Check the dates and try again.",
+        "Sivu oli vanhentunut, joten mitään ei muutettu. Tarkista päivät ja yritä uudelleen.",
+    ),
 ];

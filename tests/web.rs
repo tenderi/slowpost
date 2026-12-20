@@ -2135,3 +2135,85 @@ async fn an_old_tabs_back_button_cant_end_a_later_trip() {
     assert!(r.location().starts_with("/?notice=Welcome"));
     assert!(!h.reload(&anna).await.is_away(h.now()));
 }
+
+#[tokio::test]
+async fn an_old_tabs_date_form_cant_move_a_later_trip() {
+    let h = h_mail().await;
+    let mut st = slowpost::service::settings::load(&h.app).await.unwrap();
+    st.batched = false;
+    slowpost::service::settings::save(&h.app, &st)
+        .await
+        .unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    slowpost::service::prefs::set(
+        &h.app,
+        &anna,
+        t.id,
+        slowpost::service::prefs::Mode::Followed,
+    )
+    .await
+    .unwrap();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    let s = sign_in(&h, &anna).await;
+    let not_away_tab = away_since_in_form(&send(&h, get("/profile", Some(&s))).await.body);
+    // Trip A until Dec 28, with Profile left open on it.
+    h.set(hel(2026, 12, 21, 9, 0));
+    send(&h, form("/away", Some(&s), "since=&back_on=2026-12-28")).await;
+    let a_tab = away_since_in(&send(&h, get("/profile", Some(&s))).await.body);
+    // Back early in another tab, then trip B until Jan 5.
+    h.set(hel(2026, 12, 22, 9, 0));
+    send(&h, form("/away/back", Some(&s), &a_tab)).await;
+    send(&h, form("/away", Some(&s), "since=&back_on=2027-01-05")).await;
+    let b_until = h.reload(&anna).await.away_until.unwrap();
+    let ends = || async {
+        let m = h.reload(&anna).await.away_until.unwrap();
+        let span: String = sqlx::query_scalar("SELECT MAX(until) FROM away_spans")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        (m, span)
+    };
+    // On Dec 24 the old tab's date form, and an even older "Go away" form.
+    h.set(hel(2026, 12, 24, 9, 0));
+    for body in [
+        format!("{a_tab}&back_on=2026-12-28"),
+        format!("{not_away_tab}&back_on=2026-12-28"),
+    ] {
+        let r = send(&h, form("/away", Some(&s), &body)).await;
+        assert!(r.location().contains("error="), "{body}: {}", r.location());
+        assert_eq!(ends().await, (b_until.clone(), b_until.clone()), "{body}");
+    }
+    h.set(hel(2026, 12, 29, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Dec 29", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    slowpost::service::digest::send_followed(&h.app, h.now())
+        .await
+        .unwrap();
+    assert!(h.mail.take().iter().all(|e| e.to != anna.email));
+    // B's own form moves B.
+    let b_tab = away_since_in(&send(&h, get("/profile", Some(&s))).await.body);
+    let r = send(
+        &h,
+        form("/away", Some(&s), &format!("{b_tab}&back_on=2027-01-03")),
+    )
+    .await;
+    assert!(r.location().contains("notice="), "{}", r.location());
+    let (m, span) = ends().await;
+    assert!(m < b_until && m == span);
+}
+
+/// The `since=` of the Profile date form, which is empty when not away.
+fn away_since_in_form(body: &str) -> String {
+    let form = &body[body.find("action=\"/away\"").unwrap()..];
+    let i = form.find("name=\"since\" value=\"").unwrap() + 20;
+    format!("since={}", &form[i..i + form[i..].find('"').unwrap()])
+}

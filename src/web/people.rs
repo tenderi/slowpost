@@ -191,6 +191,8 @@ async fn profile_page(
             p.small.muted { (t("Going away for a while? Pause your digest and follow emails. When you're back, the front page sums up what happened instead of an email backlog.")) }
         }
         form.row method="post" action="/away" {
+            // Which time away the date belongs to; empty starts a new one.
+            input type="hidden" name="since" value=(if m.is_away(cx.now) { m.away_since.as_deref().unwrap_or_default() } else { "" });
             label { (t("Back on")) " " input type="date" name="back_on" required min=(today.succ_opt().unwrap_or(today)) value=[m.is_away(cx.now).then(|| m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive().to_string())).flatten()]; }
             button type="submit" { @if m.is_away(cx.now) { (t("Change the date")) } @else { (t("Go away")) } }
         }
@@ -233,6 +235,8 @@ struct ProfileForm {
 struct AwayForm {
     #[serde(default)]
     back_on: String,
+    #[serde(default)]
+    since: String,
 }
 
 async fn away_set(
@@ -243,7 +247,8 @@ async fn away_set(
     let Ok(day) = chrono::NaiveDate::parse_from_str(&f.back_on, "%Y-%m-%d") else {
         return Ok(go_error("/profile#away", "Choose a day after today."));
     };
-    match away::set(&app, &me, day, app.now()).await {
+    let editing = Some(f.since.as_str()).filter(|s| !s.is_empty());
+    match away::set(&app, &me, editing, day, app.now()).await {
         Ok(()) => Ok(go("/profile#away", Some("You're away. Enjoy!"))),
         Err(AppError::Invalid(m)) => Ok(go_error("/profile#away", &m)),
         Err(e) => Err(e.into()),

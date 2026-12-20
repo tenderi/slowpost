@@ -29,9 +29,18 @@ async fn newest_seq(app: &App) -> Result<i64> {
     )
 }
 
-/// Away until the start of `back_on` (in the forum's time zone). Changing
-/// the date while away keeps the original start.
-pub async fn set(app: &App, me: &Member, back_on: NaiveDate, now: DateTime<Utc>) -> Result<()> {
+/// Away until the start of `back_on` (in the forum's time zone).
+/// `editing` is None to start a time away, which needs the member not to be
+/// away already. Otherwise it is the start of the time away whose date the
+/// page showed, which must still be running; its start is kept. A form left
+/// open from another trip changes nothing.
+pub async fn set(
+    app: &App,
+    me: &Member,
+    editing: Option<&str>,
+    back_on: NaiveDate,
+    now: DateTime<Utc>,
+) -> Result<()> {
     let today = now.with_timezone(&app.cfg.tz).date_naive();
     if back_on <= today {
         return invalid("Choose a day after today.");
@@ -39,21 +48,43 @@ pub async fn set(app: &App, me: &Member, back_on: NaiveDate, now: DateTime<Utc>)
     if back_on > today + Duration::days(MAX_DAYS) {
         return invalid("You can be away for a year at most.");
     }
-    let (since, since_seq) = match (&me.away_since, me.is_away(now)) {
-        (Some(since), true) => (since.clone(), me.away_since_seq),
-        _ => (ts(now), Some(newest_seq(app).await?)),
-    };
     let until = ts(start_of(app, back_on));
+    let seq = newest_seq(app).await?;
     let mut tx = app.db.begin().await?;
-    sqlx::query(
-        "UPDATE members SET away_until = ?, away_since = ?, away_since_seq = ? WHERE id = ?",
-    )
-    .bind(&until)
-    .bind(&since)
-    .bind(since_seq)
-    .bind(me.id)
-    .execute(&mut *tx)
-    .await?;
+    let (since, changed) = match editing {
+        Some(since) => {
+            let r = sqlx::query(
+                "UPDATE members SET away_until = ?1
+                 WHERE id = ?2 AND away_since = ?3 AND away_until > ?4",
+            )
+            .bind(&until)
+            .bind(me.id)
+            .bind(since)
+            .bind(ts(now))
+            .execute(&mut *tx)
+            .await?;
+            (since.to_string(), r.rows_affected())
+        }
+        None => {
+            let since = ts(now);
+            let r = sqlx::query(
+                "UPDATE members SET away_until = ?1, away_since = ?2, away_since_seq = ?3
+                 WHERE id = ?4 AND (away_until IS NULL OR away_until <= ?2)",
+            )
+            .bind(&until)
+            .bind(&since)
+            .bind(seq)
+            .bind(me.id)
+            .execute(&mut *tx)
+            .await?;
+            (since, r.rows_affected())
+        }
+    };
+    if changed == 0 {
+        return invalid(
+            "That page was out of date, so nothing was changed. Check the dates and try again.",
+        );
+    }
     sqlx::query(
         "INSERT INTO away_spans (member_id, started_at, until) VALUES (?, ?, ?)
          ON CONFLICT (member_id, started_at) DO UPDATE SET until = excluded.until",

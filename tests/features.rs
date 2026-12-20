@@ -1111,15 +1111,20 @@ async fn away_members_get_no_email_and_come_back_to_a_summary() {
     // Sat 19 Dec 2026, 18:00; back on Wed 23 Dec.
     h.set(hel(2026, 12, 19, 18, 0));
     let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
-    assert!(away::set(&h.app, &anna, today, h.now()).await.is_err());
     assert!(
-        away::set(&h.app, &anna, today + Duration::days(366), h.now())
+        away::set(&h.app, &anna, None, today, h.now())
+            .await
+            .is_err()
+    );
+    assert!(
+        away::set(&h.app, &anna, None, today + Duration::days(366), h.now())
             .await
             .is_err()
     );
     away::set(
         &h.app,
         &anna,
+        None,
         NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
         h.now(),
     )
@@ -1145,9 +1150,11 @@ async fn away_members_get_no_email_and_come_back_to_a_summary() {
     );
 
     // Moving the date keeps the start.
+    let since = h.reload(&anna).await.away_since.unwrap();
     away::set(
         &h.app,
         &anna,
+        Some(&since),
         NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
         h.now(),
     )
@@ -1205,6 +1212,7 @@ async fn email_after_coming_back_leaves_out_the_whole_time_away() {
         away::set(
             &h.app,
             &anna,
+            None,
             NaiveDate::from_ymd_opt(2026, 12, back_on).unwrap(),
             h.now(),
         )
@@ -1267,6 +1275,7 @@ async fn a_follow_run_spanning_the_return_sends_only_what_came_after() {
     away::set(
         &h.app,
         &anna,
+        None,
         NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
         h.now(),
     )
@@ -1302,6 +1311,7 @@ async fn the_summary_links_to_the_first_post_it_counts() {
     away::set(
         &h.app,
         &anna,
+        None,
         NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
         h.now(),
     )
@@ -1347,7 +1357,7 @@ async fn a_second_time_away_keeps_the_first_out_of_a_weekly_digest() {
     let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
     // Away Tuesday to Wednesday, and again Thursday to Friday.
     h.set(hel(2026, 12, 22, 9, 0));
-    away::set(&h.app, &h.reload(&anna).await, day(23), h.now())
+    away::set(&h.app, &h.reload(&anna).await, None, day(23), h.now())
         .await
         .unwrap();
     h.set(hel(2026, 12, 22, 12, 0));
@@ -1359,7 +1369,7 @@ async fn a_second_time_away_keeps_the_first_out_of_a_weekly_digest() {
         .await
         .unwrap();
     h.set(hel(2026, 12, 24, 9, 0));
-    away::set(&h.app, &h.reload(&anna).await, day(25), h.now())
+    away::set(&h.app, &h.reload(&anna).await, None, day(25), h.now())
         .await
         .unwrap();
     h.set(hel(2026, 12, 24, 12, 0));

@@ -126,7 +126,7 @@ function quoteSelection(post) {
 
 document.querySelectorAll("a[data-quote]").forEach((a) => {
   a.addEventListener("click", (e) => {
-    if (quoteSelection(a.closest("[data-nav-item]"))) e.preventDefault();
+    if (quoteSelection(a.closest("article.post"))) e.preventDefault();
   });
 });
 

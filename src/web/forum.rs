@@ -10,7 +10,7 @@ use crate::service::uploads::{self, Kind};
 use crate::service::{App, AppError, boards, email_tokens, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use maud::{Html, html};
@@ -253,7 +253,18 @@ async fn thread(
     Viewer(me): Viewer,
     Path(id): Path<i64>,
     Query(q): Query<ThreadQuery>,
+    headers: HeaderMap,
 ) -> WebResult {
+    // thread_page advances the read mark. Do not serve a speculative copy
+    // that could either spend the mark now or replace a later real visit.
+    if headers.get_all("sec-purpose").iter().any(|value| {
+        value.to_str().is_ok_and(|s| {
+            s.split([',', ';'])
+                .any(|token| token.trim().eq_ignore_ascii_case("prefetch"))
+        })
+    }) {
+        return Ok((StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")]).into_response());
+    }
     let mut cx = Ctx::new(&app, me).await?;
     let tp = posts::thread_page(&app, &cx.me, id).await?;
     cx.board_id = Some(tp.board.id);

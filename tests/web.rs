@@ -286,6 +286,41 @@ async fn cross_site_posts_are_refused() {
 }
 
 #[tokio::test]
+async fn speculative_thread_fetch_does_not_consume_unread_posts() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let cookie = sign_in(&h, &reader).await;
+    let (thread, _) = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Coffee",
+        "Coffee beans",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let path = format!("/t/{}", thread.id);
+    for purpose in ["prefetch", "prefetch;prerender"] {
+        let mut req = get(&path, Some(&cookie));
+        req.headers_mut()
+            .insert("sec-purpose", purpose.parse().unwrap());
+        let res = send(&h, req).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
+        assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+        assert!(res.body.is_empty());
+        assert_eq!(posts::unread(&h.app, &reader).await.unwrap().len(), 1);
+    }
+    let visit = send(&h, get(&path, Some(&cookie))).await;
+    assert_eq!(visit.status, StatusCode::OK);
+    assert!(visit.body.contains("Coffee beans"));
+    assert!(posts::unread(&h.app, &reader).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn writing_and_reading_a_thread() {
     let h = h().await;
     let admin = h.admin().await;

@@ -114,9 +114,14 @@ browse the archive immediately.
 List every board in the administrator's chosen order. Show its name,
 description, unread thread count and latest delivered thread, author and
 time. The board name opens the board. The latest title follows the same
-resume rule as the thread list. On Home, carry the round cutoff through
-these title links too. On `/boards` and individual board pages, start live
-navigation. Test the same title from all three locations. Show “No posts yet” for an empty board.
+resume rule as the thread list. Show “No posts to show” when no delivered
+post remains visible.
+
+The reading round is still pending. When it ships, carry the cutoff
+through Home’s latest-title links as well as its unread cards. Keep live
+navigation on `/boards` and individual board pages. Test the same title
+from all three locations.
+
 Keep muted threads out of counts. A board can have unread activity even
 when its latest thread is already read.
 

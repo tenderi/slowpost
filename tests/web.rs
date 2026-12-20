@@ -546,7 +546,7 @@ async fn board_index_resumes_unread_activity_and_excludes_private_posts() {
         assert!(table.contains(&format!("href=\"/t/{}#p-{}\">Camping", thread.id, first.id)));
         assert!(table.contains("Pekka · <time"));
         assert!(table.contains("class=\"count\">2"));
-        assert!(table.contains("No posts yet"));
+        assert!(table.contains("No posts to show"));
         assert!(!table.contains("Secret"));
     }
     posts::delete(&h.app, &admin, last.id).await.unwrap();
@@ -585,12 +585,18 @@ async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
     let draft = posts::save_reply(&h.app, &reader, thread.id, "Draft", h.now())
         .await
         .unwrap();
+    let (deleted, _) = posts::reply_now(&h.app, &admin, thread.id, "Removed", h.now())
+        .await
+        .unwrap();
+    posts::delete(&h.app, &admin, deleted.id).await.unwrap();
+    let board_url = format!("/b/{}", board.slug);
     let thread_url = format!("/t/{}", thread.id);
     let post_url = format!("/p/{}", post.id);
     let resume = format!("{thread_url}#p-{}", post.id);
     let edit = format!("/p/{}/edit", draft.id);
     for (path, expected) in [
-        ("/", vec![Some(&resume)]),
+        ("/", vec![Some(&resume), Some(&board_url)]),
+        ("/boards", vec![Some(&board_url)]),
         ("/b/general", vec![Some(&thread_url)]),
         ("/search?q=Coffee", vec![Some(&thread_url), Some(&post_url)]),
         ("/mine", vec![Some(&edit)]),
@@ -598,6 +604,9 @@ async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
     ] {
         let page = send(&h, get(path, Some(&cookie))).await;
         assert_eq!(page.status, StatusCode::OK);
+        if path == thread_url {
+            assert!(page.body.contains("class=\"post deleted\""));
+        }
         let items: Vec<_> = page.body.split("data-nav-item").skip(1).collect();
         assert_eq!(items.len(), expected.len(), "{path}");
         for (item, target) in items.into_iter().zip(expected) {
@@ -614,6 +623,16 @@ async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
             }
         }
     }
+
+    // The board still opens when every delivered post is a placeholder.
+    posts::delete(&h.app, &admin, post.id).await.unwrap();
+    let page = send(&h, get("/boards", Some(&cookie))).await;
+    assert!(page.body.contains("No posts to show"));
+    assert!(
+        page.body
+            .contains(&format!("data-nav-open href=\"{board_url}\""))
+    );
+    assert!(!page.body.contains("Coffee"));
 }
 
 #[tokio::test]

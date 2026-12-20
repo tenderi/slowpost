@@ -250,7 +250,6 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Language", "Kieli"),
     ("last post by {}, {}", "viimeisin: {}, {}"),
     ("last used {}", "käytetty viimeksi {}"),
-    ("Latest:", "Viimeisin:"),
     ("Leave {}…", "Poistu: {}…"),
     ("Leave the forum", "Poistu foorumilta"),
     (
@@ -943,7 +942,7 @@ pub static TABLE: &[(&str, &str)] = &[
         "Lista ehti vanhentua. Lataa etusivu uudelleen.",
     ),
     ("Latest post", "Viimeisin viesti"),
-    ("No posts yet", "Ei vielä viestejä"),
+    ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
 ];

@@ -20,6 +20,9 @@ pub struct Member {
     pub hold_minutes: i64,
     /// "" for the forum's theme, a preset name, or "t<id>" (see `themes`).
     pub theme: String,
+    /// Follow threads automatically: "off", "started" or "joined"
+    /// (started or replied in). See `prefs::auto_follow`.
+    pub auto_follow: String,
     pub status: String,
     pub last_digest_seq: i64,
     pub joined_seq: i64,
@@ -55,7 +58,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
     };
 }
 
@@ -135,7 +138,11 @@ pub struct ProfileForm<'a> {
     pub digest: &'a str,
     pub language: &'a str,
     pub hold_minutes: i64,
+    /// "" keeps the current choice.
+    pub auto_follow: &'a str,
 }
+
+pub const AUTO_FOLLOW: [&str; 3] = ["off", "started", "joined"];
 
 pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
     let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
@@ -149,14 +156,20 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     if !HOLDS.contains(&f.hold_minutes) {
         return invalid("Choose how long to hold your posts.");
     }
+    let auto_follow = match f.auto_follow {
+        "" => me.auto_follow.as_str(),
+        a if AUTO_FOLLOW.contains(&a) => a,
+        _ => return invalid("Choose which threads to follow automatically."),
+    };
     sqlx::query(
-        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ? WHERE id = ?",
+        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ? WHERE id = ?",
     )
     .bind(name)
     .bind(bio)
     .bind(f.digest)
     .bind(f.language)
     .bind(f.hold_minutes)
+    .bind(auto_follow)
     .bind(me.id)
     .execute(&app.db)
     .await?;

@@ -105,6 +105,13 @@ async fn profile_page(
                 (digest_opt("off", t("No email")))
             }
             fieldset {
+                legend { (t("Follow automatically")) }
+                p.small.muted { (t("Followed threads are emailed to you after each delivery. You can stop following any thread from its page, and it stays that way.")) }
+                @for (v, label) in [("off", t("Only the threads I choose")), ("started", t("Threads I start")), ("joined", t("Threads I start or reply in"))] {
+                    label.check { input type="radio" name="auto_follow" value=(v) checked[m.auto_follow == v]; " " (label) }
+                }
+            }
+            fieldset {
                 legend { (t("Hold my posts")) }
                 p.small.muted {
                     (t("Your posts wait this long before others see them, so you can still fix or withdraw them."))
@@ -229,6 +236,8 @@ struct ProfileForm {
     language: String,
     #[serde(default)]
     hold_minutes: i64,
+    #[serde(default)]
+    auto_follow: String,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +303,7 @@ async fn profile_save(
         digest: &f.digest,
         language: &f.language,
         hold_minutes: f.hold_minutes,
+        auto_follow: &f.auto_follow,
     };
     match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),

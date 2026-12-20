@@ -67,3 +67,39 @@ pub async fn set(app: &App, me: &Member, thread_id: i64, mode: Mode) -> Result<(
     }
     Ok(())
 }
+
+/// Follows a thread the member just posted in, if their auto-follow setting
+/// covers it. The rule applies once per thread: after that, whatever they
+/// chose for the thread (including unfollowing it, or muting it) stays.
+pub async fn auto_follow(app: &App, me: &Member, thread_id: i64) -> Result<()> {
+    let applies = match me.auto_follow.as_str() {
+        "joined" => true,
+        "started" => super::posts::get_thread(app, thread_id).await?.created_by == me.id,
+        _ => false,
+    };
+    if !applies {
+        return Ok(());
+    }
+    let first = sqlx::query(
+        "INSERT INTO auto_follow_done (member_id, thread_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    )
+    .bind(me.id)
+    .bind(thread_id)
+    .execute(&app.db)
+    .await?
+    .rows_affected()
+        == 1;
+    if first {
+        // A mute or an earlier follow wins.
+        sqlx::query(
+            "INSERT INTO thread_prefs (member_id, thread_id, mode, since_seq)
+             VALUES (?, ?, 'followed', (SELECT COALESCE(MAX(seq), 0) FROM posts))
+             ON CONFLICT (member_id, thread_id) DO NOTHING",
+        )
+        .bind(me.id)
+        .bind(thread_id)
+        .execute(&app.db)
+        .await?;
+    }
+    Ok(())
+}

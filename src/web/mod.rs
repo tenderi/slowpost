@@ -367,6 +367,34 @@ pub fn with_query(path: &str, key: &str, value: &str) -> String {
     )
 }
 
+/// A reading round's finish line (docs/FORUM-UX.md, "Finish a reading
+/// session"): `?v=<seq>`, the newest delivery when Home was drawn. It only
+/// chooses the next thread to read; it never grants access, filters a
+/// thread or moves read marks.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct Round {
+    pub v: Option<String>,
+}
+
+impl Round {
+    /// The cutoff as given, if it is a sequence at all. The thread page
+    /// also refuses one from the future.
+    pub fn get(&self) -> Option<i64> {
+        self.v
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+    }
+}
+
+/// `url` carrying the round's cutoff, before any fragment.
+pub fn with_v(url: &str, v: Option<i64>) -> String {
+    match v {
+        Some(v) => with_query(url, "v", &v.to_string()),
+        None => url.to_string(),
+    }
+}
+
 /// `?notice=` and `?error=` from the query string.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Flash {
@@ -426,6 +454,8 @@ pub struct Ctx {
     /// Set by board and thread pages to highlight the board in the sidebar.
     pub board_id: Option<i64>,
     pub search: String,
+    /// The reading round the page belongs to, carried through its links.
+    pub round: Option<i64>,
     /// The theme stylesheet the page links; a theme preview replaces it.
     pub theme: Option<String>,
 }
@@ -439,6 +469,7 @@ impl Ctx {
             overview: crate::service::posts::overview(app, &me).await?,
             board_id: None,
             search: String::new(),
+            round: None,
             theme: layout::current_theme(),
             now: app.now(),
             app: app.clone(),
@@ -488,6 +519,7 @@ impl Ctx {
             now: self.now,
             tz: self.tz(),
             batched: self.settings.batched,
+            round: self.round,
         }
     }
 

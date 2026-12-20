@@ -2,7 +2,7 @@
 //! the member's own queue, and images.
 
 use super::layout::{self, Composer};
-use super::{Ctx, Flash, MultiForm, Viewer, WebError, WebResult, go, go_error};
+use super::{Ctx, Flash, MultiForm, Round, Viewer, WebError, WebResult, go, go_error, with_v};
 use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
@@ -45,8 +45,13 @@ pub fn routes() -> Router<App> {
 
 async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
-    let unread = posts::unread(&app, &cx.me).await?;
-    let index = board_list(&cx).await?;
+    // This visit's finish line, taken before the list so both agree:
+    // titles opened from here lead on to the next unread thread up to it,
+    // and no further.
+    let newest = posts::newest_seq(&app).await?;
+    let round = Some(newest).filter(|&s| s > 0);
+    let unread = posts::unread_through(&app, &cx.me, newest).await?;
+    let index = board_list(&cx, round).await?;
     let (_, waiting) = cx.queue;
     let next = cx.next_delivery_label();
     let body = html! {
@@ -63,7 +68,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
             div.cards { @for u in &unread {
                 article.card.unread data-nav-item {
                     p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
-                    h2 { a data-nav-open href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
+                    h2 { a data-nav-open href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) } }
                     p.small {
                         @if u.is_new_thread {
                             (tf("New thread by {}", &[&u.first_unread.author_name]))
@@ -94,7 +99,9 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     Ok(cx.page(t("New"), "new", &flash, body))
 }
 
-async fn board_list(cx: &Ctx) -> WebResult<Html> {
+/// The forum index. Home passes its reading round, which the latest-post
+/// links carry; `/boards` navigates live.
+async fn board_list(cx: &Ctx, round: Option<i64>) -> WebResult<Html> {
     if cx.boards.is_empty() {
         return Ok(
             html! { p.muted { (t("There are no boards yet. An admin can create them under Admin → Boards.")) } },
@@ -124,7 +131,11 @@ async fn board_list(cx: &Ctx) -> WebResult<Html> {
                         }
                         td {
                             @if let Some(last) = latest.get(&board.id) {
-                                a href={"/t/" (last.thread_id) @if let Some(id) = last.first_unread_id { "#p-" (id) }} {
+                                @let to = match last.first_unread_id {
+                                    Some(id) => format!("/t/{}#p-{}", last.thread_id, id),
+                                    None => format!("/t/{}", last.thread_id),
+                                };
+                                a href=(with_v(&to, round)) {
                                     (last.title)
                                 }
                                 div.small.muted {
@@ -184,7 +195,7 @@ async fn boards_index(
     Query(flash): Query<Flash>,
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
-    let index = board_list(&cx).await?;
+    let index = board_list(&cx, None).await?;
     Ok(cx.page(
         t("Boards"),
         "boards",
@@ -278,6 +289,7 @@ struct ThreadQuery {
     quote: Option<i64>,
     notice: Option<String>,
     error: Option<String>,
+    v: Option<String>,
 }
 
 // Opening a thread spends its read mark. Refuse speculative visits before
@@ -307,8 +319,17 @@ async fn thread(
         return Ok(response);
     }
     let mut cx = Ctx::new(&app, me).await?;
+    // A cutoff from the future (or nonsense) means live navigation.
+    let newest = posts::newest_seq(&app).await?;
+    cx.round = Round { v: q.v.clone() }.get().filter(|&v| v <= newest);
     let tp = posts::thread_page(&app, &cx.me, id).await?;
     cx.board_id = Some(tp.board.id);
+    // After this thread is marked read: where the round goes next.
+    let next = match cx.round {
+        Some(v) => Some(posts::round_next(&app, &cx.me, v, tp.thread.id).await?),
+        None => None,
+    };
+    let round = cx.round;
     let pref = prefs::get(&app, &cx.me, tp.thread.id).await?;
     let note = notes::get(&app, tp.thread.id).await?;
     let may = notes::rights(&tp.thread, &note, &cx.me);
@@ -320,7 +341,7 @@ async fn thread(
     if tp.posts.is_empty() && tp.waiting.is_empty() {
         // Only the author's own unsent first draft: that's edited elsewhere.
         if let Some(first) = tp.first_post_id {
-            return Ok(Redirect::to(&format!("/p/{first}/edit")).into_response());
+            return Ok(Redirect::to(&with_v(&format!("/p/{first}/edit"), cx.round)).into_response());
         }
         return Err(AppError::NotFound.into());
     }
@@ -368,14 +389,14 @@ async fn thread(
         p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
         div.row.title-row {
             h1.grow { (tp.thread.title) }
-            @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref)) }
+            @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
         }
-        (note_box(tp.thread.id, &note, may))
+        (note_box(tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
                 summary.small { (t("Admin: rename or move")) }
                 div {
-                    form.row method="post" action={"/t/" (tp.thread.id) "/admin"} {
+                    form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
                         input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
                         select name="board_id" aria-label=(t("Board")) {
                             @for b in &cx.boards {
@@ -398,11 +419,12 @@ async fn thread(
             (show(&tp.posts[fold.end..]))
             @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
         }
+        @if let Some(next) = &next { (round_box(next, round)) }
         @if tp.thread.is_delivered() {
             section #reply {
                 h2 { (t("Reply")) }
                 (layout::composer(&Composer {
-                    action: &format!("/t/{}/reply", tp.thread.id),
+                    action: &with_v(&format!("/t/{}/reply", tp.thread.id), round),
                     title: None,
                     body: &reply_body,
                     eta: cx.eta_label(),
@@ -418,7 +440,7 @@ async fn thread(
                 @if let Some(d) = &tp.draft {
                     details.confirm {
                         summary.small { (t("Discard this draft")) }
-                        form method="post" action={"/p/" (d.id) "/discard"} { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                        form method="post" action=(with_v(&format!("/p/{}/discard", d.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
                     }
                 }
             }
@@ -427,9 +449,30 @@ async fn thread(
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
 }
 
+/// The end of a thread in a reading round: on to the next unread thread up
+/// to the round's cutoff, or the end of the list.
+fn round_box(next: &posts::RoundNext, round: Option<i64>) -> Html {
+    html! {
+        nav.round aria-label=(t("Reading list")) {
+            @match next {
+                posts::RoundNext::Next(u) => {
+                    span.muted { (t("Next unread:")) } " "
+                    a href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) }
+                }
+                posts::RoundNext::Done { more } => {
+                    p { (t("You've gone through the reading list.")) }
+                    @if *more {
+                        p { (t("New posts have arrived.")) " " a href="/" { (t("Show new posts")) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The thread note, if the viewer may see it, and its form, if they may
 /// edit it.
-fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights) -> Html {
+fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Option<i64>) -> Html {
     let lang = crate::i18n::content().code();
     html! {
         @if may.see {
@@ -448,7 +491,7 @@ fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights) -> Html {
                 summary.small {
                     @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
                 }
-                form.stack method="post" action={"/t/" (thread_id) "/note"} {
+                form.stack method="post" action=(with_v(&format!("/t/{thread_id}/note"), round)) {
                     textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
                     p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
                     @if may.reveal {
@@ -474,9 +517,10 @@ async fn thread_note(
     State(app): State<App>,
     Viewer(me): Viewer,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     axum::Form(f): axum::Form<NoteForm>,
 ) -> WebResult {
-    let back = format!("/t/{id}");
+    let back = with_v(&format!("/t/{id}"), r.get());
     match notes::save(&app, &me, id, &f.note, f.visible.is_some(), app.now()).await {
         Ok(()) => Ok(go(&back, Some("Thread note saved."))),
         Err(AppError::Invalid(m)) => Ok(go_error(&back, &m)),
@@ -484,14 +528,14 @@ async fn thread_note(
     }
 }
 
-fn pref_form(thread_id: i64, pref: prefs::Mode) -> Html {
+fn pref_form(thread_id: i64, pref: prefs::Mode, round: Option<i64>) -> Html {
     let opt = |m: prefs::Mode, label: &str, hint: &str| {
         html! {
             button type="submit" name="mode" value=(m.as_str()) class=[(pref == m).then_some("on")] title=(hint) aria-pressed=(pref == m) { (label) }
         }
     };
     html! {
-        form.segmented method="post" action={"/t/" (thread_id) "/pref"} {
+        form.segmented method="post" action=(with_v(&format!("/t/{thread_id}/pref"), round)) {
             (opt(prefs::Mode::Normal, t("Normal"), t("In New and in your digest")))
             (opt(prefs::Mode::Followed, t("Follow"), t("Email me after each delivery in this thread")))
             (opt(prefs::Mode::Muted, t("Mute"), t("Keep this thread out of New and the digest")))
@@ -508,11 +552,12 @@ async fn thread_pref(
     State(app): State<App>,
     Viewer(me): Viewer,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     axum::Form(f): axum::Form<PrefForm>,
 ) -> WebResult {
     let mode = prefs::Mode::parse(&f.mode).ok_or(AppError::Invalid("Unknown choice.".into()))?;
     prefs::set(&app, &me, id, mode).await?;
-    let to = format!("/t/{id}");
+    let to = with_v(&format!("/t/{id}"), r.get());
     Ok(match mode {
         prefs::Mode::Normal => go(&to, Some("This thread is back to normal.")),
         prefs::Mode::Followed => go(
@@ -540,11 +585,13 @@ async fn thread_admin(
     State(app): State<App>,
     super::Admin(me): super::Admin,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     axum::Form(f): axum::Form<ThreadAdminForm>,
 ) -> WebResult {
+    let back = with_v(&format!("/t/{id}"), r.get());
     match posts::admin_update_thread(&app, &me, id, &f.title, f.board_id).await {
-        Ok(()) => Ok(go(&format!("/t/{id}"), Some("Thread updated."))),
-        Err(AppError::Invalid(e)) => Ok(go_error(&format!("/t/{id}"), &e)),
+        Ok(()) => Ok(go(&back, Some("Thread updated."))),
+        Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
         Err(e) => Err(e.into()),
     }
 }
@@ -764,6 +811,7 @@ async fn reply(
     State(app): State<App>,
     Viewer(me): Viewer,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     mp: Multipart,
 ) -> WebResult {
     let f = MultiForm::read(mp).await?;
@@ -780,11 +828,13 @@ async fn reply(
         return Ok(saved_silently());
     }
     let cx = Ctx::new(&app, me).await?;
-    let back = format!("/t/{id}");
+    let round = r.get();
+    // Every way back keeps the round's cutoff: `back` before its fragment.
+    let back_to = |frag: &str| with_v(&format!("/t/{id}{frag}"), round);
     let draft = match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
         Ok(d) => d,
         Err(AppError::Invalid(m)) => {
-            let action = format!("/t/{id}/reply");
+            let action = with_v(&format!("/t/{id}/reply"), round);
             return Ok(compose_again(
                 &cx,
                 t("Reply"),
@@ -803,27 +853,26 @@ async fn reply(
     };
     Ok(match a {
         Act::Autosave => saved_silently(),
-        Act::Draft | Act::Save => go(&format!("{back}#reply"), Some("Draft saved.")),
+        Act::Draft | Act::Save => go(&back_to("#reply"), Some("Draft saved.")),
         Act::Upload => match add_image(&app, &cx.me, &draft, body, &f).await {
             Ok(new_body) => {
                 posts::edit(&app, &cx.me, draft.id, None, &new_body, cx.now).await?;
                 go(
-                    &format!("{back}#reply"),
+                    &back_to("#reply"),
                     Some("Image added. Your draft is saved."),
                 )
             }
-            Err(AppError::Invalid(m)) => go_error(
-                &format!("{back}#reply"),
-                &format!("{m} Your draft is saved."),
-            ),
+            Err(AppError::Invalid(m)) => {
+                go_error(&back_to("#reply"), &format!("{m} Your draft is saved."))
+            }
             Err(e) => return Err(e.into()),
         },
         Act::Send => match posts::send(&app, &cx.me, draft.id, cx.now).await {
             Ok(eta) => go(
-                &format!("{back}#p-{}", draft.id),
+                &back_to(&format!("#p-{}", draft.id)),
                 Some(&cx.sent_notice(eta)),
             ),
-            Err(AppError::Invalid(m)) => go_error(&format!("{back}#reply"), &m),
+            Err(AppError::Invalid(m)) => go_error(&back_to("#reply"), &m),
             Err(e) => return Err(e.into()),
         },
     })
@@ -842,8 +891,10 @@ async fn edit_page(
     Viewer(me): Viewer,
     Path(id): Path<i64>,
     Query(flash): Query<Flash>,
+    Query(r): Query<Round>,
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
+    let round = r.get();
     let p = own_post(&app, &cx.me, id).await?;
     if p.status == "deleted" {
         return Err(AppError::Invalid("That post was deleted.".into()).into());
@@ -869,7 +920,7 @@ async fn edit_page(
     let body = html! {
         p.small.muted {
             a href={"/b/" (b.slug)} { (b.name) } " › "
-            @if th.is_delivered() { a href={"/t/" (th.id)} { (th.title) } } @else { (th.title) }
+            @if th.is_delivered() { a href=(with_v(&format!("/t/{}", th.id), round)) { (th.title) } } @else { (th.title) }
         }
         h1 { (heading) }
         @if p.status == "waiting" {
@@ -877,7 +928,7 @@ async fn edit_page(
         }
         div #compose {
             (layout::composer(&Composer {
-                action: &format!("/p/{}/edit", p.id),
+                action: &with_v(&format!("/p/{}/edit", p.id), round),
                 title: is_first.then_some(th.title.as_str()),
                 body: &p.body_md,
                 eta,
@@ -887,15 +938,15 @@ async fn edit_page(
         }
         div.row {
             @if p.status == "waiting" {
-                form.inline method="post" action={"/p/" (p.id) "/withdraw"} { button type="submit" { (t("Withdraw to drafts")) } }
+                form.inline method="post" action=(with_v(&format!("/p/{}/withdraw", p.id), round)) { button type="submit" { (t("Withdraw to drafts")) } }
                 @if cx.me.is_admin() {
-                    form.inline method="post" action={"/p/" (p.id) "/deliver-now"} { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
+                    form.inline method="post" action=(with_v(&format!("/p/{}/deliver-now", p.id), round)) { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
                 }
             }
             @if p.status == "draft" {
                 details.confirm {
                     summary { (t("Discard draft")) }
-                    form method="post" action={"/p/" (p.id) "/discard"} { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                    form method="post" action=(with_v(&format!("/p/{}/discard", p.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
                 }
             }
         }
@@ -907,11 +958,13 @@ async fn edit(
     State(app): State<App>,
     Viewer(me): Viewer,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     mp: Multipart,
 ) -> WebResult {
     let f = MultiForm::read(mp).await?;
     let a = act(&f);
     let cx = Ctx::new(&app, me).await?;
+    let round = r.get();
     let p = own_post(&app, &cx.me, id).await?;
     if a == Act::Autosave && p.status != "draft" {
         return Ok(saved_silently());
@@ -924,7 +977,7 @@ async fn edit(
             title.as_str()
         }
     });
-    let edit_url = format!("/p/{id}/edit");
+    let edit_url = with_v(&format!("/p/{id}/edit"), round);
     let p = match posts::edit(&app, &cx.me, id, title, body, cx.now).await {
         Ok(p) => p,
         Err(AppError::Invalid(m)) => {
@@ -944,22 +997,22 @@ async fn edit(
         }
         Err(e) => return Err(e.into()),
     };
-    let in_thread = format!("/t/{}#p-{}", p.thread_id, p.id);
+    let in_thread = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
     Ok(match a {
         Act::Autosave => saved_silently(),
         Act::Upload => match add_image(&app, &cx.me, &p, body, &f).await {
             Ok(new_body) => {
                 posts::edit(&app, &cx.me, p.id, None, &new_body, cx.now).await?;
-                go(&format!("{edit_url}#compose"), Some("Image added."))
+                go(
+                    &with_v(&format!("/p/{id}/edit#compose"), round),
+                    Some("Image added."),
+                )
             }
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),
         },
         Act::Send => match posts::send(&app, &cx.me, p.id, cx.now).await {
-            Ok(eta) => go(
-                &format!("/t/{}#p-{}", p.thread_id, p.id),
-                Some(&cx.sent_notice(eta)),
-            ),
+            Ok(eta) => go(&in_thread, Some(&cx.sent_notice(eta))),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),
         },
@@ -973,35 +1026,58 @@ async fn edit(
     })
 }
 
-async fn withdraw(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+async fn withdraw(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+) -> WebResult {
     let d = posts::withdraw(&app, &me, id).await?;
     Ok(go(
-        &format!("/p/{}/edit", d.id),
+        &with_v(&format!("/p/{}/edit", d.id), r.get()),
         Some("Withdrawn. It's a draft again; nobody saw it."),
     ))
 }
 
-async fn discard(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+async fn discard(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+) -> WebResult {
     Ok(match posts::discard_draft(&app, &me, id).await? {
-        Some(t) => go(&format!("/t/{t}"), Some("Draft discarded.")),
+        Some(t) => go(
+            &with_v(&format!("/t/{t}"), r.get()),
+            Some("Draft discarded."),
+        ),
         None => go("/mine", Some("Draft discarded.")),
     })
 }
 
-async fn delete(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+async fn delete(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+) -> WebResult {
     let p = posts::get_post(&app, id).await?;
     posts::delete(&app, &me, id).await?;
     Ok(go(
-        &format!("/t/{}#p-{}", p.thread_id, p.id),
+        &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), r.get()),
         Some("The post was deleted."),
     ))
 }
 
-async fn deliver_now(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+async fn deliver_now(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+) -> WebResult {
     let p = posts::get_post(&app, id).await?;
     posts::deliver_now(&app, &me, id, app.now()).await?;
     Ok(go(
-        &format!("/t/{}#p-{}", p.thread_id, p.id),
+        &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), r.get()),
         Some(if me.is_admin() {
             "Delivered now."
         } else {

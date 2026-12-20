@@ -753,6 +753,13 @@ pub struct Unread {
 /// Threads with posts the member hasn't read, oldest news first, so the page
 /// reads in the order things happened. Their own posts don't count.
 pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
+    unread_through(app, me, i64::MAX).await
+}
+
+/// `unread` as it stood at delivery `cutoff`: only posts up to it count,
+/// so Home's list, counts and read marks match the round its links carry,
+/// even if something is delivered while the list is being built.
+pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<Unread>> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT t.id, COALESCE(rm.last_read_seq, ?) AS read
          FROM threads t LEFT JOIN read_marks rm ON rm.thread_id = t.id AND rm.member_id = ?
@@ -770,10 +777,12 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
     for (thread_id, read) in rows {
         let new: Vec<PostView> = sqlx::query_as(concat!(
             view_select!(),
-            " WHERE p.thread_id = ? AND p.status = 'delivered' AND p.seq > ? AND p.author_id != ? ORDER BY p.seq"
+            " WHERE p.thread_id = ? AND p.status = 'delivered' AND p.seq > ? AND p.seq <= ?",
+            " AND p.author_id != ? ORDER BY p.seq"
         ))
         .bind(thread_id)
         .bind(read)
+        .bind(cutoff)
         .bind(me.id)
         .fetch_all(&app.db)
         .await?;
@@ -810,6 +819,52 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
     }
     out.sort_by_key(|u| u.first_unread.post.seq);
     Ok(out)
+}
+
+/// The newest delivery's sequence: where a reading round started on Home
+/// ends.
+pub async fn newest_seq(app: &App) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
+
+/// Where a reading round goes after the open thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoundNext {
+    /// The thread whose first unread post is the oldest up to the cutoff.
+    Next(Box<Unread>),
+    /// Nothing left up to the cutoff; `more` if something newer arrived.
+    Done { more: bool },
+}
+
+/// The next stop in a reading round that ends at `cutoff`, leaving out the
+/// open thread. Uses Home's rules for what counts as unread.
+pub async fn round_next(
+    app: &App,
+    me: &Member,
+    cutoff: i64,
+    open_thread: i64,
+) -> Result<RoundNext> {
+    let rest: Vec<Unread> = unread(app, me)
+        .await?
+        .into_iter()
+        .filter(|u| u.thread.id != open_thread)
+        .collect();
+    // `unread` lists oldest news first.
+    match rest
+        .iter()
+        .position(|u| u.first_unread.post.seq.is_some_and(|s| s <= cutoff))
+    {
+        Some(i) => Ok(RoundNext::Next(Box::new(
+            rest.into_iter().nth(i).expect("found"),
+        ))),
+        None => Ok(RoundNext::Done {
+            more: !rest.is_empty(),
+        }),
+    }
 }
 
 /// One row on a board's thread list.

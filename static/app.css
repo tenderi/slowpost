@@ -225,3 +225,8 @@ ul.themes li details.confirm { flex-basis: 100%; }
 textarea.theme-source { font-family: ui-monospace, monospace; font-size: 15px; line-height: 1.5; min-height: 320px; }
 table.theme-reference { border-collapse: collapse; font-size: 14px; margin-bottom: 24px; }
 table.theme-reference th, table.theme-reference td { text-align: left; vertical-align: top; padding: 5px 18px 5px 0; border-bottom: var(--bw, 1px) solid var(--line); }
+
+/* Reading round: the way on at the end of a thread */
+nav.round { margin: 18px 0; padding: 12px 18px; border: var(--bw, 1px) solid var(--line); border-radius: var(--radius); background: var(--surface); font-size: 16px; }
+nav.round p { margin: 4px 0; }
+nav.round a { font-weight: 600; }

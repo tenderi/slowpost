@@ -1139,4 +1139,12 @@ pub static TABLE: &[(&str, &str)] = &[
         "Choose how long to hold your posts.",
         "Valitse, kuinka kauan viestejäsi pidätetään.",
     ),
+    ("Reading list", "Lukulista"),
+    ("Next unread:", "Seuraava lukematon:"),
+    (
+        "You've gone through the reading list.",
+        "Lukulista on käyty läpi.",
+    ),
+    ("New posts have arrived.", "Uusia viestejä on saapunut."),
+    ("Show new posts", "Näytä uudet viestit"),
 ];

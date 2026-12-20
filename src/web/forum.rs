@@ -1207,6 +1207,15 @@ struct SearchQuery {
     q: String,
     #[serde(default)]
     page: i64,
+    /// A board's slug; "" for every board.
+    #[serde(default)]
+    board: String,
+    /// A member's id; 0 for anyone.
+    #[serde(default)]
+    author: i64,
+    /// "new" for newest first.
+    #[serde(default)]
+    order: String,
 }
 
 /// Markdown punctuation out of a search snippet, lines joined with spaces.
@@ -1264,20 +1273,73 @@ async fn search_page(
     let mut cx = Ctx::new(&app, me).await?;
     cx.search = q.q.clone();
     let page = q.page.max(0);
-    let (hits, more) = search::posts(&app, &cx.me, &q.q, page).await?;
+    let people = crate::service::members::list(&app).await?;
+    // An unknown board or author narrows to nothing rather than to everything.
+    let board = cx.boards.iter().find(|b| b.slug == q.board);
+    let filters = search::Filters {
+        board_id: match (q.board.is_empty(), board) {
+            (true, _) => 0,
+            (false, Some(b)) => b.id,
+            (false, None) => -1,
+        },
+        author_id: match q.author {
+            0 => 0,
+            id if people.iter().any(|m| m.id == id) => id,
+            _ => -1,
+        },
+        newest: q.order == "new",
+    };
+    let (hits, more) = search::posts(&app, &cx.me, &q.q, filters, page).await?;
     let titles = if page == 0 {
-        search::titles(&app, &q.q).await?
+        search::titles(&app, &q.q, filters).await?
     } else {
         Vec::new()
     };
     let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+    // The same search, another page.
+    let page_link = |n: i64| {
+        let mut u = format!("/search?q={}", enc(&q.q));
+        if !q.board.is_empty() {
+            u.push_str(&format!("&board={}", enc(&q.board)));
+        }
+        if q.author != 0 {
+            u.push_str(&format!("&author={}", q.author));
+        }
+        if filters.newest {
+            u.push_str("&order=new");
+        }
+        format!("{u}&page={n}")
+    };
+    let browsing = q.q.trim().is_empty() && filters.any();
     let body = html! {
         h1 { (t("Search")) }
-        form.row.search-big method="get" action="/search" {
-            input.grow type="search" name="q" value=(q.q) placeholder=(t("Words to find")) autofocus;
-            button.primary type="submit" { (t("Search")) }
+        form.search-big method="get" action="/search" {
+            div.row {
+                input.grow type="search" name="q" value=(q.q) placeholder=(t("Words to find")) aria-label=(t("Words to find")) autofocus;
+                button.primary type="submit" { (t("Search")) }
+            }
+            div.row.small.filters {
+                label { (t("Board")) " "
+                    select name="board" {
+                        option value="" { (t("All boards")) }
+                        @for b in &cx.boards { option value=(b.slug) selected[q.board == b.slug] { (b.name) } }
+                    }
+                }
+                label { (t("Written by")) " "
+                    select name="author" {
+                        option value="0" { (t("Anyone")) }
+                        @for m in &people { option value=(m.id) selected[q.author == m.id] { (m.display_name) } }
+                    }
+                }
+                label { (t("Order")) " "
+                    select name="order" {
+                        option value="" { (t("Best match")) }
+                        option value="new" selected[filters.newest] { (t("Newest first")) }
+                    }
+                }
+            }
         }
-        @if q.q.trim().is_empty() {
+        @if q.q.trim().is_empty() && !browsing {
             p.muted { (t("Search the text of every delivered post. All the words must appear; the ends of words can be left off (kahv finds kahvi).")) }
         } @else {
             @if !titles.is_empty() {
@@ -1288,7 +1350,7 @@ async fn search_page(
                     }
                 }
             }
-            h2 { (t("Posts")) }
+            h2 { @if browsing { (t("Posts, newest first")) } @else { (t("Posts")) } }
             @if hits.is_empty() { p.muted { (t("No posts match.")) } }
             ul.hits {
                 @for h in &hits {
@@ -1300,8 +1362,8 @@ async fn search_page(
                 }
             }
             nav.pager {
-                @if page > 0 { a href={"/search?q=" (enc(&q.q)) "&page=" (page - 1)} { (t("← Better matches")) } }
-                @if more { a href={"/search?q=" (enc(&q.q)) "&page=" (page + 1)} { (t("More →")) } }
+                @if page > 0 { a href=(page_link(page - 1)) { @if filters.newest || browsing { (t("← Newer")) } @else { (t("← Better matches")) } } }
+                @if more { a href=(page_link(page + 1)) { (t("More →")) } }
             }
         }
     };

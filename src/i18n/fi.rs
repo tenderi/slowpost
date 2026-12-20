@@ -1188,4 +1188,11 @@ pub static TABLE: &[(&str, &str)] = &[
         "That page was out of date, so nothing was changed. Check the dates and try again.",
         "Sivu oli vanhentunut, joten mitään ei muutettu. Tarkista päivät ja yritä uudelleen.",
     ),
+    ("All boards", "Kaikki alueet"),
+    ("Anyone", "Kuka tahansa"),
+    ("Best match", "Osuvimmat ensin"),
+    ("Newest first", "Uusimmat ensin"),
+    ("Order", "Järjestys"),
+    ("Posts, newest first", "Viestit, uusimmat ensin"),
+    ("Written by", "Kirjoittaja"),
 ];

@@ -46,46 +46,117 @@ fn like_pattern(q: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// Posts matching `q`, best first; and whether there are more pages.
-pub async fn posts(app: &App, _me: &Member, q: &str, page: i64) -> Result<(Vec<Hit>, bool)> {
-    let Some(query) = fts_query(q) else {
-        return Ok((Vec::new(), false));
-    };
-    let mut hits: Vec<Hit> = sqlx::query_as(
+/// What to narrow a search to. 0 means any board or any author.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Filters {
+    pub board_id: i64,
+    pub author_id: i64,
+    /// Newest first instead of best match.
+    pub newest: bool,
+}
+
+impl Filters {
+    pub fn any(&self) -> bool {
+        self.board_id != 0 || self.author_id != 0
+    }
+}
+
+macro_rules! hit_cols {
+    () => {
         "SELECT p.id AS post_id, p.thread_id, t.title AS thread_title, b.name AS board_name,
-                m.display_name AS author_name, p.delivered_at,
-                snippet(posts_fts, 0, char(2), char(3), '…', 24) AS snippet
-         FROM posts_fts
-         JOIN posts p ON p.id = posts_fts.rowid
-         JOIN threads t ON t.id = p.thread_id
+                m.display_name AS author_name, p.delivered_at, "
+    };
+}
+macro_rules! hit_from {
+    () => {
+        " JOIN threads t ON t.id = p.thread_id
          JOIN boards b ON b.id = t.board_id
          JOIN members m ON m.id = p.author_id
-         WHERE posts_fts MATCH ? AND p.status = 'delivered'
-         ORDER BY bm25(posts_fts), p.seq DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(query)
-    .bind(PAGE + 1)
-    .bind(page.max(0) * PAGE)
-    .fetch_all(&app.db)
-    .await?;
+         WHERE p.status = 'delivered'
+           AND (? = 0 OR t.board_id = ?) AND (? = 0 OR p.author_id = ?) "
+    };
+}
+
+/// Posts matching `q` within `f`, best (or newest) first; and whether there
+/// are more pages. With no words but a board or author chosen, every
+/// delivered post there, newest first, so "everything Anna wrote" works.
+pub async fn posts(
+    app: &App,
+    _me: &Member,
+    q: &str,
+    f: Filters,
+    page: i64,
+) -> Result<(Vec<Hit>, bool)> {
+    let offset = page.max(0) * PAGE;
+    let mut hits: Vec<Hit> = match fts_query(q) {
+        Some(query) => {
+            let sql = if f.newest {
+                concat!(
+                    hit_cols!(),
+                    "snippet(posts_fts, 0, char(2), char(3), '…', 24) AS snippet
+                     FROM posts_fts JOIN posts p ON p.id = posts_fts.rowid",
+                    hit_from!(),
+                    " AND posts_fts MATCH ? ORDER BY p.seq DESC LIMIT ? OFFSET ?"
+                )
+            } else {
+                concat!(
+                    hit_cols!(),
+                    "snippet(posts_fts, 0, char(2), char(3), '…', 24) AS snippet
+                     FROM posts_fts JOIN posts p ON p.id = posts_fts.rowid",
+                    hit_from!(),
+                    " AND posts_fts MATCH ? ORDER BY bm25(posts_fts), p.seq DESC LIMIT ? OFFSET ?"
+                )
+            };
+            sqlx::query_as(sql)
+                .bind(f.board_id)
+                .bind(f.board_id)
+                .bind(f.author_id)
+                .bind(f.author_id)
+                .bind(query)
+                .bind(PAGE + 1)
+                .bind(offset)
+                .fetch_all(&app.db)
+                .await?
+        }
+        None if f.any() => {
+            sqlx::query_as(concat!(
+                hit_cols!(),
+                "substr(p.body_md, 1, 240) AS snippet FROM posts p",
+                hit_from!(),
+                " ORDER BY p.seq DESC LIMIT ? OFFSET ?"
+            ))
+            .bind(f.board_id)
+            .bind(f.board_id)
+            .bind(f.author_id)
+            .bind(f.author_id)
+            .bind(PAGE + 1)
+            .bind(offset)
+            .fetch_all(&app.db)
+            .await?
+        }
+        None => return Ok((Vec::new(), false)),
+    };
     let more = hits.len() as i64 > PAGE;
     hits.truncate(PAGE as usize);
     Ok((hits, more))
 }
 
-/// Delivered threads whose title contains `q`.
-pub async fn titles(app: &App, q: &str) -> Result<Vec<TitleHit>> {
-    if q.trim().is_empty() {
+/// Delivered threads whose title contains `q`, on the chosen board. An
+/// author filter leaves titles out: a title isn't anyone's post.
+pub async fn titles(app: &App, q: &str, f: Filters) -> Result<Vec<TitleHit>> {
+    if q.trim().is_empty() || f.author_id != 0 {
         return Ok(Vec::new());
     }
     Ok(sqlx::query_as(
         "SELECT t.id AS thread_id, t.title, b.name AS board_name
          FROM threads t JOIN boards b ON b.id = t.board_id
          WHERE t.last_delivered_at IS NOT NULL AND t.title LIKE ? ESCAPE '\\'
+           AND (? = 0 OR t.board_id = ?)
          ORDER BY t.last_delivered_at DESC LIMIT 10",
     )
     .bind(like_pattern(q))
+    .bind(f.board_id)
+    .bind(f.board_id)
     .fetch_all(&app.db)
     .await?)
 }

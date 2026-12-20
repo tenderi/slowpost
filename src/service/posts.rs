@@ -875,6 +875,9 @@ pub async fn round_next(
 pub struct ThreadRow {
     pub thread: Thread,
     pub started_by: String,
+    /// When the opening post was delivered; None until it is. Not the
+    /// thread's created_at, which is when its first draft was saved.
+    pub started_at: Option<String>,
     pub last_author: Option<String>,
     pub unread: bool,
     /// "muted", "followed" or "normal".
@@ -913,6 +916,14 @@ pub async fn board_threads(
                 .bind(t.created_by)
                 .fetch_one(&app.db)
                 .await?;
+        let started_at: Option<String> = sqlx::query_scalar(
+            "SELECT delivered_at FROM posts
+             WHERE thread_id = ? AND seq IS NOT NULL ORDER BY seq LIMIT 1",
+        )
+        .bind(t.id)
+        .fetch_optional(&app.db)
+        .await?
+        .flatten();
         let last_author: Option<String> = sqlx::query_scalar(
             "SELECT m.display_name FROM posts p JOIN members m ON m.id = p.author_id
              WHERE p.thread_id = ? AND p.seq IS NOT NULL ORDER BY p.seq DESC LIMIT 1",
@@ -936,6 +947,7 @@ pub async fn board_threads(
         out.push(ThreadRow {
             thread: t,
             started_by,
+            started_at,
             last_author,
             unread,
             pref,

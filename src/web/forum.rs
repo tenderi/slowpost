@@ -149,7 +149,10 @@ fn thread_table(
     rows: &[posts::ThreadRow],
     drafts: &std::collections::HashMap<i64, posts::Post>,
 ) -> Html {
-    let when = |at: &str| layout::when(crate::db::parse_ts(at), cx.now, cx.tz());
+    let when = |at: &str| {
+        let t = crate::db::parse_ts(at);
+        html! { time datetime=(crate::db::ts(t)) { (layout::when(t, cx.now, cx.tz())) } }
+    };
     html! {
         table.forum-index.thread-list {
             caption.visually-hidden { (t("Threads")) }
@@ -179,7 +182,11 @@ fn thread_table(
                             }
                         }
                     }
-                    td.small { (r.started_by) br; span.muted { (when(&r.thread.created_at)) } }
+                    td.small {
+                        (r.started_by) br;
+                        // The author's own unpublished thread shows when they started it.
+                        span.muted { (when(r.started_at.as_deref().unwrap_or(&r.thread.created_at))) }
+                    }
                     td.small {
                         @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
                             (a) br; span.muted { (when(at)) }

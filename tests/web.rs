@@ -2343,3 +2343,45 @@ async fn the_classic_layout_is_a_choice_with_the_same_destinations() {
     assert_eq!(thread.status, StatusCode::OK);
     assert!(thread.body.contains("<body class=\"classic\""));
 }
+
+#[tokio::test]
+async fn classic_boards_date_a_thread_by_its_delivery_not_its_draft() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let board = h.board(&admin, "Kitchen").await;
+    sqlx::query("UPDATE members SET layout = 'classic' WHERE id = ?")
+        .bind(admin.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let monday = hel(2026, 12, 14, 9, 0);
+    let friday = hel(2026, 12, 18, 18, 0);
+    let saturday = hel(2026, 12, 19, 10, 0);
+    h.set(monday);
+    let (thread, post) = posts::new_thread(&h.app, &anna, board.id, "Soup", "Draft", false, monday)
+        .await
+        .unwrap();
+    h.set(friday);
+    posts::send(&h.app, &anna, post.id, friday).await.unwrap();
+    h.deliver().await;
+    h.set(saturday);
+    posts::reply_now(&h.app, &admin, thread.id, "Yes!", saturday)
+        .await
+        .unwrap();
+    h.deliver().await;
+    h.set(hel(2026, 12, 28, 12, 0));
+    let page = send(&h, get("/b/kitchen", Some(&ca))).await.body;
+    let row = &page[page.find("thread-list").expect("classic table")..];
+    let stamp = |t: chrono::DateTime<chrono::Utc>| format!("datetime=\"{}\"", slowpost::db::ts(t));
+    assert!(
+        row.contains(&stamp(friday)),
+        "started: when it was delivered"
+    );
+    assert!(row.contains(&stamp(saturday)), "latest: the reply");
+    assert!(
+        !row.contains(&stamp(monday)),
+        "the draft's date stays private"
+    );
+}

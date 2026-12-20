@@ -163,6 +163,16 @@ CREATE TABLE thread_prefs (
   PRIMARY KEY (member_id, thread_id)
 );
 
+-- Each time a member was away: posts delivered in [started_at, until) are
+-- never emailed to them. Kept until both the member's digest cursor and the
+-- follow cursor have passed `until`, so a second absence can't undo a first.
+CREATE TABLE away_spans (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  until TEXT NOT NULL,
+  PRIMARY KEY (member_id, started_at)
+);
+
 -- Capabilities that ride in email: a member's reply address for a thread,
 -- their new-thread address for a board, and their unsubscribe link. Kept in
 -- the clear so the same address can be put in every email.

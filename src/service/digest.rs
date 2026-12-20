@@ -161,22 +161,8 @@ async fn render(
 }
 
 /// The digest for one member, if they have anything unread, and the seq it
-/// covers up to.
-/// The member's last time away, as delivery times to leave out of email
-/// (from inclusive, to exclusive). It stays after they're back, so a digest
-/// or follow run after their return still skips what came meanwhile. Never
-/// away: an empty interval.
-fn away_from(m: &Member) -> &str {
-    m.away_since.as_deref().unwrap_or("")
-}
-
-fn away_to(m: &Member) -> &str {
-    match (&m.away_since, &m.away_until) {
-        (Some(_), Some(u)) => u,
-        _ => "",
-    }
-}
-
+/// covers up to. Leaves out posts delivered while they were away
+/// (`away_spans`), however long ago they came back.
 pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>, i64)> {
     let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
         .fetch_one(&app.db)
@@ -192,7 +178,8 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
            AND p.seq > COALESCE(rm.last_read_seq, ?)
            AND NOT EXISTS (SELECT 1 FROM thread_prefs tp
                            WHERE tp.thread_id = p.thread_id AND tp.member_id = ?)
-           AND NOT (p.delivered_at >= ? AND p.delivered_at < ?)
+           AND NOT EXISTS (SELECT 1 FROM away_spans a WHERE a.member_id = ?
+                           AND p.delivered_at >= a.started_at AND p.delivered_at < a.until)
          ORDER BY p.seq",
     )
     .bind(m.id)
@@ -201,8 +188,7 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
     .bind(m.id)
     .bind(m.joined_seq)
     .bind(m.id)
-    .bind(away_from(m))
-    .bind(away_to(m))
+    .bind(m.id)
     .fetch_all(&app.db)
     .await?;
     if rows.is_empty() {
@@ -286,6 +272,17 @@ pub async fn send_all(app: &App, at: DateTime<Utc>) -> Result<usize> {
             .bind(m.id)
             .execute(&app.db)
             .await?;
+        // A time away both cursors have passed can't match any later email.
+        sqlx::query(concat!(
+            "DELETE FROM away_spans WHERE member_id = ?1",
+            " AND until <= COALESCE((SELECT p.delivered_at FROM posts p, members m",
+            "   WHERE m.id = ?1 AND p.seq = m.last_digest_seq), '')",
+            " AND until <= COALESCE((SELECT p.delivered_at FROM posts p, settings s",
+            "   WHERE s.key = 'state.last_follow_seq' AND p.seq = CAST(s.value AS INTEGER)), '')"
+        ))
+        .bind(m.id)
+        .execute(&app.db)
+        .await?;
     }
     Ok(sent)
 }
@@ -345,15 +342,15 @@ pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
              JOIN members a ON a.id = p.author_id
              WHERE p.status = 'delivered' AND p.seq > ? AND p.seq <= ? AND p.author_id != ?
                AND p.seq > tp.since_seq
-               AND NOT (p.delivered_at >= ? AND p.delivered_at < ?)
+               AND NOT EXISTS (SELECT 1 FROM away_spans a WHERE a.member_id = ?
+                               AND p.delivered_at >= a.started_at AND p.delivered_at < a.until)
              ORDER BY p.seq LIMIT ?",
         )
         .bind(m.id)
         .bind(since)
         .bind(max_seq)
         .bind(m.id)
-        .bind(away_from(&m))
-        .bind(away_to(&m))
+        .bind(m.id)
         .bind(MAX_POSTS as i64)
         .fetch_all(&app.db)
         .await?;

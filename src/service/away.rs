@@ -39,31 +39,50 @@ pub async fn set(app: &App, me: &Member, back_on: NaiveDate, now: DateTime<Utc>)
     if back_on > today + Duration::days(MAX_DAYS) {
         return invalid("You can be away for a year at most.");
     }
-    let (since, since_seq) = if me.is_away(now) {
-        (me.away_since.clone(), me.away_since_seq)
-    } else {
-        (Some(ts(now)), Some(newest_seq(app).await?))
+    let (since, since_seq) = match (&me.away_since, me.is_away(now)) {
+        (Some(since), true) => (since.clone(), me.away_since_seq),
+        _ => (ts(now), Some(newest_seq(app).await?)),
     };
+    let until = ts(start_of(app, back_on));
+    let mut tx = app.db.begin().await?;
     sqlx::query(
         "UPDATE members SET away_until = ?, away_since = ?, away_since_seq = ? WHERE id = ?",
     )
-    .bind(ts(start_of(app, back_on)))
-    .bind(since)
+    .bind(&until)
+    .bind(&since)
     .bind(since_seq)
     .bind(me.id)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query(
+        "INSERT INTO away_spans (member_id, started_at, until) VALUES (?, ?, ?)
+         ON CONFLICT (member_id, started_at) DO UPDATE SET until = excluded.until",
+    )
+    .bind(me.id)
+    .bind(&since)
+    .bind(&until)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// Back early. The summary waits on Home.
 pub async fn back(app: &App, me: &Member, now: DateTime<Utc>) -> Result<()> {
-    if me.is_away(now) {
+    if let (true, Some(since)) = (me.is_away(now), &me.away_since) {
+        let mut tx = app.db.begin().await?;
         sqlx::query("UPDATE members SET away_until = ? WHERE id = ?")
             .bind(ts(now))
             .bind(me.id)
-            .execute(&app.db)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("UPDATE away_spans SET until = ? WHERE member_id = ? AND started_at = ?")
+            .bind(ts(now))
+            .bind(me.id)
+            .bind(since)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     Ok(())
 }

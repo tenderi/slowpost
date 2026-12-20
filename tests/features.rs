@@ -1318,3 +1318,76 @@ async fn the_summary_links_to_the_first_post_it_counts() {
     assert_eq!((s.posts, s.top[0].posts), (1, 1));
     assert_eq!(s.top[0].first_post_id, kept.id);
 }
+
+#[tokio::test]
+async fn a_second_time_away_keeps_the_first_out_of_a_weekly_digest() {
+    use chrono::NaiveDate;
+    use slowpost::service::{away, settings};
+    let h = h_mail().await;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    sqlx::query("UPDATE members SET digest = 'weekly' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    posts::thread_page(&h.app, &anna, t.id).await.unwrap();
+    let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    // Away Tuesday to Wednesday, and again Thursday to Friday.
+    h.set(hel(2026, 12, 22, 9, 0));
+    away::set(&h.app, &h.reload(&anna).await, day(23), h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 22, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "First absence", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 23, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "In between", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 24, 9, 0));
+    away::set(&h.app, &h.reload(&anna).await, day(25), h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 24, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Second absence", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 26, 12, 0));
+    posts::reply_now(&h.app, &admin, t.id, "Saturday", h.now())
+        .await
+        .unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.mail.take();
+    // Monday's weekly digest.
+    h.set(hel(2026, 12, 28, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    let mail = h.mail.take();
+    let to_anna: Vec<_> = mail.iter().filter(|e| e.to == anna.email).collect();
+    assert_eq!(to_anna.len(), 1);
+    let text = &to_anna[0].text;
+    assert!(
+        text.contains("In between") && text.contains("Saturday"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("First absence") && !text.contains("Second absence"),
+        "{text}"
+    );
+    let unread = posts::unread(&h.app, &anna).await.unwrap();
+    assert_eq!(unread[0].new_posts, 4);
+    // Both cursors are past both absences now: nothing left to keep.
+    let spans: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM away_spans")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(spans, 0);
+}

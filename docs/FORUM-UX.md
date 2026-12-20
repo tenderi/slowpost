@@ -218,8 +218,8 @@ gap. Verify the divider and first line together with scripting off.
 
 A speculative fetch should never consume unread posts. Test a normal GET
 alongside requests marked `Sec-Purpose: prefetch` and `prefetch;prerender`.
-Slowpost emits no speculation rules. When a browser sends a `Sec-Purpose`
-header containing the `prefetch` token, return an empty 403 response with
+Slowpost emits no speculation rules. For both thread and post links, when
+`Sec-Purpose` or `Purpose` contains the `prefetch` token, return an empty 403 with
 `Cache-Control: no-store` before marking the thread read. Verify in a
 browser that an abandoned fetch leaves the thread unread and a subsequent
 click loads the thread and marks it read. An unmarked fetch looks like

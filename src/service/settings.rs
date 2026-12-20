@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub const DEFAULT_ABOUT: &str = "\
 This is a small forum for friends, built for slow conversation.
 
-- **Posts arrive in batches.** What you send is delivered at the next delivery time, together with everyone else's. There is no need to answer at once.
+- **No hurry.** There's no need to answer at once. Write when you have something to say.
 - **Everyone here was invited by someone who knows them.** Invite only people you know.
 - **Write in your own words.** Please don't post text written by AI. Nothing checks this; we trust each other.
 - **No likes, no counts, no feed.** A reply is the only reaction.
@@ -19,7 +19,7 @@ This is a small forum for friends, built for slow conversation.
 pub const DEFAULT_ABOUT_FI: &str = "\
 Tämä on pieni foorumi ystäville, tehty hitaalle keskustelulle.
 
-- **Viestit saapuvat erissä.** Lähettämäsi viesti jaetaan seuraavana jakoaikana yhdessä muiden kanssa. Vastaamisella ei ole kiire.
+- **Ei kiirettä.** Vastata ei tarvitse heti. Kirjoita, kun sinulla on sanottavaa.
 - **Jokainen täällä on jonkun tuttunsa kutsuma.** Kutsu vain ihmisiä, jotka tunnet.
 - **Kirjoita omin sanoin.** Älä julkaise tekoälyn kirjoittamaa tekstiä. Mikään ei valvo tätä; luotamme toisiimme.
 - **Ei tykkäyksiä, ei laskureita, ei syötettä.** Vastaus on ainoa reaktio.
@@ -28,8 +28,12 @@ Tämä on pieni foorumi ystäville, tehty hitaalle keskustelulle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub instance_name: String,
-    pub about_md: String,
+    /// The About text in each language; an empty one shows the other.
+    pub about_fi: String,
+    pub about_en: String,
     pub slots: Vec<NaiveTime>,
+    /// Deliver posts in batches at `slots`; otherwise each appears at once.
+    pub batched: bool,
     pub hold_minutes: i64,
     pub digest_time: NaiveTime,
     pub max_upload_mb: i64,
@@ -48,8 +52,10 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             instance_name: "Slowpost".into(),
-            about_md: DEFAULT_ABOUT.trim().into(),
+            about_fi: DEFAULT_ABOUT_FI.trim().into(),
+            about_en: DEFAULT_ABOUT.trim().into(),
             slots: schedule::parse_slots("07:00, 18:00").expect("valid default"),
+            batched: false,
             hold_minutes: 30,
             digest_time: schedule::parse_time("07:00").expect("valid default"),
             max_upload_mb: 20,
@@ -57,7 +63,7 @@ impl Default for Settings {
             storage_quota_mb: 0,
             posts_per_thread_per_day: 0,
             invite_quota: 0,
-            language: crate::i18n::Lang::En,
+            language: crate::i18n::Lang::Fi,
         }
     }
 }
@@ -70,9 +76,14 @@ impl Settings {
     fn to_pairs(&self) -> Vec<(&'static str, String)> {
         vec![
             ("instance_name", self.instance_name.clone()),
-            ("about_md", self.about_md.clone()),
+            ("about_fi", self.about_fi.clone()),
+            ("about_en", self.about_en.clone()),
             ("delivery_slots", schedule::format_slots(&self.slots)),
             ("hold_minutes", self.hold_minutes.to_string()),
+            (
+                "delivery",
+                if self.batched { "batches" } else { "instant" }.to_string(),
+            ),
             ("digest_time", self.digest_time.format("%H:%M").to_string()),
             ("max_upload_mb", self.max_upload_mb.to_string()),
             ("max_full_quality_mb", self.max_full_quality_mb.to_string()),
@@ -86,16 +97,18 @@ impl Settings {
         ]
     }
 
-    /// The About text; an untouched default comes in the reader's language.
-    pub fn about(&self, lang: crate::i18n::Lang) -> &str {
-        if lang == crate::i18n::Lang::Fi
-            && (self.about_md == DEFAULT_ABOUT.trim() || self.about_md == DEFAULT_ABOUT_FI.trim())
-        {
-            DEFAULT_ABOUT_FI.trim()
-        } else if self.about_md == DEFAULT_ABOUT_FI.trim() {
-            DEFAULT_ABOUT.trim()
+    /// The About text in `lang`, or in the other language if that is empty,
+    /// with the language it is in.
+    pub fn about(&self, lang: crate::i18n::Lang) -> (crate::i18n::Lang, &str) {
+        use crate::i18n::Lang;
+        let (mine, other, other_lang) = match lang {
+            Lang::Fi => (&self.about_fi, &self.about_en, Lang::En),
+            Lang::En => (&self.about_en, &self.about_fi, Lang::Fi),
+        };
+        if mine.is_empty() {
+            (other_lang, other)
         } else {
-            &self.about_md
+            (lang, mine)
         }
     }
 
@@ -121,11 +134,21 @@ impl Settings {
         };
         Ok(Settings {
             instance_name: name,
-            about_md: m
-                .get("about_md")
+            // A missing key keeps the default; an emptied one stays empty.
+            about_fi: m
+                .get("about_fi")
                 .map(|s| s.replace("\r\n", "\n").trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(d.about_md),
+                .unwrap_or(d.about_fi),
+            about_en: m
+                .get("about_en")
+                .map(|s| s.replace("\r\n", "\n").trim().to_string())
+                .unwrap_or(d.about_en),
+            batched: match get("delivery") {
+                None => d.batched,
+                Some("batches") => true,
+                Some("instant") => false,
+                Some(_) => return Err("Choose instant or batched delivery.".into()),
+            },
             slots: match get("delivery_slots") {
                 None => d.slots,
                 Some(v) => schedule::parse_slots(v)?,
@@ -244,14 +267,19 @@ mod tests {
             ("delivery_slots", "20:00"),
             ("hold_minutes", "60"),
             ("posts_per_thread_per_day", "1"),
-            ("about_md", "\r\n"),
+            ("about_en", "\r\n"),
         ]))
         .unwrap();
         assert_eq!(s.instance_name, "Our place");
         assert_eq!(schedule::format_slots(&s.slots), "20:00");
         assert_eq!(s.hold_minutes, 60);
         assert_eq!(s.posts_per_thread_per_day, 1);
-        assert_eq!(s.about_md, DEFAULT_ABOUT.trim());
+        assert_eq!(s.about_en, "");
+        use crate::i18n::Lang;
+        assert_eq!(s.about(Lang::En), (Lang::Fi, DEFAULT_ABOUT_FI.trim()));
+        assert_eq!(s.about(Lang::Fi), (Lang::Fi, DEFAULT_ABOUT_FI.trim()));
+        let d = Settings::default();
+        assert_eq!(d.about(Lang::En), (Lang::En, DEFAULT_ABOUT.trim()));
         assert!(Settings::from_map(&map(&[("hold_minutes", "-1")])).is_err());
         assert!(Settings::from_map(&map(&[("max_upload_mb", "lots")])).is_err());
         assert!(Settings::from_map(&map(&[("delivery_slots", "nope")])).is_err());

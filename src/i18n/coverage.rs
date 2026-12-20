@@ -24,7 +24,13 @@ const MARKERS: &[&str] = &[
 ];
 
 /// Literals that sit behind a marker but are not text for people.
-const NOT_TEXT: &[&str] = &["", "delivered", "noopener noreferrer nofollow"];
+const NOT_TEXT: &[&str] = &[
+    "",
+    "delivered",
+    "noopener noreferrer nofollow",
+    "batches",
+    "instant",
+];
 
 /// Markers whose string may come after a line break (rustfmt's doing).
 const LOOSE: &[&str] = &[

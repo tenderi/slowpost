@@ -187,18 +187,30 @@ pub async fn process(app: &App, raw: &[u8], now: DateTime<Utc>) -> Result<Outcom
     let l = member.lang(s.language);
     match result {
         Ok((p, eta, title)) => {
-            let when = crate::i18n::slot(l, eta, now, app.cfg.tz);
-            tell(
-                app,
-                &member.email,
-                &trf(l, "Received: {}", &[&title]),
+            let text = if s.batched {
+                let when = crate::i18n::slot(l, eta, now, app.cfg.tz);
                 trf(
                     l,
                     "Your post in \"{}\" on {} arrived. It will be delivered {}.\nUntil then you can edit or withdraw it: {}\n",
-                    &[&title, &s.instance_name, &when, &app.cfg.url(&format!("/p/{}/edit", p.id))],
-                ),
-            )
-            .await;
+                    &[
+                        &title,
+                        &s.instance_name,
+                        &when,
+                        &app.cfg.url(&format!("/p/{}/edit", p.id)),
+                    ],
+                )
+            } else {
+                trf(
+                    l,
+                    "Your post in \"{}\" is on {} now:\n{}\n\nYou can edit it there.\n",
+                    &[
+                        &title,
+                        &s.instance_name,
+                        &app.cfg.url(&format!("/t/{}#p-{}", p.thread_id, p.id)),
+                    ],
+                )
+            };
+            tell(app, &member.email, &trf(l, "Received: {}", &[&title]), text).await;
             Ok(Outcome::Posted { post_id: p.id })
         }
         Err(AppError::Invalid(reason)) | Err(AppError::Forbidden(reason)) => {

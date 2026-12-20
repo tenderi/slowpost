@@ -316,11 +316,17 @@ async fn about(
     let slots = crate::domain::schedule::format_slots(&cx.settings.slots);
     let body = html! {
         h1 { (tf("About {}", &[&cx.settings.instance_name])) }
-        div.body.about { (layout::render_body(cx.settings.about(i18n::current()))) }
+        @let (about_lang, about) = cx.settings.about(i18n::current());
+        div.body.about lang=(about_lang.code()) { (layout::render_body(about)) }
         h2 { (t("How this forum works")) }
         ul {
-            li { (tf("Posts are delivered at {} ({}). A post sent less than {} minutes before a delivery time waits for the next one.", &[&slots, &cx.tz().name(), &cx.settings.hold_minutes])) }
-            li { (t("Until it's delivered, you can edit or withdraw what you sent.")) }
+            @if cx.settings.batched {
+                li { (tf("Posts are delivered at {} ({}). A post sent less than {} minutes before a delivery time waits for the next one.", &[&slots, &cx.tz().name(), &cx.settings.hold_minutes])) }
+                li { (t("Until it's delivered, you can edit or withdraw what you sent.")) }
+            } @else {
+                li { (t("Posts appear as soon as they're sent.")) }
+                li { (t("You can edit your own posts afterwards. Changes after the first five minutes are marked as edited.")) }
+            }
             li { (tf("The digest email goes out at {}; choose daily, weekly or none on your profile.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
             li { (t("Location data is removed from every photo you upload.")) }
             li { (t("Nothing here is visible without signing in, and search engines are asked to stay out.")) }

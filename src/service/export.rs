@@ -136,7 +136,7 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             m.display_name, s.instance_name
         ),
         Scope::Everything => format!(
-            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.md\n",
+            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.fi.md, about.en.md\n",
             s.instance_name
         ),
     };
@@ -174,7 +174,8 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
                 ));
             }
             files.push(("members.csv".into(), csv));
-            files.push(("about.md".into(), s.about_md.clone()));
+            files.push(("about.fi.md".into(), s.about_fi.clone()));
+            files.push(("about.en.md".into(), s.about_en.clone()));
         }
     }
 

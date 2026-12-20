@@ -3,7 +3,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{H, h, h_mail, hel};
+use common::{H, h, h_instant, h_mail, hel};
 use slowpost::service::members::Member;
 use slowpost::service::prefs::{self, Mode};
 use slowpost::service::{
@@ -775,4 +775,142 @@ async fn emails_are_written_in_the_recipients_language() {
         sent[1].subject
     );
     assert!(members::set_language(&h.app, &anna, "sv").await.is_err());
+}
+
+#[tokio::test]
+async fn without_batches_posts_appear_at_once() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (t, p) = posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Hei",
+        "Heti näkyvissä",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let p = posts::get_post(&h.app, p.id).await.unwrap();
+    assert_eq!(p.status, "delivered");
+    assert_eq!(posts::delivery_eta(&h.app, h.now()).await.unwrap(), h.now());
+    let unread = posts::unread(&h.app, &admin).await.unwrap();
+    assert_eq!(unread.len(), 1, "the admin sees it straight away");
+
+    // A reply, sent from a draft.
+    posts::save_reply(&h.app, &admin, t.id, "Vastaus", h.now())
+        .await
+        .unwrap();
+    let d = posts::reply_draft(&h.app, &admin, t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let eta = posts::send(&h.app, &admin, d.id, h.now()).await.unwrap();
+    assert_eq!(eta, h.now());
+    assert_eq!(
+        posts::get_post(&h.app, d.id).await.unwrap().status,
+        "delivered"
+    );
+
+    // And one by email.
+    let (r, _) = posts::reply_now(&h.app, &anna, t.id, "Sähköpostilla", h.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        posts::get_post(&h.app, r.id).await.unwrap().status,
+        "delivered"
+    );
+}
+
+#[tokio::test]
+async fn switching_to_instant_delivers_what_was_waiting() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, board.id, "T", "waiting", true, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.deliver().await, 0, "batched: it waits for its slot");
+    let mut s = slowpost::service::settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    slowpost::service::settings::save(&h.app, &s).await.unwrap();
+    assert_eq!(h.deliver().await, 1);
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "delivered"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_to_my_own_thread_is_not_a_new_thread() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Sauna?",
+        "Perjantaina",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    posts::reply_now(&h.app, &anna, t.id, "Mukana!", h.now())
+        .await
+        .unwrap();
+    let u = posts::unread(&h.app, &admin).await.unwrap();
+    assert_eq!(u.len(), 1);
+    assert!(!u[0].is_new_thread);
+    assert_eq!(u[0].first_unread.post.body_md, "Mukana!");
+}
+
+#[tokio::test]
+async fn search_keeps_finnish_letters_apart() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "Yleinen").await;
+    posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Sää",
+        "Huomenna on kaunis sää.",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Lupa",
+        "Saa tulla mukaan.",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let titles = |q: &'static str| {
+        let h = &h;
+        let admin = &admin;
+        async move {
+            search::posts(&h.app, admin, q, 0)
+                .await
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|x| x.thread_title)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(titles("sää").await, ["Sää"]);
+    assert_eq!(titles("SÄÄ").await, ["Sää"], "capitals still match");
+    assert_eq!(titles("saa").await, ["Lupa"]);
 }

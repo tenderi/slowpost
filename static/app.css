@@ -19,10 +19,10 @@
 body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--accent); }
 body { min-width: 960px; }
-header.top { display: flex; gap: 6px 24px; align-items: center; padding: 10px 28px; background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+header.top { display: flex; gap: 6px 24px; align-items: center; padding: 10px clamp(20px, 2vw, 40px); background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 header.top .brand { font-family: var(--serif); font-weight: 700; font-size: 20px; text-decoration: none; color: var(--text); }
 header.top nav { display: flex; gap: 4px 20px; flex: 1; }
-header.top form.search { width: 300px; }
+header.top form.search { width: clamp(260px, 22vw, 440px); }
 header.top form.search input { padding: 6px 11px; font-size: 15px; }
 header.top .me a { display: inline-flex; gap: 8px; align-items: center; }
 .count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 12px; font-weight: 700; text-align: center; line-height: 19px; vertical-align: 1px; }
@@ -30,7 +30,8 @@ header.top .me a { display: inline-flex; gap: 8px; align-items: center; }
 header.top nav a, header.top .me a { text-decoration: none; color: var(--muted); }
 header.top nav a.on, header.top nav a:hover, header.top .me a.on { color: var(--text); }
 header.top .me { display: flex; gap: 12px; align-items: center; font-size: 15px; }
-div.shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 40px; max-width: 1240px; margin: 0 auto; padding: 0 28px; }
+/* The whole window: the sidebar scales a little, the main column takes the rest. */
+div.shell { display: grid; grid-template-columns: clamp(210px, 15vw, 300px) minmax(0, 1fr); gap: clamp(24px, 2.4vw, 48px); padding: 0 clamp(20px, 2vw, 40px); }
 aside.side { position: sticky; top: 62px; align-self: start; padding: 28px 0; max-height: calc(100vh - 62px); overflow-y: auto; overflow-x: hidden; font-size: 15px; }
 aside.side section { margin-bottom: 26px; }
 aside.side h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 8px; }
@@ -42,9 +43,9 @@ ul.side-boards li.on { background: var(--chip); font-weight: 600; }
 .big-time { font-family: var(--serif); font-size: 22px; margin: 0; }
 aside.side p { margin: 2px 0; }
 kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface); color: var(--text); }
-main { max-width: 880px; width: 100%; padding: 28px 0 64px; }
-main:has(form.compose) { max-width: none; }
+main { min-width: 0; width: 100%; padding: 28px 0 64px; }
 body.bare main { margin: 0 auto; padding: 24px 18px 64px; }
+body.bare .corner { position: absolute; top: 14px; right: 22px; font-size: 15px; }
 body.bare main.narrow { max-width: 480px; padding-top: 12vh; }
 main.narrow { max-width: 480px; padding-top: 12vh; }
 footer.bottom { text-align: center; padding: 20px; font-size: 14px; }
@@ -54,6 +55,8 @@ h2 { font-family: var(--serif); font-size: 22px; margin: 32px 0 10px; font-weigh
 .muted { color: var(--muted); } .small { font-size: 14px; } .big { font-size: 22px; }
 .grow { flex: 1; }
 .row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.row.top { align-items: flex-start; }
+.row.top > label { min-width: 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px; margin: 12px 0; }
 .card h2 { margin: 2px 0 4px; font-size: 21px; }
 .card h2 a { color: var(--text); text-decoration: none; }
@@ -73,6 +76,9 @@ ul.boards li, ul.threads li, ul.queue li { padding: 12px 0; border-bottom: 1px s
 ul.boards a.name, ul.threads a.title { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
 ul.threads li.unread a.title { font-weight: 700; }
 ul.members li { display: flex; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+/* Lists of short items use the width in columns. */
+div.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 0 18px; }
+ul.boards, ul.members { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); column-gap: 36px; }
 ul.members .bio { margin: 6px 0 0; white-space: pre-line; }
 ul.tree li { padding: 8px 0; border-bottom: 1px solid var(--line); }
 ul.tree li.depth1 { padding-left: 24px; } ul.tree li.depth2 { padding-left: 48px; } ul.tree li.depth3 { padding-left: 72px; }
@@ -92,7 +98,7 @@ nav.tabs a.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 .post.waiting { background: var(--waiting); border-style: dashed; }
 .post.deleted { padding: 8px 18px; background: transparent; border-style: dotted; }
 .post.deleted p { margin: 0; font-size: 14px; }
-.body { font-family: var(--serif); font-size: 18px; overflow-wrap: anywhere; }
+.body { font-family: var(--serif); font-size: clamp(17px, 0.3vw + 13px, 21px); line-height: 1.6; overflow-wrap: break-word; hyphens: auto; }
 .body p { margin: 0 0 12px; }
 .body blockquote { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--line); color: var(--muted); }
 .body pre { background: var(--chip); padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 14px; }
@@ -183,3 +189,6 @@ ul.passkeys { list-style: none; padding: 0; margin: 0 0 12px; }
 ul.passkeys li { padding: 8px 0; border-bottom: 1px solid var(--line); }
 ul.passkeys input[type=text] { width: 240px; padding: 5px 9px; }
 .passkey-add input[type=text] { width: 280px; }
+/* Short values don't need the whole width. */
+input[type=number], input[name=digest_time], input[name=delivery_slots] { max-width: 320px; }
+fieldset:has(input[name=delivery][value=instant]:checked) .batch-settings { opacity: 0.55; }

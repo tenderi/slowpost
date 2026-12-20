@@ -56,10 +56,10 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         @if unread.is_empty() {
             div.caught-up {
                 p.big { (t("You're all caught up.")) }
-                p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[&next])) }
+                @if let Some(next) = &next { p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[next])) } }
             }
         } @else {
-            @for u in &unread {
+            div.cards { @for u in &unread {
                 article.card.unread {
                     p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
                     h2 { a href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
@@ -76,11 +76,11 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                     }
                     p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
                 }
-            }
+            } }
             div.caught-up {
                 p { (t("That's everything. You're all caught up once you've read these.")) }
                 form method="post" action="/read-all" { button type="submit" { (t("Mark everything as read")) } }
-                p.muted.small { (tf("The next delivery is at {}.", &[&next])) }
+                @if let Some(next) = &next { p.muted.small { (tf("The next delivery is at {}.", &[next])) } }
             }
         }
         h2 { (t("Boards")) }
@@ -299,7 +299,7 @@ async fn thread(
                     action: &format!("/t/{}/reply", tp.thread.id),
                     title: None,
                     body: &reply_body,
-                    eta: Some(cx.eta_label()),
+                    eta: cx.eta_label(),
                     status: "new",
                     autosave: true,
                 }))
@@ -514,7 +514,7 @@ async fn new_thread_page(
             action: &format!("/b/{}/new", b.slug),
             title: Some(""),
             body: "",
-            eta: Some(cx.eta_label()),
+            eta: cx.eta_label(),
             status: "new",
             autosave: true,
         }))
@@ -545,7 +545,7 @@ async fn new_thread(
                 action: &action,
                 title: Some(title),
                 body,
-                eta: Some(cx.eta_label()),
+                eta: cx.eta_label(),
                 status: "new",
                 autosave: true,
             },
@@ -571,13 +571,7 @@ async fn new_thread(
         Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
         Act::Send => {
             let eta = posts::delivery_eta(&app, cx.now).await?;
-            go(
-                &format!("/t/{}", thread.id),
-                Some(&format!(
-                    "Sent. It will be delivered at {}.",
-                    layout::slot_label(eta, cx.now, cx.tz())
-                )),
-            )
+            go(&format!("/t/{}", thread.id), Some(&cx.sent_notice(eta)))
         }
         Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
             Ok(new_body) => {
@@ -626,7 +620,7 @@ async fn reply(
                     action: &action,
                     title: None,
                     body,
-                    eta: Some(cx.eta_label()),
+                    eta: cx.eta_label(),
                     status: "new",
                     autosave: false,
                 },
@@ -655,10 +649,7 @@ async fn reply(
         Act::Send => match posts::send(&app, &cx.me, draft.id, cx.now).await {
             Ok(eta) => go(
                 &format!("{back}#p-{}", draft.id),
-                Some(&format!(
-                    "Sent. It will be delivered at {}.",
-                    layout::slot_label(eta, cx.now, cx.tz())
-                )),
+                Some(&cx.sent_notice(eta)),
             ),
             Err(AppError::Invalid(m)) => go_error(&format!("{back}#reply"), &m),
             Err(e) => return Err(e.into()),
@@ -694,13 +685,14 @@ async fn edit_page(
         "waiting" => t("Edit waiting post"),
         _ => t("Edit post"),
     };
-    let eta = match p.sent_at.as_deref() {
-        Some(s) => Some(layout::slot_label(
+    let eta = match (p.status.as_str(), p.sent_at.as_deref()) {
+        ("waiting", Some(s)) => Some(layout::slot_label(
             posts::delivery_eta(&app, crate::db::parse_ts(s)).await?,
             cx.now,
             cx.tz(),
         )),
-        None => Some(cx.eta_label()),
+        ("draft", _) => cx.eta_label(),
+        _ => None,
     };
     let body = html! {
         p.small.muted {
@@ -794,10 +786,7 @@ async fn edit(
         Act::Send => match posts::send(&app, &cx.me, p.id, cx.now).await {
             Ok(eta) => go(
                 &format!("/t/{}#p-{}", p.thread_id, p.id),
-                Some(&format!(
-                    "Sent. It will be delivered at {}.",
-                    layout::slot_label(eta, cx.now, cx.tz())
-                )),
+                Some(&cx.sent_notice(eta)),
             ),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),

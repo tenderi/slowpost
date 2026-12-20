@@ -79,12 +79,25 @@ fn settings_form(s: &Settings, used: i64) -> Html {
                     @for l in Lang::ALL { option value=(l.code()) selected[s.language == l] { (l.name()) } }
                 }
             }
-            label { (t("About page")) " " span.hint { (t("Markdown; the community's norms, shown to every member")) }
-                textarea name="about_md" rows="10" { (s.about_md) } }
+            p.small.muted { (t("The About page: Markdown; the community's norms, shown to every member. If one language is left empty, its readers see the other.")) }
+            div.row.top {
+                label.grow { "Suomeksi" textarea name="about_fi" rows="10" lang="fi" { (s.about_fi) } }
+                label.grow { "In English" textarea name="about_en" rows="10" lang="en" { (s.about_en) } }
+            }
             h2 { (t("Pace")) }
-            label { (t("Delivery times")) " " span.hint { (t("1–4 a day, like 07:00, 18:00")) }
-                input type="text" name="delivery_slots" value=(schedule::format_slots(&s.slots)); }
-            (num("hold_minutes", t("Minimum hold, minutes"), t("a post sent closer than this to a delivery time waits for the next one"), s.hold_minutes))
+            fieldset {
+                legend { (t("Delivery")) }
+                label.check { input type="radio" name="delivery" value="instant" checked[!s.batched];
+                    " " (t("Instantly: a post appears as soon as it's sent")) }
+                label.check { input type="radio" name="delivery" value="batches" checked[s.batched];
+                    " " (t("In batches at set times: calmer when there is a lot to read")) }
+                div.batch-settings {
+                    label { (t("Delivery times")) " " span.hint { (t("1–4 a day, like 07:00, 18:00; used only in batches")) }
+                        input type="text" name="delivery_slots" value=(schedule::format_slots(&s.slots)); }
+                    (num("hold_minutes", t("Minimum hold, minutes"), t("a post sent closer than this to a delivery time waits for the next one"), s.hold_minutes))
+                }
+                p.small.muted { (t("Switching to instant delivers every waiting post within a minute.")) }
+            }
             label { (t("Digest time")) " " span.hint { (t("when the daily (and Monday's weekly) digest goes out")) }
                 input type="text" name="digest_time" value=(s.digest_time.format("%H:%M")); }
             (num("posts_per_thread_per_day", t("Posts per thread per day"), t("per member; 0 means no limit"), s.posts_per_thread_per_day))
@@ -126,8 +139,11 @@ async fn settings_save(
             let used = uploads::storage_used(&app, None).await?;
             // Show the form as submitted, so nothing typed is lost.
             let mut shown = cx.settings.clone();
-            if let Some(a) = form.get("about_md") {
-                shown.about_md = a.clone();
+            if let Some(a) = form.get("about_fi") {
+                shown.about_fi = a.clone();
+            }
+            if let Some(a) = form.get("about_en") {
+                shown.about_en = a.clone();
             }
             let flash = Flash {
                 notice: None,

@@ -22,6 +22,8 @@ use maud::html;
 use std::collections::HashMap;
 
 pub const COOKIE: &str = "slowpost_session";
+/// A visitor's language choice, for pages seen before signing in.
+pub const LANG_COOKIE: &str = "slowpost_lang";
 
 /// Big enough for a full-quality photo plus the form around it.
 const BODY_LIMIT: usize = 100 * 1024 * 1024;
@@ -30,6 +32,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/robots.txt", get(robots))
+        .route("/language", axum::routing::post(switch_language))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
         .merge(auth::routes())
@@ -118,7 +121,59 @@ async fn language(
             .and_then(|m| crate::i18n::Lang::parse(&m.language)),
         None => None,
     };
-    crate::i18n::scope(mine.unwrap_or(forum), next.run(req)).await
+    let chosen =
+        cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
+    let lang = mine.or(chosen).unwrap_or(forum);
+    crate::i18n::scope(lang, forum, next.run(req)).await
+}
+
+#[derive(serde::Deserialize)]
+struct LanguageForm {
+    lang: String,
+}
+
+/// The header's language button. A member's choice is saved (emails follow
+/// it); a visitor's is kept in a cookie. Back to the page it was pressed on.
+async fn switch_language(
+    axum::extract::State(app): axum::extract::State<App>,
+    headers: HeaderMap,
+    axum::extract::Form(f): axum::extract::Form<LanguageForm>,
+) -> Result<Response, WebError> {
+    let lang = crate::i18n::Lang::parse(&f.lang)
+        .ok_or_else(|| AppError::Invalid("Unknown language.".into()))?;
+    if let Some(raw) = cookie_value(&headers, COOKIE)
+        && let Some(m) = auth_svc::session(&app, &raw, app.now()).await?
+    {
+        crate::service::members::set_language(&app, &m, lang.code()).await?;
+    }
+    let secure = if app.cfg.https() { "; Secure" } else { "" };
+    let cookie = format!(
+        "{LANG_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax{secure}",
+        lang.code()
+    );
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Redirect::to(&back_path(&headers)),
+    )
+        .into_response())
+}
+
+/// The path of the same-origin page a form was sent from, or "/".
+fn back_path(headers: &HeaderMap) -> String {
+    let referer = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    // Only a path on this site: "https://host/x?y" -> "/x?y".
+    let path = referer
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or("/");
+    if path.starts_with("//") || path.starts_with("/\\") || !path.starts_with('/') {
+        "/".into()
+    } else {
+        path.into()
+    }
 }
 
 async fn cross_origin(req: Request, next: Next) -> Response {
@@ -388,11 +443,17 @@ impl Ctx {
                 queue: self.queue,
                 boards: &self.boards,
                 overview: &self.overview,
-                next_delivery: layout::slot_label(
-                    crate::domain::schedule::next_slot(self.now, &self.settings.slots, self.tz()),
-                    self.now,
-                    self.tz(),
-                ),
+                next_delivery: self.settings.batched.then(|| {
+                    layout::slot_label(
+                        crate::domain::schedule::next_slot(
+                            self.now,
+                            &self.settings.slots,
+                            self.tz(),
+                        ),
+                        self.now,
+                        self.tz(),
+                    )
+                }),
                 board_id: self.board_id,
                 search: &self.search,
             },
@@ -409,15 +470,31 @@ impl Ctx {
         }
     }
 
-    /// "18:00 today": when a post sent now would be delivered.
-    pub fn eta_label(&self) -> String {
+    /// "18:00 today": when a post sent now would be delivered. None when
+    /// posts appear at once.
+    pub fn eta_label(&self) -> Option<String> {
+        if !self.settings.batched {
+            return None;
+        }
         let eta = crate::domain::schedule::delivery_time(
             self.now,
             self.settings.hold(),
             &self.settings.slots,
             self.tz(),
         );
-        layout::slot_label(eta, self.now, self.tz())
+        Some(layout::slot_label(eta, self.now, self.tz()))
+    }
+
+    /// The notice after sending: when it will be delivered, or that it's up.
+    pub fn sent_notice(&self, eta: chrono::DateTime<chrono::Utc>) -> String {
+        if self.settings.batched {
+            crate::i18n::tf(
+                "Sent. It will be delivered at {}.",
+                &[&layout::slot_label(eta, self.now, self.tz())],
+            )
+        } else {
+            t("Posted.").to_string()
+        }
     }
 }
 

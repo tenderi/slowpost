@@ -19,8 +19,8 @@ use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
-    #[default]
     En,
+    #[default]
     Fi,
 }
 
@@ -62,17 +62,25 @@ static FI_TEMPLATES: LazyLock<Vec<(Vec<&'static str>, &'static str)>> = LazyLock
 });
 
 tokio::task_local! {
-    static CURRENT: Lang;
+    /// (the reader's language, the language posts are written in)
+    static CURRENT: (Lang, Lang);
 }
 
-/// Runs `f` with `lang` as the current language.
-pub async fn scope<F: std::future::Future>(lang: Lang, f: F) -> F::Output {
-    CURRENT.scope(lang, f).await
+/// Runs `f` with `lang` as the current language, for a forum whose posts
+/// are mostly written in `content`.
+pub async fn scope<F: std::future::Future>(lang: Lang, content: Lang, f: F) -> F::Output {
+    CURRENT.scope((lang, content), f).await
 }
 
-/// The current request's language (English outside a request).
+/// The current request's language (English, the source's, outside one).
 pub fn current() -> Lang {
-    CURRENT.try_with(|l| *l).unwrap_or_default()
+    CURRENT.try_with(|l| l.0).unwrap_or(Lang::En)
+}
+
+/// The language posts are mostly written in: the forum's language. Marked
+/// on post text and the writing box, for hyphenation and spellchecking.
+pub fn content() -> Lang {
+    CURRENT.try_with(|l| l.1).unwrap_or(Lang::En)
 }
 
 /// `en` in `lang`.
@@ -331,7 +339,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_language() {
         assert_eq!(current(), Lang::En);
-        let inside = scope(Lang::Fi, async { t("Boards") }).await;
-        assert_eq!(inside, "Alueet");
+        let inside = scope(Lang::Fi, Lang::En, async { (t("Boards"), content()) }).await;
+        assert_eq!(inside, ("Alueet", Lang::En));
     }
 }

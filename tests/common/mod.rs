@@ -33,6 +33,15 @@ pub async fn h() -> H {
     h_with(|_| {}).await
 }
 
+/// A forum whose posts appear as soon as they're sent (the default).
+pub async fn h_instant() -> H {
+    let h = h().await;
+    let mut s = slowpost::service::settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    slowpost::service::settings::save(&h.app, &s).await.unwrap();
+    h
+}
+
 /// A harness whose config has replies by email turned on.
 pub async fn h_mail() -> H {
     h_with(|c| {
@@ -67,6 +76,13 @@ pub async fn h_with(tweak: impl FnOnce(&mut Config)) -> H {
     let clock = Arc::new(Mutex::new(hel(2026, 12, 19, 12, 0)));
     let c = clock.clone();
     app.clock = Arc::new(move || *c.lock().unwrap());
+    // Most tests are about batched delivery, and read English pages.
+    let s = slowpost::service::settings::Settings {
+        batched: true,
+        language: slowpost::i18n::Lang::En,
+        ..Default::default()
+    };
+    slowpost::service::settings::save(&app, &s).await.unwrap();
     H {
         app,
         mail,

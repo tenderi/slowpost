@@ -402,7 +402,14 @@ async fn posts_arrive_at_the_next_slot_after_the_hold() {
     assert_eq!(tp.posts[0].post.body_md, "First, edited quietly");
     assert_eq!(tp.posts[0].post.seq, Some(1));
 
-    // After delivery, edits are marked.
+    // Typo fixes in the first minutes after delivery aren't marked; later
+    // edits are.
+    h.advance(Duration::minutes(4));
+    let p = posts::edit(&h.app, &anna, post.id, None, "First, fixed", h.now())
+        .await
+        .unwrap();
+    assert!(p.edited_at.is_none());
+    h.advance(Duration::minutes(2));
     let p = posts::edit(&h.app, &anna, post.id, None, "First, edited later", h.now())
         .await
         .unwrap();

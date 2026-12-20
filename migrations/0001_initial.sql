@@ -117,7 +117,7 @@ CREATE TABLE settings (
 
 -- Full-text search over post bodies (delivered posts only are shown).
 CREATE VIRTUAL TABLE posts_fts USING fts5(
-  body_md, content='posts', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+  body_md, content='posts', content_rowid='id', tokenize='unicode61 remove_diacritics 0'
 );
 CREATE TRIGGER posts_fts_ai AFTER INSERT ON posts BEGIN
   INSERT INTO posts_fts (rowid, body_md) VALUES (new.id, new.body_md);

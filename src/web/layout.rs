@@ -35,7 +35,7 @@ pub struct Frame<'a> {
     pub boards: &'a [crate::service::boards::Board],
     pub overview: &'a crate::service::posts::Overview,
     /// "18:00 today"
-    pub next_delivery: String,
+    pub next_delivery: Option<String>,
     /// The board the page is about, highlighted in the sidebar.
     pub board_id: Option<i64>,
     pub search: &'a str,
@@ -74,6 +74,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                         a href="/profile" class=[(f.active == "profile").then_some("on")] {
                             (avatar(&f.me.display_name, f.me.avatar_upload_id, "tiny")) (f.me.display_name)
                         }
+                        (language_switch())
                         form.inline method="post" action="/logout" { button.link type="submit" { (t("Sign out")) } }
                     }
                 }
@@ -92,14 +93,16 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                                 }
                             }
                         }
-                        section.delivery {
-                            h3 { (t("Next delivery")) }
-                            p.big-time { (f.next_delivery) }
-                            p.small.muted {
-                                @match f.overview.waiting_total {
-                                    0 => (t("Nothing waiting yet.")),
-                                    1 => (t("1 post waiting.")),
-                                    n => (tf("{} posts waiting.", &[&n]))
+                        @if let Some(next) = &f.next_delivery {
+                            section.delivery {
+                                h3 { (t("Next delivery")) }
+                                p.big-time { (next) }
+                                p.small.muted {
+                                    @match f.overview.waiting_total {
+                                        0 => (t("Nothing waiting yet.")),
+                                        1 => (t("1 post waiting.")),
+                                        n => (tf("{} posts waiting.", &[&n]))
+                                    }
                                 }
                             }
                         }
@@ -156,16 +159,37 @@ fn shortcuts_help() -> Html {
 }
 
 pub fn bare(title: &str, body: Html) -> Html {
-    html! {
-        (DOCTYPE)
-        html lang=(i18n::current().code()) { (head(title, "Slowpost")) body.bare data-error-text=(t("Something went wrong.")) { (body) } }
-    }
+    bare_site(title, "Slowpost", body)
 }
 
 pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
-        html lang=(i18n::current().code()) { (head(title, site)) body.bare data-error-text=(t("Something went wrong.")) { (body) } }
+        html lang=(i18n::current().code()) {
+            (head(title, site))
+            body.bare data-error-text=(t("Something went wrong.")) {
+                div.corner { (language_switch()) }
+                (body)
+            }
+        }
+    }
+}
+
+/// One button to the other language, named in that language.
+pub fn language_switch() -> Html {
+    let other = match i18n::current() {
+        i18n::Lang::Fi => i18n::Lang::En,
+        i18n::Lang::En => i18n::Lang::Fi,
+    };
+    let label = match other {
+        i18n::Lang::Fi => "Suomeksi",
+        i18n::Lang::En => "In English",
+    };
+    html! {
+        form.inline.lang method="post" action="/language" {
+            input type="hidden" name="lang" value=(other.code());
+            button.link type="submit" lang=(other.code()) { (label) }
+        }
     }
 }
 
@@ -227,7 +251,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                     span.edited title=(tf("Edited {}", &[&when(crate::db::parse_ts(e), c.now, c.tz)])) { (t("edited")) }
                 }
             }
-            div.body { (render_body(&p.body_md)) }
+            div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
             footer.actions {
                 a.quote href={"/t/" (p.thread_id) "?quote=" (p.id) "#reply"} data-quote=(p.id) { (t("Quote")) }
                 @if mine { a href={"/p/" (p.id) "/edit"} { (t("Edit")) } }
@@ -253,7 +277,7 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
                 b.author { (v.author_name) }
                 span.badge { (tf("Waiting · delivered at {}", &[&slot_label(eta, c.now, c.tz)])) }
             }
-            div.body { (render_body(&p.body_md)) }
+            div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
             footer.actions {
                 a href={"/p/" (p.id) "/edit"} { (t("Edit")) }
                 form.inline method="post" action={"/p/" (p.id) "/withdraw"} {
@@ -286,12 +310,12 @@ pub fn composer(c: &Composer<'_>) -> Html {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
             data-compose="" data-autosave=[c.autosave.then_some("on")] {
             @if let Some(title) = c.title {
-                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required; }
+                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required lang=(i18n::content().code()); }
             }
             div.editor {
                 label {
                     span { (t("Your post")) " " span.hint { (t("Markdown: *italic*, **bold**, > quote, - list, [link](https://…)")) } }
-                    textarea name="body" rows="16" { (c.body) }
+                    textarea name="body" rows="16" lang=(i18n::content().code()) spellcheck="true" { (c.body) }
                 }
                 div.preview aria-live="polite" data-label=(t("Preview")) data-empty=(t("What you write shows up here as it will look.")) {}
             }

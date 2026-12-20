@@ -897,4 +897,42 @@ pub static TABLE: &[(&str, &str)] = &[
         "What you write shows up here as it will look.",
         "Kirjoittamasi näkyy tässä sellaisena kuin se tulee näyttämään.",
     ),
+    ("Posted.", "Julkaistu."),
+    ("Delivery", "Jakelu"),
+    (
+        "Instantly: a post appears as soon as it's sent",
+        "Heti: viesti näkyy heti, kun se lähetetään",
+    ),
+    (
+        "In batches at set times: calmer when there is a lot to read",
+        "Erissä tiettyinä aikoina: rauhallisempaa, kun luettavaa on paljon",
+    ),
+    (
+        "1–4 a day, like 07:00, 18:00; used only in batches",
+        "1–4 päivässä, esim. 07:00, 18:00; vain erissä jaettaessa",
+    ),
+    (
+        "Switching to instant delivers every waiting post within a minute.",
+        "Kun vaihdat heti-jakeluun, kaikki odottavat viestit jaetaan minuutin sisällä.",
+    ),
+    (
+        "Posts appear as soon as they're sent.",
+        "Viestit näkyvät heti, kun ne lähetetään.",
+    ),
+    (
+        "You can edit your own posts afterwards. Changes after the first five minutes are marked as edited.",
+        "Voit muokata omia viestejäsi jälkikäteen. Ensimmäisten viiden minuutin jälkeiset muutokset merkitään.",
+    ),
+    (
+        "Your post in \"{}\" is on {} now:\n{}\n\nYou can edit it there.\n",
+        "Viestisi ketjuun \"{}\" on nyt foorumilla {}:\n{}\n\nVoit muokata sitä siellä.\n",
+    ),
+    (
+        "Choose instant or batched delivery.",
+        "Valitse jakelu heti tai erissä.",
+    ),
+    (
+        "The About page: Markdown; the community's norms, shown to every member. If one language is left empty, its readers see the other.",
+        "Tietoa-sivu: Markdownia; yhteisön pelisäännöt, näkyy kaikille jäsenille. Jos toisen kielen teksti jätetään tyhjäksi, sen lukijat näkevät toisen.",
+    ),
 ];

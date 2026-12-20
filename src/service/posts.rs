@@ -91,16 +91,37 @@ pub async fn first_post_id(app: &App, thread_id: i64) -> Result<Option<i64>> {
     )
 }
 
-/// When a post sent now would be delivered.
+/// When a post sent now would be delivered: at once, unless the forum
+/// delivers in batches.
 pub async fn delivery_eta(app: &App, sent_at: DateTime<Utc>) -> Result<DateTime<Utc>> {
     let s = settings::load(app).await?;
-    Ok(schedule::delivery_time(
-        sent_at,
-        s.hold(),
-        &s.slots,
-        app.cfg.tz,
-    ))
+    Ok(eta(app, &s, sent_at))
 }
+
+fn eta(app: &App, s: &settings::Settings, sent_at: DateTime<Utc>) -> DateTime<Utc> {
+    if s.batched {
+        schedule::delivery_time(sent_at, s.hold(), &s.slots, app.cfg.tz)
+    } else {
+        sent_at
+    }
+}
+
+/// Without batches, a sent post is delivered on the spot.
+async fn deliver_if_instant(
+    app: &App,
+    s: &settings::Settings,
+    post_id: i64,
+    thread_id: i64,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if !s.batched {
+        deliver_ids(app, &[(post_id, thread_id)], now).await?;
+    }
+    Ok(())
+}
+
+/// Edits this soon after delivery fix typos; they aren't marked as edits.
+pub const EDIT_GRACE: Duration = Duration::minutes(5);
 
 fn own_post(p: &Post, me: &Member) -> Result<()> {
     if p.author_id == me.id {
@@ -147,6 +168,10 @@ pub async fn new_thread(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    if send_now {
+        let s = settings::load(app).await?;
+        deliver_if_instant(app, &s, post_id, thread_id, now).await?;
+    }
     Ok((
         get_thread(app, thread_id).await?,
         get_post(app, post_id).await?,
@@ -215,7 +240,8 @@ pub async fn send(
         .await?;
     // Images uploaded and then taken out of the text go now.
     uploads::prune(app, Some(post_id)).await?;
-    Ok(schedule::delivery_time(now, s.hold(), &s.slots, app.cfg.tz))
+    deliver_if_instant(app, &s, post_id, p.thread_id, now).await?;
+    Ok(eta(app, &s, now))
 }
 
 /// Refuses a send that would break the posts-per-thread-per-day setting.
@@ -279,10 +305,8 @@ pub async fn reply_now(
     .bind(ts(now))
     .fetch_one(&app.db)
     .await?;
-    Ok((
-        get_post(app, id).await?,
-        schedule::delivery_time(now, s.hold(), &s.slots, app.cfg.tz),
-    ))
+    deliver_if_instant(app, &s, id, thread_id, now).await?;
+    Ok((get_post(app, id).await?, eta(app, &s, now)))
 }
 
 /// Edits a post's text (and the thread title, when it's the opening post of
@@ -317,7 +341,11 @@ pub async fn edit(
             .await?;
     }
     if body != p.body_md {
-        let edited = (p.status == "delivered").then(|| ts(now));
+        let fresh = p
+            .delivered_at
+            .as_deref()
+            .is_some_and(|d| now - crate::db::parse_ts(d) <= EDIT_GRACE);
+        let edited = (p.status == "delivered" && !fresh).then(|| ts(now));
         sqlx::query(
             "UPDATE posts SET body_md = ?, edited_at = COALESCE(?, edited_at) WHERE id = ?",
         )
@@ -497,7 +525,12 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
 /// and as often as you like. Returns how many posts went out.
 pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
     let s = settings::load(app).await?;
-    let cutoff = schedule::delivery_cutoff(now, s.hold(), &s.slots, app.cfg.tz);
+    // Without batches everything waiting goes (left from when there were).
+    let cutoff = if s.batched {
+        schedule::delivery_cutoff(now, s.hold(), &s.slots, app.cfg.tz)
+    } else {
+        now
+    };
     let due: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT id, thread_id FROM posts WHERE status = 'waiting' AND sent_at <= ? ORDER BY sent_at, id",
     )
@@ -701,7 +734,9 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
         .await?;
         out.push(Unread {
             board: boards::get(app, thread.board_id).await?,
-            is_new_thread: first_seq.is_some_and(|s| s > read),
+            // New to them only if the first post they haven't read opens it
+            // (their own opening post doesn't make a reply a new thread).
+            is_new_thread: first_seq.is_some_and(|s| s > read) && first.post.seq == first_seq,
             thread,
             new_posts: new.len() as i64,
             authors,

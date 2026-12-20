@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use common::{H, h, hel};
+use common::{H, h, h_instant, hel};
 use http_body_util::BodyExt;
 use slowpost::service::members::Member;
 use slowpost::service::{auth, posts};
@@ -598,7 +598,7 @@ async fn pages_render_for_members_and_admins() {
         form(
             "/admin/settings",
             Some(&ca),
-            "delivery_slots=noon&about_md=Be+kind",
+            "delivery_slots=noon&about_en=Be+kind",
         ),
     )
     .await;
@@ -609,7 +609,7 @@ async fn pages_render_for_members_and_admins() {
         form(
             "/admin/settings",
             Some(&ca),
-            "instance_name=Kaverit&delivery_slots=09%3A00&hold_minutes=10&about_md=Be+kind",
+            "instance_name=Kaverit&delivery_slots=09%3A00&hold_minutes=10&about_en=Be+kind&language=en&delivery=batches",
         ),
     )
     .await;
@@ -717,4 +717,106 @@ async fn a_member_can_read_the_forum_in_finnish() {
     .await;
     let r = send(&h, get("/profile", Some(&c))).await;
     assert!(r.body.contains("Your profile"));
+}
+
+#[tokio::test]
+async fn instant_forums_say_nothing_about_delivery_times() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let r = send(&h, get("/", Some(&c))).await;
+    assert!(!r.body.contains("Next delivery"));
+    assert!(!r.body.contains("The next delivery"));
+    let r = send(&h, get("/about", Some(&c))).await;
+    assert!(r.body.contains("Posts appear as soon as they"));
+}
+
+#[tokio::test]
+async fn the_language_button_switches_and_remembers() {
+    let h = h().await;
+    // A visitor: a cookie, and back to the page it was pressed on.
+    let r = send(
+        &h,
+        Request::post("/language")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::REFERER, "http://forum.test/login")
+            .body(Body::from("lang=fi"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.location(), "/login");
+    let cookie = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(cookie.starts_with("slowpost_lang=fi;"));
+    let r = send(
+        &h,
+        Request::get("/login")
+            .header(header::COOKIE, "slowpost_lang=fi")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(r.body.contains("Kirjaudu"));
+    assert!(
+        r.body.contains("In English"),
+        "the button offers the other language"
+    );
+
+    // Somewhere else is never a destination.
+    let r = send(
+        &h,
+        Request::post("/language")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::REFERER, "http://forum.test//evil.example/")
+            .body(Body::from("lang=en"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.location(), "/");
+
+    // A member: saved on the account, so emails follow it.
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    send(&h, form("/language", Some(&c), "lang=fi")).await;
+    assert_eq!(h.reload(&admin).await.language, "fi");
+    let r = send(&h, get("/", Some(&c))).await;
+    assert!(r.body.contains("Uutta edellisen käyntisi jälkeen"));
+    // Posts are marked as written in the forum's language (English here).
+    assert!(r.body.contains("<html lang=\"fi\""));
+}
+
+#[tokio::test]
+async fn the_about_page_comes_in_the_readers_language() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    send(
+        &h,
+        form(
+            "/admin/settings",
+            Some(&c),
+            "about_fi=Ole+kiltti&about_en=Be+kind&delivery=instant&language=en",
+        ),
+    )
+    .await;
+    let r = send(&h, get("/about", Some(&c))).await;
+    assert!(r.body.contains("Be kind"));
+    send(&h, form("/language", Some(&c), "lang=fi")).await;
+    let r = send(&h, get("/about", Some(&c))).await;
+    assert!(r.body.contains("Ole kiltti"));
+    assert!(r.body.contains("lang=\"fi\""));
+    // An empty English text shows the Finnish one.
+    send(
+        &h,
+        form(
+            "/admin/settings",
+            Some(&c),
+            "about_fi=Ole+kiltti&about_en=&language=en",
+        ),
+    )
+    .await;
+    send(&h, form("/language", Some(&c), "lang=en")).await;
+    let r = send(&h, get("/about", Some(&c))).await;
+    assert!(r.body.contains("Ole kiltti"));
 }

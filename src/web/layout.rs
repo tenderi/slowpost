@@ -247,6 +247,9 @@ pub struct PostCtx<'a> {
     pub me: &'a Member,
     pub now: DateTime<Utc>,
     pub tz: Tz,
+    /// The forum delivers in batches; otherwise a waiting post is only held
+    /// by its author, who may post it at once.
+    pub batched: bool,
     /// The reading round's cutoff, kept in every link and form.
     pub round: Option<i64>,
 }
@@ -306,7 +309,11 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
                 form.inline method="post" action=(super::with_v(&format!("/p/{}/withdraw", p.id), c.round)) {
                     button.link type="submit" { (t("Withdraw to drafts")) }
                 }
-                @if c.me.is_admin() {
+                @if !c.batched {
+                    form.inline method="post" action=(super::with_v(&format!("/p/{}/deliver-now", p.id), c.round)) {
+                        button.link type="submit" { (t("Post now")) }
+                    }
+                } @else if c.me.is_admin() {
                     form.inline method="post" action=(super::with_v(&format!("/p/{}/deliver-now", p.id), c.round)) {
                         button.link type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) }
                     }

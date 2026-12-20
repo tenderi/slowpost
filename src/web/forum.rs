@@ -7,7 +7,7 @@ use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, boards, email_tokens, prefs, search};
+use crate::service::{App, AppError, boards, email_tokens, notes, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -26,6 +26,7 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}", get(thread))
         .route("/t/{id}/reply", post(reply))
         .route("/t/{id}/pref", post(thread_pref))
+        .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
@@ -52,7 +53,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let unread = posts::unread_through(&app, &cx.me, newest).await?;
     let index = board_list(&cx, round).await?;
     let (_, waiting) = cx.queue;
-    let next = cx.eta_label();
+    let next = cx.next_delivery_label();
     let body = html! {
         h1 { (t("New since your last visit")) }
         @if waiting > 0 {
@@ -330,6 +331,8 @@ async fn thread(
     };
     let round = cx.round;
     let pref = prefs::get(&app, &cx.me, tp.thread.id).await?;
+    let note = notes::get(&app, tp.thread.id).await?;
+    let may = notes::rights(&tp.thread, &note, &cx.me);
     let reply_addr = if tp.thread.is_delivered() {
         email_tokens::reply_address(&app, &cx.me, tp.thread.id).await?
     } else {
@@ -366,12 +369,29 @@ async fn thread(
         notice: q.notice,
         error: q.error,
     };
+    // A long run of posts read before folds away, still in the page.
+    let first_unread_at = tp
+        .first_unread_id
+        .and_then(|f| tp.posts.iter().position(|v| v.post.id == f));
+    let fold = crate::domain::reading::fold(tp.posts.len(), first_unread_at)
+        .unwrap_or(tp.posts.len()..tp.posts.len());
+    let show = |posts: &[posts::PostView]| {
+        html! {
+            @for v in posts {
+                @if read_before && Some(v.post.id) == tp.first_unread_id {
+                    div.divider id="new" { span { (t("New since your last visit")) } }
+                }
+                (layout::post(v, &pc))
+            }
+        }
+    };
     let body = html! {
         p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
         div.row.title-row {
             h1.grow { (tp.thread.title) }
             @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
         }
+        (note_box(tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
                 summary.small { (t("Admin: rename or move")) }
@@ -389,12 +409,14 @@ async fn thread(
             }
         }
         div.thread {
-            @for v in &tp.posts {
-                @if read_before && Some(v.post.id) == tp.first_unread_id {
-                    div.divider id="new" { span { (t("New since your last visit")) } }
+            (show(&tp.posts[..fold.start]))
+            @if !fold.is_empty() {
+                details.fold {
+                    summary { (tf("Show {} earlier posts", &[&fold.len()])) }
+                    (show(&tp.posts[fold.clone()]))
                 }
-                (layout::post(v, &pc))
             }
+            (show(&tp.posts[fold.end..]))
             @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
         }
         @if let Some(next) = &next { (round_box(next, round)) }
@@ -445,6 +467,64 @@ fn round_box(next: &posts::RoundNext, round: Option<i64>) -> Html {
                 }
             }
         }
+    }
+}
+
+/// The thread note, if the viewer may see it, and its form, if they may
+/// edit it.
+fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Option<i64>) -> Html {
+    let lang = crate::i18n::content().code();
+    html! {
+        @if may.see {
+            aside.thread-note aria-label=(t("Thread note")) {
+                div.body lang=(lang) { (layout::render_body(&note.body_md)) }
+                @if !note.visible {
+                    p.small.muted {
+                        @if may.reveal { (t("Only you can see this note until you make it visible.")) }
+                        @else { (t("Hidden from others by the thread's starter.")) }
+                    }
+                }
+            }
+        }
+        @if may.edit {
+            details.menu.note-edit {
+                summary.small {
+                    @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
+                }
+                form.stack method="post" action=(with_v(&format!("/t/{thread_id}/note"), round)) {
+                    textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
+                    p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
+                    @if may.reveal {
+                        label.check { input type="checkbox" name="visible" checked[note.visible]; " " (t("Show the note to everyone")) }
+                    } @else if note.visible {
+                        label.check { input type="checkbox" name="visible" checked; " " (t("Keep the note visible")) }
+                    }
+                    div { button type="submit" { (t("Save the note")) } }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NoteForm {
+    #[serde(default)]
+    note: String,
+    visible: Option<String>,
+}
+
+async fn thread_note(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+    axum::Form(f): axum::Form<NoteForm>,
+) -> WebResult {
+    let back = with_v(&format!("/t/{id}"), r.get());
+    match notes::save(&app, &me, id, &f.note, f.visible.is_some(), app.now()).await {
+        Ok(()) => Ok(go(&back, Some("Thread note saved."))),
+        Err(AppError::Invalid(m)) => Ok(go_error(&back, &m)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -709,7 +789,7 @@ async fn new_thread(
     Ok(match a {
         Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
         Act::Send => {
-            let eta = posts::delivery_eta(&app, cx.now).await?;
+            let eta = posts::delivery_eta(&app, &cx.me, cx.now).await?;
             go(&format!("/t/{}", thread.id), Some(&cx.sent_notice(eta)))
         }
         Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
@@ -830,7 +910,7 @@ async fn edit_page(
     };
     let eta = match (p.status.as_str(), p.sent_at.as_deref()) {
         ("waiting", Some(s)) => Some(layout::slot_label(
-            posts::delivery_eta(&app, crate::db::parse_ts(s)).await?,
+            posts::delivery_eta(&app, &cx.me, crate::db::parse_ts(s)).await?,
             cx.now,
             cx.tz(),
         )),
@@ -998,7 +1078,11 @@ async fn deliver_now(
     posts::deliver_now(&app, &me, id, app.now()).await?;
     Ok(go(
         &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), r.get()),
-        Some("Delivered now."),
+        Some(if me.is_admin() {
+            "Delivered now."
+        } else {
+            "Posted."
+        }),
     ))
 }
 

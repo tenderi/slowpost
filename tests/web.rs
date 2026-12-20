@@ -1115,6 +1115,65 @@ async fn bulk_read_accepts_a_long_list_even_after_another_tab_caught_up() {
     }
 }
 
+#[tokio::test]
+async fn a_long_run_of_read_posts_folds_away_but_stays_in_the_page() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, _) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+    let mut ids = Vec::new();
+    for i in 1..20 {
+        h.advance(chrono::Duration::minutes(1));
+        let (p, _) = posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+        ids.push(p.id);
+    }
+    let a = sign_in(&h, &anna).await;
+    let path = format!("/t/{}", thread.id);
+    // Nothing read yet: nothing folded.
+    let first = send(&h, get(&path, Some(&a))).await;
+    assert!(!first.body.contains("details class=\"fold\""));
+
+    // Five more arrive after Anna read posts 0 to 19.
+    for i in 20..25 {
+        h.advance(chrono::Duration::minutes(1));
+        posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+    }
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    // Posts 1 to 16 are folded; 0 and 17 to 19 stay in view above the new ones.
+    let fold_at = page.find("<details class=\"fold\">").expect("a fold");
+    let fold_end = fold_at + page[fold_at..].find("</details>").unwrap();
+    assert!(page[fold_at..fold_end].contains("Show 16 earlier posts"));
+    for i in 0..25 {
+        let at = page
+            .find(&format!("<p>Post {i}</p>"))
+            .unwrap_or_else(|| panic!("post {i}"));
+        assert_eq!(
+            (fold_at..fold_end).contains(&at),
+            (1..17).contains(&i),
+            "post {i}"
+        );
+    }
+    assert!(page.find("id=\"new\"").unwrap() > fold_end);
+    // Read again in full, it opens from the start unfolded.
+    let again = send(&h, get(&path, Some(&a))).await.body;
+    assert!(!again.contains("details class=\"fold\""));
+    // A permalink to a folded post still leads to it.
+    let r = send(&h, get(&format!("/p/{}", ids[4]), Some(&a))).await;
+    assert!(
+        r.location().ends_with(&format!("#p-{}", ids[4])),
+        "{}",
+        r.location()
+    );
+}
+
 fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -1464,6 +1523,235 @@ async fn the_theme_limit_holds_when_two_saves_race() {
     );
 }
 
+#[tokio::test]
+async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
+    use slowpost::service::members;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, opening) = posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Camping",
+        "Who's in?",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let a = sign_in(&h, &anna).await;
+    let p = sign_in(&h, &pekka).await;
+    let boss = sign_in(&h, &admin).await;
+    let path = format!("/t/{}", thread.id);
+    let note_path = format!("{path}/note");
+
+    // No note yet: only the starter is offered one.
+    assert!(
+        send(&h, get(&path, Some(&a)))
+            .await
+            .body
+            .contains("Add a thread note")
+    );
+    let other = send(&h, get(&path, Some(&p))).await.body;
+    assert!(!other.contains("thread-note") && !other.contains("Add a thread note"));
+    // A new note starts hidden: the box to show it isn't ticked.
+    let fresh = send(&h, get(&path, Some(&a))).await.body;
+    assert!(fresh.contains("name=\"visible\">"), "unticked");
+    // Pekka can't write one, and an admin can't start one for the starter.
+    let r = send(&h, form(&note_path, Some(&p), "note=Mine&visible=on")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(&h, form(&note_path, Some(&boss), "note=Mine&visible=on")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // Hidden: Anna sees it, marked as hers alone; Pekka sees nothing.
+    let r = send(
+        &h,
+        form(&note_path, Some(&a), "note=Dates%3A+**June+6%E2%80%938**"),
+    )
+    .await;
+    assert_eq!(r.location(), format!("{path}?notice=Thread+note+saved."));
+    let mine = send(&h, get(&path, Some(&a))).await.body;
+    assert!(mine.contains("<strong>June 6–8</strong>"));
+    assert!(mine.contains("Only you can see this note"));
+    assert!(!send(&h, get(&path, Some(&p))).await.body.contains("June 6"));
+
+    // Visible: everyone sees it.
+    send(
+        &h,
+        form(
+            &note_path,
+            Some(&a),
+            "note=Dates%3A+June+6%E2%80%938&visible=on",
+        ),
+    )
+    .await;
+    let seen = send(&h, get(&path, Some(&p))).await.body;
+    assert!(seen.contains("thread-note") && seen.contains("June 6–8"));
+    assert!(!seen.contains("Edit the thread note"));
+
+    // An admin may edit and hide it, but not reveal it again.
+    send(&h, form(&note_path, Some(&boss), "note=Dates+moved")).await;
+    assert!(
+        !send(&h, get(&path, Some(&p)))
+            .await
+            .body
+            .contains("Dates moved")
+    );
+    let hidden = send(&h, get(&path, Some(&a))).await.body;
+    assert!(hidden.contains("Dates moved"));
+    // Once hidden it is the starter's alone: the admin neither sees nor
+    // changes it.
+    let admin_view = send(&h, get(&path, Some(&boss))).await.body;
+    assert!(!admin_view.contains("Dates moved") && !admin_view.contains("Edit the thread note"));
+    let r = send(
+        &h,
+        form(&note_path, Some(&boss), "note=Overwritten&visible=on"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(
+        send(&h, get(&path, Some(&a)))
+            .await
+            .body
+            .contains("Dates moved")
+    );
+    assert!(
+        !send(&h, get(&path, Some(&p)))
+            .await
+            .body
+            .contains("Dates moved")
+    );
+
+    // Too long is refused; empty removes it.
+    let long = format!("note={}", "x".repeat(2001));
+    let r = send(&h, form(&note_path, Some(&a), &long)).await;
+    assert!(
+        r.location().starts_with(&format!("{path}?error=")),
+        "{}",
+        r.location()
+    );
+    send(&h, form(&note_path, Some(&a), "note=&visible=on")).await;
+    let gone = send(&h, get(&path, Some(&a))).await.body;
+    assert!(!gone.contains("thread-note") && gone.contains("Add a thread note"));
+    assert!(gone.contains("name=\"visible\">"), "unticked again");
+
+    // Her export includes the note on her thread, even with her opening
+    // post deleted and only Pekka's reply left.
+    send(&h, form(&note_path, Some(&a), "note=Bring+boots")).await;
+    posts::reply_now(&h.app, &pekka, thread.id, "Pekka was here", h.now())
+        .await
+        .unwrap();
+    posts::delete(&h.app, &anna, opening.id).await.unwrap();
+    let zip = slowpost::service::export::build(
+        &h.app,
+        &anna,
+        slowpost::service::export::Scope::Member(&anna),
+    )
+    .await
+    .unwrap();
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+    let name = z
+        .file_names()
+        .map(|n| n.unwrap().to_string())
+        .find(|n| n.contains("threads/"))
+        .unwrap();
+    let mut md = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(&name).unwrap(), &mut md).unwrap();
+    assert!(
+        md.contains("> **Thread note (visible only to you)**\n>\n> Bring boots\n"),
+        "{md}"
+    );
+    assert_eq!(md.matches("Bring boots").count(), 1);
+    assert!(!md.contains("Pekka was here"));
+    assert_eq!(
+        z.file_names()
+            .filter(|n| n.as_ref().unwrap().contains("threads/"))
+            .count(),
+        1
+    );
+
+    // Leaving and taking her posts takes her notes along.
+    send(
+        &h,
+        form(&note_path, Some(&a), "note=Bring+boots&visible=on"),
+    )
+    .await;
+    members::leave(&h.app, &anna, true).await.unwrap();
+    assert!(
+        !send(&h, get(&path, Some(&p)))
+            .await
+            .body
+            .contains("Bring boots")
+    );
+}
+
+#[tokio::test]
+async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let a = sign_in(&h, &anna).await;
+    assert!(
+        send(&h, get("/profile", Some(&a)))
+            .await
+            .body
+            .contains("Hold my posts")
+    );
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=daily&hold_minutes=7",
+        ),
+    )
+    .await;
+    assert!(r.location().starts_with("/profile?error="));
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=daily&hold_minutes=10",
+        ),
+    )
+    .await;
+    assert_eq!(r.location(), "/profile?notice=Saved.");
+    let anna = h.reload(&anna).await;
+    assert_eq!(anna.hold_minutes, 10);
+    // A mistake elsewhere in the form changes nothing, the hold included.
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=hourly&hold_minutes=0",
+        ),
+    )
+    .await;
+    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(h.reload(&anna).await.hold_minutes, 10);
+
+    let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
+        .await
+        .unwrap();
+    let page = send(&h, get(&format!("/t/{}", t.id), Some(&a))).await.body;
+    assert!(page.contains("Waiting · delivered at") && page.contains("Post now"));
+    let r = send(&h, form(&format!("/p/{}/deliver-now", p.id), Some(&a), "")).await;
+    assert!(r.location().contains("notice=Posted."), "{}", r.location());
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "delivered"
+    );
+    // The reply box says when a reply would go out.
+    let page = send(&h, get(&format!("/t/{}", t.id), Some(&a))).await.body;
+    assert!(page.contains("Sent now, it's delivered at"));
+}
+
 /// The "next unread" link at the end of a thread in a reading round.
 fn next_link(body: &str) -> Option<String> {
     let nav = body
@@ -1653,6 +1941,34 @@ async fn every_way_back_to_the_thread_keeps_the_round() {
             &[("body", "Edited"), ("action", "save")],
             None,
         ),
+    )
+    .await;
+    keeps(r.location());
+
+    // The starter's note form.
+    let sa = sign_in(&h, &admin).await;
+    let page = send(&h, get(&tp, Some(&sa))).await.body;
+    assert!(page.contains(&format!("action=\"/t/{}/note?v={v}\"", t.id)));
+    let r = send(
+        &h,
+        form(&format!("/t/{}/note?v={v}", t.id), Some(&sa), "note=Plan"),
+    )
+    .await;
+    keeps(r.location());
+    // A held post's "Post now" in instant mode.
+    slowpost::service::members::set_hold(&h.app, &anna, 5)
+        .await
+        .unwrap();
+    let anna = h.reload(&anna).await;
+    let held = posts::save_reply(&h.app, &anna, t.id, "Held", h.now())
+        .await
+        .unwrap();
+    posts::send(&h.app, &anna, held.id, h.now()).await.unwrap();
+    let page = send(&h, get(&tp, Some(&s))).await.body;
+    assert!(page.contains(&format!("action=\"/p/{}/deliver-now?v={v}\"", held.id)));
+    let r = send(
+        &h,
+        form(&format!("/p/{}/deliver-now?v={v}", held.id), Some(&s), ""),
     )
     .await;
     keeps(r.location());

@@ -2,6 +2,7 @@
 
 pub mod imagemeta;
 pub mod markdown;
+pub mod reading;
 pub mod reply;
 pub mod schedule;
 pub mod text;

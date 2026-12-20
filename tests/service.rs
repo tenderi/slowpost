@@ -368,7 +368,7 @@ async fn posts_arrive_at_the_next_slot_after_the_hold() {
             .await
             .unwrap();
     assert_eq!(post.status, "waiting");
-    let eta = posts::delivery_eta(&h.app, h.now()).await.unwrap();
+    let eta = posts::delivery_eta(&h.app, &anna, h.now()).await.unwrap();
     assert_eq!(eta, hel(2026, 12, 20, 7, 0), "17:50 misses the 18:00 slot");
 
     // Ville can't see it; Anna sees it as waiting.

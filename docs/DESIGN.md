@@ -295,12 +295,9 @@ All of these were answered while building v0.1. See “Decisions” below.
 ## Proposed reading changes
 
 The [forum redesign](FORUM-UX.md) records the design agreed for prototyping.
-The following changes are pending implementation.
 
-- Carry a delivery cutoff through a reading session so readers can finish
-  while new posts arrive. Always show the whole conversation.
-- Bound bulk marking to the last unread delivery shown for each listed
-  thread so unseen arrivals stay unread.
+**Pending.** Carry a delivery cutoff through a reading session so readers
+can finish while new posts arrive. Always show the whole conversation.
 
 **Deferred.** A single private bookmark for interruptions will be a separate
 change, independent of read marks and email eligibility.

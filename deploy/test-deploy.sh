@@ -147,6 +147,7 @@ sqlite3 "$R/seed.db" "CREATE TABLE posts (b TEXT); INSERT INTO posts VALUES ('re
 cat > "$R/stubs/systemctl" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$R/calls"
+[ -n "\$FAIL_TIMER" ] && [ "\$*" = "enable --now slowpost-backup.timer" ] && exit 1
 # Which config Slowpost starts on.
 [ "\$*" = "start slowpost" ] && head -n1 "$R/data/config.toml" > "$R/started-with"
 exit 0
@@ -171,18 +172,24 @@ cp "$R/seed.db" "\$out"
 STUB
 printf '#!/bin/sh\necho 0\n' > "$R/stubs/id"
 printf '#!/bin/sh\nexit 0\n' > "$R/stubs/chown"
-# Healthy, unless CURL_FAILS says how many checks fail first.
+# Healthy, unless CURL_FAILS says how many checks fail first. Every check
+# must carry a --max-time of 1-5 s; CURL_STALL makes each one time out
+# (curl's exit 28) as a server that never answers would.
 cat > "$R/stubs/curl" <<STUB
 #!/usr/bin/env bash
+t=\$(echo "\$*" | sed -nE 's/.*--max-time ([0-9]+).*/\\1/p')
+[ -n "\$t" ] && [ "\$t" -ge 1 ] && [ "\$t" -le 5 ] || { echo "no bounded --max-time" >> "$R/curl-errors"; exit 2; }
+[ -n "\$CURL_STALL" ] && exit 28
 n=\$(cat "$R/curl-count" 2>/dev/null || echo 0); echo \$((n + 1)) > "$R/curl-count"
 [ "\$n" -ge "\${CURL_FAILS:-0}" ] && echo ok
 STUB
+mkdir -p "$R/units"
 chmod +x "$R/stubs/"*
 restore() {
-    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count"
+    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
     printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
     PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
-        SLOWPOST_HEALTH_TRIES=3 SLOWPOST_HEALTH_PAUSE=0 \
+        SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
         bash "$here/restore.sh" "$@" > "$R/out" 2>&1
 }
 if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
@@ -215,4 +222,19 @@ for m in --drill --failover; do
 done
 CURL_FAILS=2 restore --failover --force || fail "failover after a slow start"
 grep -q "^enable --now litestream$" "$R/calls" || fail "failover after a slow start did not start litestream"
+[ -e "$R/units/slowpost-backup.timer" ] && [ -e "$R/units/slowpost-backup.service" ] \
+    || fail "failover did not install the nightly backup units"
+[ "$(grep -n '^daemon-reload$' "$R/calls" | cut -d: -f1)" -lt "$(grep -n 'slowpost-backup.timer$' "$R/calls" | tail -1 | cut -d: -f1)" ] \
+    || fail "failover enabled the timer before daemon-reload"
+# A server that accepts and never answers: the wait still ends, and fails.
+start=$SECONDS
+if CURL_STALL=1 timeout 20 bash -c "$(declare -f restore); R='$R' here='$here' restore --failover --force"; then
+    fail "failover succeeded against a stalled health check"
+fi
+[ $((SECONDS - start)) -le 8 ] || fail "a stalled health check outlasted the wait"
+grep -E "^enable.*(litestream|slowpost-backup)" "$R/calls" && fail "a stalled health check let failover start backups"
+# The nightly backup can't start: failover fails and gives no DNS advice.
+if FAIL_TIMER=1 restore --failover --force; then fail "failover succeeded without the nightly backup"; fi
+grep -q "DNS record here" "$R/out" && fail "failover advised moving DNS without the nightly backup"
+[ -s "$R/curl-errors" ] && fail "a health check had no bounded --max-time"
 echo "restore.sh: all checks passed"

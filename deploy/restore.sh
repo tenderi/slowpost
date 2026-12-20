@@ -31,8 +31,10 @@ data=${SLOWPOST_DATA:-/var/lib/slowpost}
 etc=${SLOWPOST_ETC:-/etc}
 stage=${SLOWPOST_STAGE:-/root/slowpost-restored}
 health=${SLOWPOST_HEALTH_URL:-http://127.0.0.1:8080/healthz}
-tries=${SLOWPOST_HEALTH_TRIES:-30}
+wait_s=${SLOWPOST_HEALTH_WAIT:-30}
 pause=${SLOWPOST_HEALTH_PAUSE:-1}
+units=${SLOWPOST_UNIT_DIR:-/etc/systemd/system}
+here=$(cd "$(dirname "$0")" && pwd)
 db=$data/forum.db
 # Where the backed-up files sit inside a restic snapshot (the live paths).
 snap=/var/lib/slowpost
@@ -94,9 +96,13 @@ chmod 600 "$data/config.toml"
 systemctl start slowpost
 # Nothing replicates, and nobody is told to move DNS, until Slowpost
 # answers: it can start and then exit, on a failed migration for example.
+# One deadline for the whole wait; each check gets at most what is left
+# (and 5 s), so a server that accepts and never answers can't hang it.
 up=no
-for _ in $(seq "$tries"); do
-  if curl -fsS "$health" > /dev/null 2>&1; then up=yes; break; fi
+deadline=$((SECONDS + wait_s))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  left=$((deadline - SECONDS)); [ "$left" -gt 5 ] && left=5
+  if curl -fsS --max-time "$left" "$health" > /dev/null 2>&1; then up=yes; break; fi
   sleep "$pause"
 done
 if [ "$up" = no ]; then
@@ -105,8 +111,15 @@ if [ "$up" = no ]; then
 fi
 echo "slowpost is up"
 if [ "$mode" = failover ]; then
-  systemctl enable --now litestream
-  systemctl enable --now slowpost-backup.timer 2>/dev/null || echo "(slowpost-backup.timer not installed: set up restic's nightly backup, docs/DEPLOYMENT.md)"
+  # A new server has no nightly-backup units yet: install them from the
+  # release this script came with. restic's repository and password are the
+  # ones copied over, so nothing is initialised again.
+  install -m 644 "$here/slowpost-backup.service" "$here/slowpost-backup.timer" "$units/"
+  systemctl daemon-reload
+  if ! systemctl enable --now litestream || ! systemctl enable --now slowpost-backup.timer; then
+    echo "slowpost is up, but its backups did not start: fix them before moving DNS here." >&2
+    exit 1
+  fi
 fi
 if [ "$mode" = drill ]; then
   echo "Restored for a drill. Litestream and the nightly backup stay off here."

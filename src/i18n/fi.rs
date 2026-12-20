@@ -1188,4 +1188,23 @@ pub static TABLE: &[(&str, &str)] = &[
         "That page was out of date, so nothing was changed. Check the dates and try again.",
         "Sivu oli vanhentunut, joten mitään ei muutettu. Tarkista päivät ja yritä uudelleen.",
     ),
+    ("Choose a layout.", "Valitse ulkoasu."),
+    ("Not delivered yet", "Ei vielä jaettu"),
+    ("Started by", "Aloittaja"),
+    ("Thread", "Ketju"),
+    ("Unread threads", "Lukemattomat ketjut"),
+    ("new thread", "uusi ketju"),
+    ("Home", "Etusivu"),
+    ("Main", "Päävalikko"),
+    ("Next delivery {}.", "Seuraava jako {}."),
+    ("Profile and settings", "Profiili ja asetukset"),
+    (
+        "Cards, with the boards in a sidebar",
+        "Kortit, alueet sivupalkissa",
+    ),
+    (
+        "Classic: rows and tables, the boards on the front page",
+        "Perinteinen: rivit ja taulukot, alueet etusivulla",
+    ),
+    ("Layout", "Ulkoasu"),
 ];

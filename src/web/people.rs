@@ -118,6 +118,11 @@ async fn profile_page(
                     }
                 }
             }
+            fieldset {
+                legend { (t("Layout")) }
+                label.check { input type="radio" name="layout" value="cards" checked[!m.classic()]; " " (t("Cards, with the boards in a sidebar")) }
+                label.check { input type="radio" name="layout" value="classic" checked[m.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
+            }
             label { (t("Language"))
                 select name="language" {
                     option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
@@ -229,6 +234,8 @@ struct ProfileForm {
     language: String,
     #[serde(default)]
     hold_minutes: i64,
+    #[serde(default)]
+    layout: String,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +301,7 @@ async fn profile_save(
         digest: &f.digest,
         language: &f.language,
         hold_minutes: f.hold_minutes,
+        layout: &f.layout,
     };
     match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),

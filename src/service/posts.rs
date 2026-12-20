@@ -746,6 +746,8 @@ pub struct Unread {
     pub last_unread_seq: i64,
     pub authors: Vec<String>,
     pub first_unread: PostView,
+    /// The newest unread post, which may be by someone else.
+    pub latest: PostView,
     /// True when the whole thread is new to the viewer.
     pub is_new_thread: bool,
 }
@@ -789,7 +791,7 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
         let Some(last_unread_seq) = new.last().and_then(|v| v.post.seq) else {
             continue;
         };
-        let Some(first) = new.first().cloned() else {
+        let (Some(first), Some(latest)) = (new.first().cloned(), new.last().cloned()) else {
             continue;
         };
         let thread = get_thread(app, thread_id).await?;
@@ -815,6 +817,7 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
             last_unread_seq,
             authors,
             first_unread: first,
+            latest,
         });
     }
     out.sort_by_key(|u| u.first_unread.post.seq);

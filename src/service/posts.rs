@@ -746,6 +746,8 @@ pub struct Unread {
     pub last_unread_seq: i64,
     pub authors: Vec<String>,
     pub first_unread: PostView,
+    /// The newest unread post, which may be by someone else.
+    pub latest: PostView,
     /// True when the whole thread is new to the viewer.
     pub is_new_thread: bool,
 }
@@ -789,7 +791,7 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
         let Some(last_unread_seq) = new.last().and_then(|v| v.post.seq) else {
             continue;
         };
-        let Some(first) = new.first().cloned() else {
+        let (Some(first), Some(latest)) = (new.first().cloned(), new.last().cloned()) else {
             continue;
         };
         let thread = get_thread(app, thread_id).await?;
@@ -815,6 +817,7 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
             last_unread_seq,
             authors,
             first_unread: first,
+            latest,
         });
     }
     out.sort_by_key(|u| u.first_unread.post.seq);
@@ -872,6 +875,9 @@ pub async fn round_next(
 pub struct ThreadRow {
     pub thread: Thread,
     pub started_by: String,
+    /// When the opening post was delivered; None until it is. Not the
+    /// thread's created_at, which is when its first draft was saved.
+    pub started_at: Option<String>,
     pub last_author: Option<String>,
     pub unread: bool,
     /// "muted", "followed" or "normal".
@@ -910,6 +916,14 @@ pub async fn board_threads(
                 .bind(t.created_by)
                 .fetch_one(&app.db)
                 .await?;
+        let started_at: Option<String> = sqlx::query_scalar(
+            "SELECT delivered_at FROM posts
+             WHERE thread_id = ? AND seq IS NOT NULL ORDER BY seq LIMIT 1",
+        )
+        .bind(t.id)
+        .fetch_optional(&app.db)
+        .await?
+        .flatten();
         let last_author: Option<String> = sqlx::query_scalar(
             "SELECT m.display_name FROM posts p JOIN members m ON m.id = p.author_id
              WHERE p.thread_id = ? AND p.seq IS NOT NULL ORDER BY p.seq DESC LIMIT 1",
@@ -933,6 +947,7 @@ pub async fn board_threads(
         out.push(ThreadRow {
             thread: t,
             started_by,
+            started_at,
             last_author,
             unread,
             pref,

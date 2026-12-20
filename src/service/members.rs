@@ -29,12 +29,19 @@ pub struct Member {
     /// dismissed.
     pub away_since_seq: Option<i64>,
     pub created_at: String,
+    /// "cards" (the original, with a sidebar) or "classic" (rows and
+    /// tables under a masthead).
+    pub layout: String,
 }
 
 impl Member {
     /// The language to write to this member in.
     pub fn lang(&self, forum: crate::i18n::Lang) -> crate::i18n::Lang {
         crate::i18n::Lang::parse(&self.language).unwrap_or(forum)
+    }
+
+    pub fn classic(&self) -> bool {
+        self.layout == "classic"
     }
 
     pub fn is_admin(&self) -> bool {
@@ -55,7 +62,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout"
     };
 }
 
@@ -135,7 +142,12 @@ pub struct ProfileForm<'a> {
     pub digest: &'a str,
     pub language: &'a str,
     pub hold_minutes: i64,
+    /// "cards" or "classic"; "" keeps the current one.
+    pub layout: &'a str,
 }
+
+/// The layouts a member can choose.
+pub const LAYOUTS: [&str; 2] = ["cards", "classic"];
 
 pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
     let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
@@ -149,14 +161,22 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     if !HOLDS.contains(&f.hold_minutes) {
         return invalid("Choose how long to hold your posts.");
     }
+    let layout = if f.layout.is_empty() {
+        me.layout.as_str()
+    } else if LAYOUTS.contains(&f.layout) {
+        f.layout
+    } else {
+        return invalid("Choose a layout.");
+    };
     sqlx::query(
-        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ? WHERE id = ?",
+        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ?, layout = ? WHERE id = ?",
     )
     .bind(name)
     .bind(bio)
     .bind(f.digest)
     .bind(f.language)
     .bind(f.hold_minutes)
+    .bind(layout)
     .bind(me.id)
     .execute(&app.db)
     .await?;

@@ -2405,3 +2405,158 @@ async fn saving_an_image_onto_a_delivered_post_shows_it_at_once() {
         "an edit to a delivered post is live"
     );
 }
+
+/// Every `data-nav-open` link on a page, in order.
+fn nav_links(page: &str) -> Vec<String> {
+    page.split("data-nav-open href=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap().replace("&amp;", "&"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_classic_layout_is_a_choice_with_the_same_destinations() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "Kulttuuri").await;
+    posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Hyviä kirjoja talveksi",
+        "Mitä luette?",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Kesän mökkireissu",
+        "Heinäkuussa?",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    // Anna's private draft must not show to the admin in either layout.
+    posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Salainen luonnos",
+        "Kesken",
+        false,
+        h.now(),
+    )
+    .await
+    .unwrap();
+
+    let cards_home = send(&h, get("/", Some(&ca))).await.body;
+    let cards_board = send(&h, get("/b/kulttuuri", Some(&ca))).await.body;
+    assert!(cards_home.contains("aside class=\"side\""));
+
+    // An unknown layout is refused; "classic" is kept.
+    let profile = "display_name=Admin&bio=&digest=daily&language=&hold_minutes=0";
+    let r = send(
+        &h,
+        form("/profile", Some(&ca), &format!("{profile}&layout=wide")),
+    )
+    .await;
+    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(h.reload(&admin).await.layout, "cards");
+    send(
+        &h,
+        form("/profile", Some(&ca), &format!("{profile}&layout=classic")),
+    )
+    .await;
+    assert_eq!(h.reload(&admin).await.layout, "classic");
+    // Saving without the field (an older form) keeps the choice.
+    send(&h, form("/profile", Some(&ca), profile)).await;
+    assert_eq!(h.reload(&admin).await.layout, "classic");
+
+    let home = send(&h, get("/", Some(&ca))).await.body;
+    assert!(home.contains("<body class=\"classic\""));
+    assert!(!home.contains("aside class=\"side\""), "no sidebar");
+    assert!(home.contains("table class=\"forum-index unread-list\""));
+    assert!(home.contains("id=\"alueet\""), "the boards stay on Home");
+    assert!(home.contains("href=\"/profile\"") && home.contains("action=\"/logout\""));
+    // Same rows, same order, same resume links (with the round cutoff).
+    assert_eq!(nav_links(&home), nav_links(&cards_home));
+    assert!(
+        nav_links(&home)[0].contains("?v="),
+        "{:?}",
+        nav_links(&home)
+    );
+    assert!(home.find("Hyviä kirjoja").unwrap() < home.find("Kesän mökkireissu").unwrap());
+
+    let board_page = send(&h, get("/b/kulttuuri", Some(&ca))).await.body;
+    assert!(board_page.contains("table class=\"forum-index thread-list\""));
+    assert!(
+        !board_page.contains("ul class=\"threads\""),
+        "one list, not two"
+    );
+    assert_eq!(nav_links(&board_page), nav_links(&cards_board));
+    assert!(!board_page.contains("Salainen luonnos"));
+
+    // Anna, in classic too, sees her own draft, labelled, on the board.
+    let anna = h.reload(&anna).await;
+    sqlx::query("UPDATE members SET layout = 'classic' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let hers = send(&h, get("/b/kulttuuri", Some(&cn))).await.body;
+    let at = hers.find("Salainen luonnos").expect("her draft");
+    assert!(hers[at..].contains("luonnos</span>") || hers[at..].contains("draft</span>"));
+    let thread = send(&h, get(&nav_links(&home)[0], Some(&ca))).await;
+    assert_eq!(thread.status, StatusCode::OK);
+    assert!(thread.body.contains("<body class=\"classic\""));
+}
+
+#[tokio::test]
+async fn classic_boards_date_a_thread_by_its_delivery_not_its_draft() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let board = h.board(&admin, "Kitchen").await;
+    sqlx::query("UPDATE members SET layout = 'classic' WHERE id = ?")
+        .bind(admin.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let monday = hel(2026, 12, 14, 9, 0);
+    let friday = hel(2026, 12, 18, 18, 0);
+    let saturday = hel(2026, 12, 19, 10, 0);
+    h.set(monday);
+    let (thread, post) = posts::new_thread(&h.app, &anna, board.id, "Soup", "Draft", false, monday)
+        .await
+        .unwrap();
+    h.set(friday);
+    posts::send(&h.app, &anna, post.id, friday).await.unwrap();
+    h.deliver().await;
+    h.set(saturday);
+    posts::reply_now(&h.app, &admin, thread.id, "Yes!", saturday)
+        .await
+        .unwrap();
+    h.deliver().await;
+    h.set(hel(2026, 12, 28, 12, 0));
+    let page = send(&h, get("/b/kitchen", Some(&ca))).await.body;
+    let row = &page[page.find("thread-list").expect("classic table")..];
+    let stamp = |t: chrono::DateTime<chrono::Utc>| format!("datetime=\"{}\"", slowpost::db::ts(t));
+    assert!(
+        row.contains(&stamp(friday)),
+        "started: when it was delivered"
+    );
+    assert!(row.contains(&stamp(saturday)), "latest: the reply");
+    assert!(
+        !row.contains(&stamp(monday)),
+        "the draft's date stays private"
+    );
+}

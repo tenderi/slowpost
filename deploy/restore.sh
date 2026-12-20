@@ -77,8 +77,10 @@ restic "${lock[@]}" snapshots --tag slowpost --latest 1
 # drill must not pick up the real config (mail in and out, the real address).
 rm -rf "$stage"; mkdir -m 700 "$stage"
 restic "${lock[@]}" restore latest --tag slowpost --target "$stage"
+# Moved, not copied: one copy of the images fits where two might not. On
+# the same filesystem this is only a rename.
 rm -rf "$data/uploads"
-cp -a "$stage$snap/uploads" "$data/uploads"
+mv "$stage$snap/uploads" "$data/uploads"
 if [ "$mode" = failover ]; then
   install -m 600 "$stage$snap/config.toml" "$data/config.toml"
 else

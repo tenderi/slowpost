@@ -22,6 +22,9 @@ struct Row {
     status: String,
     delivered_at: Option<String>,
     created_at: String,
+    note_md: String,
+    note_visible: bool,
+    started_by: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -46,7 +49,8 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
     }
     const SELECT: &str =
         "SELECT p.id AS post_id, p.thread_id, t.title, b.slug AS board_slug, b.name AS board_name,
-                m.display_name AS author, p.body_md, p.status, p.delivered_at, p.created_at
+                m.display_name AS author, p.body_md, p.status, p.delivered_at, p.created_at,
+                t.note_md, t.note_visible, t.created_by AS started_by
          FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.id = t.board_id
          JOIN members m ON m.id = p.author_id";
     let rows: Vec<Row> = match scope {
@@ -88,6 +92,24 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
     while i < rows.len() {
         let t = &rows[i];
         let mut md = format!("# {}\n\nBoard: {}\n\n", t.title, t.board_name);
+        // The thread note: a member's own, and everyone's visible ones in the
+        // forum export.
+        let note_is_theirs = match scope {
+            Scope::Member(m) => t.started_by == m.id,
+            Scope::Everything => t.note_visible,
+        };
+        if note_is_theirs && !t.note_md.is_empty() {
+            let hidden = if t.note_visible {
+                ""
+            } else {
+                " (visible only to you)"
+            };
+            md.push_str(&format!("> **Thread note{hidden}**\n>\n"));
+            for line in t.note_md.lines() {
+                md.push_str(&format!("> {line}\n"));
+            }
+            md.push('\n');
+        }
         let mut j = i;
         while j < rows.len() && rows[j].thread_id == t.thread_id {
             let r = &rows[j];

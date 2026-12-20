@@ -278,6 +278,8 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 - [x] Data export for members (their own posts as Markdown) and for admins (whole instance)
 - [x] Finnish (other languages: add a table like `src/i18n/fi.rs`)
 
+- [x] Thread notes (optional, controlled by the thread's starter)
+
 Also built after v0.1: changing your address (confirmed by the new one), signing out everywhere, leaving the forum (optionally taking your posts), a sign-in email rate limit, one-click unsubscribe, deleting images taken out of a post, and admins renaming and moving threads.
 
 ## Open questions
@@ -334,6 +336,7 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Speculative visits.** Opening a thread marks it read. Reject requests labelled as prefetches with an empty, uncacheable 403 so a speculative load cannot spend that mark or replace a later click. A request without that signal still looks like a normal visit.
 - **Mark listed threads as read.** Home submits the last unread delivery sequence shown for each thread. Each sequence identifies the thread and bounds its read mark. Later arrivals stay unread, muted threads are skipped and an older tab cannot undo newer progress.
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
+- **Thread notes belong to the thread's starter (December 2026).** Long threads between friends drift, and a newcomer shouldn't have to read 300 posts to learn the dates. A note is optional: a thread has none until its starter writes one, and it stays visible only to them until they choose to show it. That way a note can be drafted, or kept as a private memo, without others seeing it. It is a field on the thread, not a post, so it never takes part in delivery, read marks, digests or search, and editing it notifies no one. Admins can edit or hide a note for moderation but can't reveal one the starter keeps hidden, and can't start one. When a member leaves and takes their posts, their notes go too. The member export includes the notes on their own threads, and the forum export includes visible notes.
 - **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request: the member's saved choice, else a visitor's `slowpost_lang` cookie, else the forum's. The header button saves a member's choice, so their emails follow it. Emails take the recipient's language explicitly. Text in the browser script comes from `data-` attributes the server translates; the stylesheet holds no words.
 
 Schema differences from the sketch above:
@@ -348,3 +351,4 @@ Schema differences from the sketch above:
 - `passkeys` (COSE public key, algorithm, counter, a name) and `webauthn_challenges`.
 - `members.language` (`''` follows the forum's language, set in the admin settings).
 - `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).
+- `threads.note_md`, `note_visible`, `note_edited_at` and `note_edited_by` hold the optional thread note.

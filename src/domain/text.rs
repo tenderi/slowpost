@@ -44,6 +44,17 @@ pub fn bio(s: &str) -> Result<String, String> {
     Ok(s)
 }
 
+pub const MAX_NOTE: usize = 2000;
+
+/// A thread note: Markdown, possibly empty (no note).
+pub fn note(s: &str) -> Result<String, String> {
+    let s = s.trim().replace("\r\n", "\n");
+    if chars(&s) > MAX_NOTE {
+        return Err(format!("Keep the note under {MAX_NOTE} characters."));
+    }
+    Ok(s)
+}
+
 /// A post body; `sending` also requires it to say something.
 pub fn body(s: &str, sending: bool) -> Result<String, String> {
     let s = s.replace("\r\n", "\n").trim_end().to_string();

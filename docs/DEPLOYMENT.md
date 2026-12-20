@@ -165,7 +165,7 @@ Do this on a second, throwaway server, and again a couple of times a year:
 
 ### If the server is lost
 
-The same steps rebuild the real forum on a new server, with `./deploy/restore.sh --failover --force` in step 3. Use it only once the old server has stopped for good: failover puts the backed-up `config.toml` in place (mail included) and starts Litestream and the nightly backup from the new server. Afterwards, move the DNS record to the new server.
+The same steps rebuild the real forum on a new server, with `./deploy/restore.sh --failover --force` in step 3. Use it only once the old server has stopped for good: failover puts the backed-up `config.toml` in place (mail included) and starts Litestream and the nightly backup from the new server. Both modes wait up to 30 seconds for Slowpost to answer. If it doesn't, the script stops with an error before switching anything on, and `journalctl -u slowpost` says why. Afterwards, move the DNS record to the new server.
 
 ## Upgrading
 

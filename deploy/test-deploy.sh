@@ -171,13 +171,19 @@ cp "$R/seed.db" "\$out"
 STUB
 printf '#!/bin/sh\necho 0\n' > "$R/stubs/id"
 printf '#!/bin/sh\nexit 0\n' > "$R/stubs/chown"
-printf '#!/bin/sh\necho ok\n' > "$R/stubs/curl"
+# Healthy, unless CURL_FAILS says how many checks fail first.
+cat > "$R/stubs/curl" <<STUB
+#!/usr/bin/env bash
+n=\$(cat "$R/curl-count" 2>/dev/null || echo 0); echo \$((n + 1)) > "$R/curl-count"
+[ "\$n" -ge "\${CURL_FAILS:-0}" ] && echo ok
+STUB
 chmod +x "$R/stubs/"*
 restore() {
-    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with"
+    rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count"
     printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
     PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
-        bash "$here/restore.sh" "$@" > /dev/null
+        SLOWPOST_HEALTH_TRIES=3 SLOWPOST_HEALTH_PAUSE=0 \
+        bash "$here/restore.sh" "$@" > "$R/out" 2>&1
 }
 if restore 2>/dev/null; then fail "restore.sh ran without a mode"; fi
 READ_ONLY=1 restore --drill || fail "drill with a read-only key"
@@ -199,4 +205,14 @@ grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start l
 grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
 [ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
   "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"
+# Slowpost never gets healthy: both modes fail, say nothing of success,
+# and failover switches on no backups. A slow start still cuts over.
+for m in --drill --failover; do
+    if CURL_FAILS=99 restore $m --force; then fail "restore $m succeeded with slowpost unhealthy"; fi
+    grep -qi 'restored\|is up' "$R/out" && fail "restore $m announced success with slowpost unhealthy"
+    grep -E "(enable|start).*(litestream|slowpost-backup)" "$R/calls" | grep -v disable \
+        && fail "restore $m switched on backups with slowpost unhealthy"
+done
+CURL_FAILS=2 restore --failover --force || fail "failover after a slow start"
+grep -q "^enable --now litestream$" "$R/calls" || fail "failover after a slow start did not start litestream"
 echo "restore.sh: all checks passed"

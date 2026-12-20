@@ -30,6 +30,9 @@ set -euo pipefail
 data=${SLOWPOST_DATA:-/var/lib/slowpost}
 etc=${SLOWPOST_ETC:-/etc}
 stage=${SLOWPOST_STAGE:-/root/slowpost-restored}
+health=${SLOWPOST_HEALTH_URL:-http://127.0.0.1:8080/healthz}
+tries=${SLOWPOST_HEALTH_TRIES:-30}
+pause=${SLOWPOST_HEALTH_PAUSE:-1}
 db=$data/forum.db
 # Where the backed-up files sit inside a restic snapshot (the live paths).
 snap=/var/lib/slowpost
@@ -89,12 +92,22 @@ sqlite3 "$db" 'PRAGMA integrity_check;' 2>/dev/null || echo "(sqlite3 not instal
 chown -R slowpost:slowpost "$data"
 chmod 600 "$data/config.toml"
 systemctl start slowpost
+# Nothing replicates, and nobody is told to move DNS, until Slowpost
+# answers: it can start and then exit, on a failed migration for example.
+up=no
+for _ in $(seq "$tries"); do
+  if curl -fsS "$health" > /dev/null 2>&1; then up=yes; break; fi
+  sleep "$pause"
+done
+if [ "$up" = no ]; then
+  echo "slowpost did not become healthy: see journalctl -u slowpost. Nothing was switched on." >&2
+  exit 1
+fi
+echo "slowpost is up"
 if [ "$mode" = failover ]; then
   systemctl enable --now litestream
   systemctl enable --now slowpost-backup.timer 2>/dev/null || echo "(slowpost-backup.timer not installed: set up restic's nightly backup, docs/DEPLOYMENT.md)"
 fi
-sleep 1
-curl -fsS http://127.0.0.1:8080/healthz && echo " — slowpost is up"
 if [ "$mode" = drill ]; then
   echo "Restored for a drill. Litestream and the nightly backup stay off here."
   echo "Sign in and check the newest posts and a few images, then delete this server."

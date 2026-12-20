@@ -1088,4 +1088,31 @@ pub static TABLE: &[(&str, &str)] = &[
         "{}: {} taustalla {}: kontrasti on {}:1. Tekstille tarvitaan vähintään {}:1.",
     ),
     ("← All themes", "← Kaikki teemat"),
+    ("Thread note", "Ketjun muistiinpano"),
+    (
+        "Only you can see this note until you make it visible.",
+        "Vain sinä näet tämän muistiinpanon, kunnes teet siitä näkyvän.",
+    ),
+    (
+        "Hidden from others by the thread's starter.",
+        "Ketjun aloittaja on piilottanut tämän muilta.",
+    ),
+    ("Add a thread note", "Lisää ketjuun muistiinpano"),
+    ("Edit the thread note", "Muokkaa ketjun muistiinpanoa"),
+    (
+        "A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.",
+        "Lyhyt yhteenveto ketjun alkuun: tähänastiset päätökset, päivämäärät, linkit. Markdown toimii. Jätä tyhjäksi, niin muistiinpano poistuu.",
+    ),
+    ("Show the note to everyone", "Näytä muistiinpano kaikille"),
+    ("Keep the note visible", "Pidä muistiinpano näkyvissä"),
+    ("Save the note", "Tallenna muistiinpano"),
+    ("Thread note saved.", "Ketjun muistiinpano tallennettu."),
+    (
+        "Only the thread's starter can write its note.",
+        "Vain ketjun aloittaja voi kirjoittaa sen muistiinpanon.",
+    ),
+    (
+        "Keep the note under {} characters.",
+        "Pidä muistiinpano alle {} merkissä.",
+    ),
 ];

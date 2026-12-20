@@ -1018,3 +1018,61 @@ async fn only_instant_mode_lets_members_skip_the_wait() {
         "delivered"
     );
 }
+
+#[tokio::test]
+async fn a_failed_profile_save_leaves_the_hold_alone() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    let start = h.now();
+    let (_, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, start)
+        .await
+        .unwrap();
+    let bad = members::ProfileForm {
+        display_name: "Anna",
+        bio: "",
+        digest: "hourly",
+        language: "",
+        hold_minutes: 0,
+    };
+    assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
+    assert_eq!(h.reload(&anna).await.hold_minutes, 30);
+    h.set(start + Duration::minutes(29));
+    assert_eq!(h.deliver().await, 0);
+    assert_eq!(
+        posts::get_post(&h.app, p.id).await.unwrap().status,
+        "waiting"
+    );
+}
+
+#[tokio::test]
+async fn posting_now_twice_at_once_delivers_once() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, board.id, "Trip", "Where to?").await;
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna = h.reload(&anna).await;
+    let (p, _) = posts::reply_now(&h.app, &anna, t, "The coast", h.now())
+        .await
+        .unwrap();
+    let _ = tokio::join!(
+        posts::deliver_now(&h.app, &anna, p.id, h.now()),
+        posts::deliver_now(&h.app, &anna, p.id, h.now()),
+    );
+    let p = posts::get_post(&h.app, p.id).await.unwrap();
+    let thread = posts::get_thread(&h.app, t).await.unwrap();
+    assert_eq!(Some(thread.last_seq), p.seq, "no seq without a post");
+    // Read up to there, the next reply is unread.
+    posts::thread_page(&h.app, &admin, t).await.unwrap();
+    members::set_hold(&h.app, &anna, 0).await.unwrap();
+    let anna = h.reload(&anna).await;
+    posts::reply_now(&h.app, &anna, t, "Booked", h.now())
+        .await
+        .unwrap();
+    assert_eq!(posts::unread(&h.app, &admin).await.unwrap().len(), 1);
+}

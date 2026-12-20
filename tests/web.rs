@@ -1144,6 +1144,18 @@ async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
     assert_eq!(r.location(), "/profile?notice=Saved.");
     let anna = h.reload(&anna).await;
     assert_eq!(anna.hold_minutes, 10);
+    // A mistake elsewhere in the form changes nothing, the hold included.
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&a),
+            "display_name=Anna&digest=hourly&hold_minutes=0",
+        ),
+    )
+    .await;
+    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(h.reload(&anna).await.hold_minutes, 10);
 
     let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
         .await

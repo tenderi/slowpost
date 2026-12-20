@@ -211,13 +211,14 @@ async fn profile_save(
     Viewer(me): Viewer,
     Form(f): Form<ProfileForm>,
 ) -> WebResult {
-    if let Err(AppError::Invalid(m)) = members::set_language(&app, &me, &f.language).await {
-        return Ok(go_error("/profile", &m));
-    }
-    if let Err(AppError::Invalid(m)) = members::set_hold(&app, &me, f.hold_minutes).await {
-        return Ok(go_error("/profile", &m));
-    }
-    match members::update_profile(&app, &me, &f.display_name, &f.bio, &f.digest).await {
+    let form = members::ProfileForm {
+        display_name: &f.display_name,
+        bio: &f.bio,
+        digest: &f.digest,
+        language: &f.language,
+        hold_minutes: f.hold_minutes,
+    };
+    match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),
         Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
         Err(e) => Err(e.into()),

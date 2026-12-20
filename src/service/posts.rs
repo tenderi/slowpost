@@ -518,12 +518,18 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
         .await?;
     for (id, thread_id) in ids {
         seq += 1;
-        sqlx::query("UPDATE posts SET status = 'delivered', delivered_at = ?, seq = ? WHERE id = ? AND status = 'waiting'")
+        let done = sqlx::query("UPDATE posts SET status = 'delivered', delivered_at = ?, seq = ? WHERE id = ? AND status = 'waiting'")
             .bind(ts(now))
             .bind(seq)
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        // Delivered already (a second click, or the scheduler first): the
+        // thread must not move to a seq no post has.
+        if done.rows_affected() == 0 {
+            seq -= 1;
+            continue;
+        }
         sqlx::query("UPDATE threads SET last_delivered_at = ?, last_seq = ? WHERE id = ?")
             .bind(ts(now))
             .bind(seq)

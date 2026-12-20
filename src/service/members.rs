@@ -113,6 +113,42 @@ pub async fn set_hold(app: &App, me: &Member, minutes: i64) -> Result<()> {
     Ok(())
 }
 
+/// Everything the profile form sets, checked as a whole and saved at once,
+/// so a mistake in one field changes nothing.
+pub struct ProfileForm<'a> {
+    pub display_name: &'a str,
+    pub bio: &'a str,
+    pub digest: &'a str,
+    pub language: &'a str,
+    pub hold_minutes: i64,
+}
+
+pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
+    let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
+    let bio = text::bio(f.bio).map_err(AppError::Invalid)?;
+    if !matches!(f.digest, "daily" | "weekly" | "off") {
+        return invalid("Choose daily, weekly or no digest.");
+    }
+    if !f.language.is_empty() && crate::i18n::Lang::parse(f.language).is_none() {
+        return invalid("Unknown language.");
+    }
+    if !HOLDS.contains(&f.hold_minutes) {
+        return invalid("Choose how long to hold your posts.");
+    }
+    sqlx::query(
+        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ? WHERE id = ?",
+    )
+    .bind(name)
+    .bind(bio)
+    .bind(f.digest)
+    .bind(f.language)
+    .bind(f.hold_minutes)
+    .bind(me.id)
+    .execute(&app.db)
+    .await?;
+    get(app, me.id).await
+}
+
 /// "", "en" or "fi"; "" follows the forum's language.
 pub async fn set_language(app: &App, me: &Member, language: &str) -> Result<()> {
     if !language.is_empty() && crate::i18n::Lang::parse(language).is_none() {

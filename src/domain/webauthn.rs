@@ -337,7 +337,7 @@ mod tests {
 
     /// A COSE ES256 key: {1: 2, 3: -7, -1: 1, -2: x, -3: y}.
     fn cose_es256(key: &p256::ecdsa::VerifyingKey) -> Vec<u8> {
-        let p = key.to_encoded_point(false);
+        let p = key.to_sec1_point(false);
         let mut v = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21];
         v.extend(cbor_bytes(p.x().unwrap()));
         v.push(0x22);

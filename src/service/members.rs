@@ -20,6 +20,11 @@ pub struct Member {
     pub status: String,
     pub last_digest_seq: i64,
     pub joined_seq: i64,
+    pub away_until: Option<String>,
+    pub away_since: Option<String>,
+    /// Set while away and until the "while you were away" summary is
+    /// dismissed.
+    pub away_since_seq: Option<i64>,
     pub created_at: String,
 }
 
@@ -36,11 +41,18 @@ impl Member {
     pub fn is_active(&self) -> bool {
         self.status == "active"
     }
+
+    /// Away: no digests or follow emails until `away_until` (see `away`).
+    pub fn is_away(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.away_until
+            .as_deref()
+            .is_some_and(|u| crate::db::parse_ts(u) > now)
+    }
 }
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, theme, status, last_digest_seq, joined_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, theme, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at"
     };
 }
 

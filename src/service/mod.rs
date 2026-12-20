@@ -2,6 +2,7 @@
 //! `now` as a parameter; only the edges (web, scheduler) read the clock.
 
 pub mod auth;
+pub mod away;
 pub mod boards;
 pub mod digest;
 pub mod email_tokens;

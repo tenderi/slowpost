@@ -7,7 +7,7 @@ use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, boards, email_tokens, prefs, search};
+use crate::service::{App, AppError, away, boards, email_tokens, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -48,7 +48,9 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let index = board_list(&cx).await?;
     let (_, waiting) = cx.queue;
     let next = cx.eta_label();
+    let away_box = away_box(&cx, away::summary(&app, &cx.me, cx.now).await?);
     let body = html! {
+        (away_box)
         h1 { (t("New since your last visit")) }
         @if waiting > 0 {
             p.muted { a href="/mine" { @if waiting == 1 { (t("You have 1 post waiting for delivery.")) } @else { (tf("You have {} posts waiting for delivery.", &[&waiting])) } } }
@@ -91,6 +93,61 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         (index)
     };
     Ok(cx.page(t("New"), "new", &flash, body))
+}
+
+/// While away: a reminder with a way back. Back again: what happened
+/// meanwhile, until dismissed.
+fn away_box(cx: &Ctx, summary: Option<away::Summary>) -> Html {
+    let tz = cx.tz();
+    let today = cx.now.with_timezone(&tz).date_naive();
+    let day = |t: chrono::DateTime<chrono::Utc>| {
+        crate::i18n::day(
+            crate::i18n::current(),
+            t.with_timezone(&tz).date_naive(),
+            today,
+        )
+    };
+    if cx.me.is_away(cx.now) {
+        let until = cx
+            .me
+            .away_until
+            .as_deref()
+            .map(|u| day(crate::db::parse_ts(u)))
+            .unwrap_or_default();
+        return html! {
+            section.away-box {
+                p {
+                    (tf("You're away until {}. No emails are sent to you meanwhile.", &[&until])) " "
+                    form.inline method="post" action="/away/back" { button type="submit" { (t("I'm back")) } }
+                }
+            }
+        };
+    }
+    let Some(s) = summary else { return html! {} };
+    html! {
+        section.away-box aria-labelledby="away-heading" {
+            h2 #away-heading { (t("While you were away")) }
+            @if s.posts == 0 {
+                p { (tf("Nothing new since {}.", &[&day(s.since)])) }
+            } @else {
+                @let posts_part = if s.posts == 1 { t("1 new post").to_string() } else { tf("{} new posts", &[&s.posts]) };
+                @let threads_part = if s.threads == 1 { t("in 1 thread").to_string() } else { tf("in {} threads", &[&s.threads]) };
+                p { (tf("Since {}: {} {}.", &[&day(s.since), &posts_part, &threads_part])) }
+                ul.away-threads {
+                    @for th in &s.top {
+                        li {
+                            a href={"/t/" (th.thread_id) "#p-" (th.first_post_id)} { (th.title) } " "
+                            span.small.muted { (tf("{} new", &[&th.posts])) }
+                        }
+                    }
+                }
+                @if s.threads > s.top.len() as i64 {
+                    p.small.muted { (tf("And {} more threads below.", &[&(s.threads - s.top.len() as i64)])) }
+                }
+            }
+            form method="post" action="/away/dismiss" { button type="submit" { (t("Got it")) } }
+        }
+    }
 }
 
 async fn board_list(cx: &Ctx) -> WebResult<Html> {

@@ -146,15 +146,15 @@ async fn following_emails_each_delivery_and_skips_the_digest() {
     let b = h.board(&admin, "General").await;
     let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
     // The opening post was delivered before following: no email for it.
-    digest::send_followed(&h.app).await.unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
     prefs::set(&h.app, &anna, t, Mode::Followed).await.unwrap();
     h.mail.take();
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
 
     reply(&h, &admin, t, "The coast.").await;
     reply(&h, &anna, t, "Yes!").await;
     next_delivery(&h).await;
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 1);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
     let mail = h.mail.take();
     assert_eq!(mail.len(), 1);
     assert_eq!(mail[0].to, anna.email);
@@ -164,7 +164,7 @@ async fn following_emails_each_delivery_and_skips_the_digest() {
     let reply_to = mail[0].reply_to.clone().expect("a reply address");
     assert!(reply_to.starts_with("forum+") && reply_to.ends_with("@example.org"));
     // Nothing new: nothing sent.
-    assert_eq!(digest::send_followed(&h.app).await.unwrap(), 0);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
 
     // Followed threads stay out of the digest.
     h.set(hel(2026, 12, 21, 7, 0));
@@ -926,4 +926,100 @@ async fn search_keeps_finnish_letters_apart() {
     assert_eq!(titles("sää").await, ["Sää"]);
     assert_eq!(titles("SÄÄ").await, ["Sää"], "capitals still match");
     assert_eq!(titles("saa").await, ["Lupa"]);
+}
+
+// ---------------------------------------------------------------- away
+
+#[tokio::test]
+async fn away_members_get_no_email_and_come_back_to_a_summary() {
+    use chrono::NaiveDate;
+    use slowpost::service::away;
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let trip = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    let noise = thread(&h, &admin, b.id, "Noise", "Bla").await;
+    prefs::set(&h.app, &anna, trip, Mode::Followed)
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, noise, Mode::Muted).await.unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+
+    // Sat 19 Dec 2026, 18:00; back on Wed 23 Dec.
+    h.set(hel(2026, 12, 19, 18, 0));
+    let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+    assert!(away::set(&h.app, &anna, today, h.now()).await.is_err());
+    assert!(
+        away::set(&h.app, &anna, today + Duration::days(366), h.now())
+            .await
+            .is_err()
+    );
+    away::set(
+        &h.app,
+        &anna,
+        NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let anna = h.reload(&anna).await;
+    assert!(anna.is_away(h.now()));
+    assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
+    h.mail.take();
+
+    // While away: replies in a followed thread, a new thread, a muted one.
+    reply(&h, &admin, trip, "The coast.").await;
+    reply(&h, &admin, trip, "Or the hills.").await;
+    reply(&h, &admin, noise, "More bla").await;
+    let camp = thread(&h, &admin, b.id, "Camping", "Tents?").await;
+    next_delivery(&h).await;
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.set(hel(2026, 12, 21, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    assert!(
+        h.mail.take().iter().all(|e| e.to != anna.email),
+        "no email while away"
+    );
+
+    // Moving the date keeps the start.
+    away::set(
+        &h.app,
+        &anna,
+        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let moved = h.reload(&anna).await;
+    assert_eq!(moved.away_since, anna.away_since);
+
+    // Back on the 22nd: no backlog by email, a summary on Home.
+    h.set(hel(2026, 12, 22, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    assert!(
+        h.mail.take().iter().all(|e| e.to != anna.email),
+        "no backlog"
+    );
+    let anna = h.reload(&anna).await;
+    assert!(!anna.is_away(h.now()));
+    let s = away::summary(&h.app, &anna, h.now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.posts, s.threads), (3, 2), "the muted thread is left out");
+    assert_eq!(s.top[0].thread_id, trip);
+    assert_eq!(s.top[0].posts, 2);
+    assert_eq!(s.top[1].thread_id, camp);
+    // Read marks are untouched: it's all still unread.
+    assert_eq!(posts::unread(&h.app, &anna).await.unwrap().len(), 2);
+
+    // Emails resume.
+    reply(&h, &admin, trip, "Booked.").await;
+    next_delivery(&h).await;
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+
+    away::dismiss(&h.app, &anna).await.unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
 }

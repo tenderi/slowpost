@@ -15,6 +15,9 @@ CREATE TABLE members (
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest
   joined_seq INTEGER NOT NULL DEFAULT 0,            -- posts up to this seq count as read
+  away_until TEXT,                                  -- away (no email) until this time
+  away_since TEXT,                                  -- when the last time away began
+  away_since_seq INTEGER,                           -- newest seq then; set until the summary is dismissed
   created_at TEXT NOT NULL
 );
 

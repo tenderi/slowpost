@@ -252,6 +252,18 @@ pub fn slot(lang: Lang, t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String 
     }
 }
 
+/// A day: "Sat 2 Jan" / "la 2.1.", with the year when it isn't this year.
+pub fn day(lang: Lang, d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    let this_year = d.year() == today.year();
+    let wd = d.weekday().num_days_from_monday() as usize;
+    match lang {
+        Lang::En if this_year => format!("{} {}", EN_DAYS[wd], d.format("%-d %b")),
+        Lang::En => format!("{} {}", EN_DAYS[wd], d.format("%-d %b %Y")),
+        Lang::Fi if this_year => format!("{} {}", FI_DAYS[wd], d.format("%-d.%-m.")),
+        Lang::Fi => format!("{} {}", FI_DAYS[wd], d.format("%-d.%-m.%Y")),
+    }
+}
+
 /// "December 2026" / "joulukuu 2026".
 pub fn month_year(lang: Lang, t: DateTime<Utc>, tz: Tz) -> String {
     const FI_MONTHS: [&str; 12] = [

@@ -1457,3 +1457,41 @@ async fn the_theme_limit_holds_when_two_saves_race() {
         themes::MAX_PER_MEMBER
     );
 }
+
+#[tokio::test]
+async fn going_away_and_coming_back_through_the_pages() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let a = sign_in(&h, &anna).await;
+    let profile = send(&h, get("/profile", Some(&a))).await.body;
+    assert!(profile.contains("Go away") && profile.contains("type=\"date\""));
+    let r = send(&h, form("/away", Some(&a), "back_on=nonsense")).await;
+    assert!(r.location().starts_with("/profile?error="));
+    let r = send(&h, form("/away", Some(&a), "back_on=2027-01-10")).await;
+    assert!(
+        r.location().starts_with("/profile?notice="),
+        "{}",
+        r.location()
+    );
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(home.contains("You're away until"));
+
+    let (t, p) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tents?", true, h.now())
+        .await
+        .unwrap();
+    let r = send(&h, form("/away/back", Some(&a), "")).await;
+    assert!(r.location().starts_with("/?notice="));
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(home.contains("While you were away"));
+    assert!(home.contains("1 new post in 1 thread."));
+    assert!(home.contains(&format!("href=\"/t/{}#p-{}\"", t.id, p.id)));
+    send(&h, form("/away/dismiss", Some(&a), "")).await;
+    assert!(
+        !send(&h, get("/", Some(&a)))
+            .await
+            .body
+            .contains("While you were away")
+    );
+}

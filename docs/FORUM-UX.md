@@ -88,13 +88,17 @@ caps its read mark. A single page cutoff would also mark threads that
 were muted when the page loaded and unmuted before submission. Those
 threads never appeared on the list.
 
-Resolve sequences against delivered posts, skip threads currently muted
-and preserve higher marks from other tabs. Test both directions of mute
-changes, later replies, new threads and private waiting posts. A long
-list must still work after another tab has read most of it. Reject a
-missing, malformed, oversized or future sequence list without partial
-updates and offer a way back with “Lista ehti vanhentua. Lataa etusivu
-uudelleen.”
+Resolve sequences against posts with a delivery sequence, including
+deleted placeholders. Use the highest submitted sequence per thread,
+skip currently muted threads and preserve higher marks from other tabs.
+Test both directions of mute changes, a listed post deleted before
+submission, later replies, new threads and private waiting posts.
+
+Allow as many values as there are threads with a delivery sequence.
+A long list must still work after another tab has read most of it.
+Reject excess values, missing or malformed lists and future sequences
+without partial updates. Offer a way back with “Lista ehti vanhentua.
+Lataa etusivu uudelleen.”
 
 When the list is empty, replace the whole section with a single line.
 

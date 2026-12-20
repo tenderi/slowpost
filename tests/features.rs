@@ -1563,4 +1563,25 @@ async fn auto_follow_follows_once_and_respects_what_you_chose_after() {
     // rule follows the thread the next time she posts there.
     reply(&h, &anna, theirs, "Again").await;
     assert_eq!(mode(theirs).await, Mode::Followed);
+    // Follow, then Normal, before ever posting: that choice sticks too.
+    let chosen = thread(&h, &admin, b.id, "Chosen", "Hm").await;
+    let anna = h.reload(&anna).await;
+    prefs::set(&h.app, &anna, chosen, Mode::Followed)
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, chosen, Mode::Normal)
+        .await
+        .unwrap();
+    reply(&h, &anna, chosen, "First reply").await;
+    assert_eq!(mode(chosen).await, Mode::Normal);
+
+    // One-click unsubscribe also turns automatic following off.
+    let url = email_tokens::unsubscribe_url(&h.app, &anna).await.unwrap();
+    let token = url.rsplit('/').next().unwrap();
+    digest::unsubscribe(&h.app, token).await.unwrap().unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(anna.auto_follow, "off");
+    let fresh = thread(&h, &admin, b.id, "Fresh", "New").await;
+    reply(&h, &anna, fresh, "Hello").await;
+    assert_eq!(mode(fresh).await, Mode::Normal);
 }

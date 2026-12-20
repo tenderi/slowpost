@@ -44,12 +44,21 @@ pub async fn set(app: &App, me: &Member, thread_id: i64, mode: Mode) -> Result<(
     if !t.visible_to(me) {
         return invalid("That thread isn't there.");
     }
+    let mut tx = app.db.begin().await?;
+    // An explicit choice for this thread: automatic following leaves it be.
+    sqlx::query(
+        "INSERT INTO auto_follow_done (member_id, thread_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    )
+    .bind(me.id)
+    .bind(thread_id)
+    .execute(&mut *tx)
+    .await?;
     match mode {
         Mode::Normal => {
             sqlx::query("DELETE FROM thread_prefs WHERE member_id = ? AND thread_id = ?")
                 .bind(me.id)
                 .bind(thread_id)
-                .execute(&app.db)
+                .execute(&mut *tx)
                 .await?;
         }
         m => {
@@ -61,10 +70,11 @@ pub async fn set(app: &App, me: &Member, thread_id: i64, mode: Mode) -> Result<(
             .bind(me.id)
             .bind(thread_id)
             .bind(m.as_str())
-            .execute(&app.db)
+            .execute(&mut *tx)
             .await?;
         }
     }
+    tx.commit().await?;
     Ok(())
 }
 

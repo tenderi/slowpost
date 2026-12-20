@@ -410,7 +410,8 @@ pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
     Ok(sent)
 }
 
-/// One-click unsubscribe: digest off, and no more follow emails.
+/// One-click unsubscribe: digest off, and no more follow emails, including
+/// from threads that automatic following would have picked up later.
 pub async fn unsubscribe(app: &App, token: &str) -> Result<Option<Member>> {
     let Some(t) = email_tokens::find(app, token).await? else {
         return Ok(None);
@@ -418,7 +419,7 @@ pub async fn unsubscribe(app: &App, token: &str) -> Result<Option<Member>> {
     if t.kind != "unsub" {
         return Ok(None);
     }
-    sqlx::query("UPDATE members SET digest = 'off' WHERE id = ?")
+    sqlx::query("UPDATE members SET digest = 'off', auto_follow = 'off' WHERE id = ?")
         .bind(t.member_id)
         .execute(&app.db)
         .await?;

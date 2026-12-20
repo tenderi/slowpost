@@ -80,23 +80,21 @@ Board browsing uses a different order because it answers a different question.
 Use one reading destination per unread thread. The title goes to the first
 unread post. Leave the timestamp as text. Opening a thread marks it read
 through the latest delivery, so a separate jump to the end would silently
-skip the backlog. Keep “Mark listed threads as read” visually secondary. Submit by POST
-with the listed thread IDs and a separate delivery bound captured for
-that page. Only advance marks for those threads, excluding muted threads.
-Cap advances at the page bound and preserve higher existing marks. Reject
-invalid or missing bounds. A later reply and a newly started thread must
-both remain unread even if another tab has loaded a newer Home page.
+skip the backlog. Keep “Mark listed threads as read” visually secondary.
 
-Validate all submitted IDs against the member's visible delivered threads.
-Never write marks for private waiting threads. Deduplicate IDs, reject
-out-of-range bounds and reject oversized requests without partial updates.
-Allow at most one submitted ID per delivered thread in the forum through
-the page bound. Size the encoded form limit for that many full-length IDs
-plus the bound and field names. Never size it by the remaining unread count,
-which can shrink in another tab. Test a long list after another tab has
-already read most of it. For stale or invalid submissions, change
-nothing and offer a way back with “Lista ehti vanhentua. Lataa etusivu
-uudelleen.” Test a forged waiting-thread ID and an older page without a bound.
+Submit one value per listed thread by POST, the last unread delivery
+sequence shown for that thread. Each sequence identifies the thread and
+caps its read mark. A single page cutoff would also mark threads that
+were muted when the page loaded and unmuted before submission. Those
+threads never appeared on the list.
+
+Resolve sequences against delivered posts, skip threads currently muted
+and preserve higher marks from other tabs. Test both directions of mute
+changes, later replies, new threads and private waiting posts. A long
+list must still work after another tab has read most of it. Reject a
+missing, malformed, oversized or future sequence list without partial
+updates and offer a way back with “Lista ehti vanhentua. Lataa etusivu
+uudelleen.”
 
 When the list is empty, replace the whole section with a single line.
 
@@ -187,7 +185,7 @@ Hyviä kirjoja talveksi                                 [ Seuraa ] [ Vastaa ]
              │  jotain kunnollista luettavaa. Mitä olette lukeneet?
              │                                                      Lainaa
 
-──────────────────────────── Uudet viestit ────────────────────────────────
+───────────────────── Uutta edellisen käyntisi jälkeen ────────────────────
 
                 19. joulukuuta 2026 klo 21.08                           #2
   [avatar]   │
@@ -216,9 +214,11 @@ gap. Verify the divider and first line together with scripting off.
 
 A speculative fetch should never consume unread posts. Test a normal GET
 alongside requests marked `Sec-Purpose: prefetch` and `prefetch;prerender`.
-For flagged requests, avoid both advancing read state and serving a reusable
-thread page that could replace the real visit. Verify actual navigation in
-a browser. An unmarked speculative request remains indistinguishable from
+Slowpost emits no speculation rules. When a browser sends a `Sec-Purpose`
+header containing the `prefetch` token, return an empty 403 response with
+`Cache-Control: no-store` before marking the thread read. Verify in a
+browser that an abandoned fetch leaves the thread unread and a subsequent
+click loads the thread and marks it read. An unmarked fetch looks like
 an ordinary visit under the current read-on-open model.
 
 Keep Follow and Mute beside the title with their existing email behaviour.
@@ -269,7 +269,8 @@ Show one quiet “Jatka kirjanmerkistä” link after the unread list and before
 the boards. If the thread is already listed, put that labelled link inside
 its row instead. The title still resumes at the first unread post. Use
 “Jäit tähän” at the saved position and keep the unread divider separate
-unless the two coincide, when “Uudet viestit” takes precedence. Anchor to the post ID, including its placeholder
+unless the two coincide, when the unread divider takes precedence.
+Anchor to the post ID, including its placeholder
 after deletion. Never cache the author or excerpt. Clear inaccessible
 positions. Leave read marks and email eligibility alone when saving.
 
@@ -315,21 +316,24 @@ predictable place to start scanning again.
 | Post body | Serif, 18–19 px with 1.6 line height |
 | Metadata | System sans-serif, 13–14 px |
 | Surfaces | Paper `#F6F3EC`, ivory `#FFFDF8`, alternating rows `#F8F6F0` |
-| Text | Ink `#26231E`, secondary text `#68685F` |
+| Text | Ink `#26231E`, secondary text `#6A6352` |
 | Section bars | Forest green `#394B46` with ivory lettering |
 | Links and unread marks | Umber `#8A4B2A` and terracotta `#A64C28` |
 | Edges | Thin `#E4DDCD` rules, 2–4 px corner radius, minimal shadows |
 
 Keep the same colours across both layout comparisons. Darken light-mode
-secondary text from `#77705F` to `#68685F` in both versions for small dates
+secondary text from `#77705F` to `#6A6352` in both versions for small dates
 and bylines. On the existing paper background this raises contrast from
-4.44 to 5.08. Trial the forest bars, terracotta symbols and alternating tint
+4.44 to 5.38 while keeping the warm hue. Trial the forest bars,
+terracotta symbols and alternating tint
 after the layout comparison. The bars separate sections at a glance and
 the tint helps the eye track across wide rows.
 
 For dark mode start with the existing charcoal page `#1B1916`, surface
 `#23201C`, ink `#EBE5D8`, secondary text `#A39B8A` and links `#E0A37A`.
-Use the green section bars with ivory text, separators `#514A40` and
+Use ivory for all text and links on forest bars in both themes. The dark
+theme link colour reaches only 4.27:1 on forest. Elsewhere use separators
+`#514A40` and
 the link colour for unread symbols. Underline inline links in both themes.
 Use rules to separate rows even if the alternating tint is imperceptible.
 
@@ -342,9 +346,11 @@ allow metadata to wrap before truncating a title. Test long Finnish words.
 
 ## Implementation and review
 
-1. **Protect navigation.** Mark selectable items with `data-nav-item` and
-   their primary links with `data-nav-open`. Posts are selectable without
-   an open target. Test hooks and destinations in `tests/web.rs` on Home,
+1. **Protect navigation.** Replace the CSS selector list in `static/app.js`
+   with new `data-nav-item` hooks on selectable items and `data-nav-open`
+   on their primary links. Keep posts selectable without an open target
+   and skip deleted placeholders. Test hooks and destinations in
+   `tests/web.rs` on Home,
    boards, search, Yours and threads. Check actual keys in a browser,
    including `j`, `k`, Enter and `g n`. Fix anchor placement separately.
 2. **Reading flow.** Share eligibility and ordering in `src/service/posts.rs`.
@@ -359,9 +365,12 @@ allow metadata to wrap before truncating a title. Test long Finnish words.
    A successful sidebar route tells us nothing about the standalone index.
 4. **Integrate.** Update `src/web/layout.rs`, `src/web/forum.rs` and
    `static/app.css`. Check Finnish translations and router tests. When the
-   design ships, update the current decisions in `DESIGN.md` and the README.
+   design ships, update the README, the “Layout: the whole window” and
+   “Desktop first” decisions in `DESIGN.md` and the desktop rule in
+   `AGENTS.md` (also linked as `CLAUDE.md`) to reflect the chosen widths
+   and navigation.
 
-Before adopting the design, try these tasks in both languages and colour
+Before adopting the design, run these checks in both languages and colour
 schemes at 960, 1440 and 1920 CSS pixels. Record the browser, viewport,
 language, colour scheme and scripting state for each failure.
 
@@ -376,6 +385,8 @@ language, colour scheme and scripting state for each failure.
   Repeat with a wrapped header and with a post near the end of the page.
 - Activate the skip link and press Tab. Verify focus reaches the first
   board link in Chromium and Firefox, including without JavaScript.
+
+Then ask a test reader to complete these tasks.
 
 - Start with a new account. Find an older conversation from the board index.
 - Return to a busy forum. Identify the latest activity and resume at the

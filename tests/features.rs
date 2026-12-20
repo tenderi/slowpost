@@ -501,11 +501,24 @@ async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
             .await
             .is_err()
     );
+    let theme =
+        slowpost::service::themes::create(&h.app, &anna, "Night", "scheme = dark", false, h.now())
+            .await
+            .unwrap();
     let mine = export::build(&h.app, &anna, export::Scope::Member(&anna))
         .await
         .unwrap();
-    let z = zip::ZipArchive::new(std::fs::File::open(&mine).unwrap()).unwrap();
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&mine).unwrap()).unwrap();
     assert!(z.file_names().all(|n| !n.unwrap().starts_with("threads/")));
+    // The themes she wrote are hers to take along.
+    let name = z
+        .file_names()
+        .map(|n| n.unwrap().to_string())
+        .find(|n| n.ends_with(&format!("themes/{}.theme", theme.id)))
+        .unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(&name).unwrap(), &mut text).unwrap();
+    assert_eq!(text, "# Night\nscheme = dark");
 }
 
 // ---------------------------------------------------------------- passkeys

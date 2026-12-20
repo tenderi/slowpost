@@ -10,6 +10,7 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow, and replies by email if you configure a mailbox.
 - **Yours to take away.** Search everything delivered, and download all you wrote as Markdown whenever you like.
 - **Finnish and English.** The forum is Finnish by default; a button on every page switches the language, and members' choice carries over to their emails. Posts are marked as written in the forum's language, so browsers hyphenate and spell-check them correctly.
+- **Your colours.** Pick a built-in theme (light, dark, high contrast and more) or write your own in a few lines of plain text: colours, fonts, corners, and the look of buttons and menus. Share it with the forum if you like. See [docs/THEMES.md](docs/THEMES.md).
 - **Made for big screens.** The layout uses the whole browser window on a desktop or laptop.
 - **Easy to run.** One binary, one SQLite file and one config file. Backups go to S3.
 
@@ -52,6 +53,7 @@ The code is in layers:
 
 - `src/domain/` is pure code: the delivery schedule, Markdown rendering and sanitising, image metadata stripping, and validation.
 - `src/service/` makes every state change, taking the time as a parameter.
+- `themes/` holds the built-in themes; `src/domain/theme.rs` parses the theme format and turns it into CSS.
 - `src/i18n/` holds the translations. Text in the source is English and is looked up in `fi.rs`; a test fails if any marked string has no Finnish entry.
 - `src/web/` holds the server-rendered pages (maud) and a little optional JavaScript (`static/app.js`). Every page works without the script.
 

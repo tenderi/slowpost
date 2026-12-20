@@ -8,6 +8,7 @@ mod forum;
 mod layout;
 mod passkeys;
 mod people;
+mod themes;
 
 use crate::i18n::t;
 use crate::service::members::Member;
@@ -40,6 +41,7 @@ pub fn router(app: App) -> Router {
         .merge(people::routes())
         .merge(admin::routes())
         .merge(passkeys::routes())
+        .merge(themes::routes())
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
@@ -102,8 +104,8 @@ impl FromRequestParts<App> for Admin {
 /// Refuses state-changing requests that a browser marks as coming from
 /// another site. Session cookies are also SameSite=Lax; this is the second
 /// lock, and it needs no token in every form.
-/// The language of everything the request renders: the member's choice,
-/// else the forum's.
+/// The language of everything the request renders (the member's choice,
+/// else the forum's) and the theme its pages link.
 async fn language(
     axum::extract::State(app): axum::extract::State<App>,
     req: Request,
@@ -113,18 +115,32 @@ async fn language(
         .await
         .map(|s| s.language)
         .unwrap_or_default();
-    let mine = match cookie_value(req.headers(), COOKIE) {
+    let member = match cookie_value(req.headers(), COOKIE) {
         Some(raw) => auth_svc::session(&app, &raw, app.now())
             .await
             .ok()
-            .flatten()
-            .and_then(|m| crate::i18n::Lang::parse(&m.language)),
+            .flatten(),
         None => None,
+    };
+    let mine = member
+        .as_ref()
+        .and_then(|m| crate::i18n::Lang::parse(&m.language));
+    // Stylesheets and scripts don't link a theme; pages do.
+    let path = req.uri().path();
+    let theme = if path.starts_with("/static/") || path.starts_with("/theme/") {
+        None
+    } else {
+        crate::service::themes::stylesheet_href(&app, member.as_ref())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("resolving the theme failed: {e:#}");
+                None
+            })
     };
     let chosen =
         cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
     let lang = mine.or(chosen).unwrap_or(forum);
-    crate::i18n::scope(lang, forum, next.run(req)).await
+    layout::theme_scope(theme, crate::i18n::scope(lang, forum, next.run(req))).await
 }
 
 #[derive(serde::Deserialize)]
@@ -410,6 +426,8 @@ pub struct Ctx {
     /// Set by board and thread pages to highlight the board in the sidebar.
     pub board_id: Option<i64>,
     pub search: String,
+    /// The theme stylesheet the page links; a theme preview replaces it.
+    pub theme: Option<String>,
 }
 
 impl Ctx {
@@ -421,6 +439,7 @@ impl Ctx {
             overview: crate::service::posts::overview(app, &me).await?,
             board_id: None,
             search: String::new(),
+            theme: layout::current_theme(),
             now: app.now(),
             app: app.clone(),
             me,
@@ -456,6 +475,7 @@ impl Ctx {
                 }),
                 board_id: self.board_id,
                 search: &self.search,
+                theme: self.theme.as_deref(),
             },
             body,
         )

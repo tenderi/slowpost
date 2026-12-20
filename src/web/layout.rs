@@ -9,7 +9,22 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use maud::{DOCTYPE, Html, html};
 
-fn head(title: &str, site: &str) -> Html {
+tokio::task_local! {
+    /// The theme stylesheet for this request, resolved once by the
+    /// request middleware (see `service::themes::resolve`).
+    static THEME: Option<String>;
+}
+
+pub async fn theme_scope<F: std::future::Future>(href: Option<String>, f: F) -> F::Output {
+    THEME.scope(href, f).await
+}
+
+/// The theme stylesheet the current request's pages link, if any.
+pub fn current_theme() -> Option<String> {
+    THEME.try_with(Clone::clone).ok().flatten()
+}
+
+fn head(title: &str, site: &str, theme: Option<&str>) -> Html {
     html! {
         head {
             meta charset="utf-8";
@@ -18,6 +33,7 @@ fn head(title: &str, site: &str) -> Html {
             meta name="referrer" content="same-origin";
             title { (title) " · " (site) }
             link rel="stylesheet" href={"/static/app.css?v=" (*super::ASSET_VERSION)};
+            @if let Some(href) = theme { link rel="stylesheet" href=(href); }
             script src={"/static/app.js?v=" (*super::ASSET_VERSION)} defer {}
         }
     }
@@ -39,6 +55,8 @@ pub struct Frame<'a> {
     /// The board the page is about, highlighted in the sidebar.
     pub board_id: Option<i64>,
     pub search: &'a str,
+    /// The theme stylesheet, usually `current_theme()`; a preview swaps it.
+    pub theme: Option<&'a str>,
 }
 
 pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
@@ -50,7 +68,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang=(i18n::current().code()) {
-            (head(title, f.site))
+            (head(title, f.site, f.theme))
             body data-error-text=(t("Something went wrong.")) {
                 header.top {
                     a.brand href="/" { (f.site) }
@@ -169,7 +187,7 @@ pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang=(i18n::current().code()) {
-            (head(title, site))
+            (head(title, site, current_theme().as_deref()))
             body.bare data-error-text=(t("Something went wrong.")) {
                 div.corner { (language_switch()) }
                 (body)

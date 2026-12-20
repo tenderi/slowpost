@@ -18,6 +18,8 @@ pub struct Member {
     /// Minutes the member's own posts wait before others see them, in
     /// instant mode. 0 = at once.
     pub hold_minutes: i64,
+    /// "" for the forum's theme, a preset name, or "t<id>" (see `themes`).
+    pub theme: String,
     pub status: String,
     pub last_digest_seq: i64,
     pub joined_seq: i64,
@@ -41,7 +43,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, status, last_digest_seq, joined_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, status, last_digest_seq, joined_seq, created_at"
     };
 }
 
@@ -217,6 +219,7 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
             .bind(me.id)
             .execute(&app.db)
             .await?;
+        super::themes::delete_all_of(app, me.id).await?;
     }
     sqlx::query("DELETE FROM thread_prefs WHERE member_id = ?")
         .bind(me.id)

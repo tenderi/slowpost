@@ -945,6 +945,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
+    ("Show {} earlier posts", "Näytä {} aiempaa viestiä"),
     (
         "A theme needs a name of at most 60 characters.",
         "Teemalla pitää olla nimi, enintään 60 merkkiä.",

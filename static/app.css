@@ -215,6 +215,10 @@ aside.thread-note .body > :first-child { margin-top: 0; }
 aside.thread-note .body > :last-child { margin-bottom: 4px; }
 details.note-edit { margin: 0 0 14px; }
 details.note-edit textarea { width: 100%; }
+/* Read posts folded away in a long thread */
+details.fold { margin: 14px 0; }
+details.fold > summary { cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; padding: 8px 0; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); text-align: center; }
+details.fold[open] > summary { margin-bottom: 14px; }
 /* Themes */
 ul.themes li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 ul.themes li details.confirm { flex-basis: 100%; }

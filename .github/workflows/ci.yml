@@ -24,4 +24,6 @@ jobs:
       - name: Tests
         run: cargo test
       - name: Shell scripts parse
-        run: bash -n deploy/install.sh && bash -n deploy/restore.sh
+        run: for f in deploy/*.sh; do bash -n "$f"; done
+      - name: Deploy scripts work
+        run: bash deploy/test-deploy.sh

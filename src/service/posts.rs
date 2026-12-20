@@ -690,12 +690,12 @@ pub async fn mark_listed_read(app: &App, me: &Member, listed: &[i64]) -> Result<
     }
 
     // One atomic statement, including the mute check. Grouping also makes
-    // repeated entries harmless. Only delivered posts have usable sequences.
+    // repeated entries harmless. Deleted placeholders keep their delivery sequence.
     sqlx::query(
         "INSERT INTO read_marks (member_id, thread_id, last_read_seq)
          SELECT ?1, p.thread_id, MAX(p.seq) FROM posts p
          WHERE p.seq IN (SELECT value FROM json_each(?2))
-           AND p.status = 'delivered' AND p.author_id != ?1
+           AND p.seq IS NOT NULL AND p.author_id != ?1
            AND NOT EXISTS (SELECT 1 FROM thread_prefs tp WHERE tp.member_id = ?1
                            AND tp.thread_id = p.thread_id AND tp.mode = 'muted')
          GROUP BY p.thread_id
@@ -748,6 +748,9 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
         .bind(me.id)
         .fetch_all(&app.db)
         .await?;
+        let Some(last_unread_seq) = new.last().and_then(|v| v.post.seq) else {
+            continue;
+        };
         let Some(first) = new.first().cloned() else {
             continue;
         };
@@ -771,7 +774,7 @@ pub async fn unread(app: &App, me: &Member) -> Result<Vec<Unread>> {
             is_new_thread: first_seq.is_some_and(|s| s > read) && first.post.seq == first_seq,
             thread,
             new_posts: new.len() as i64,
-            last_unread_seq: new.last().unwrap().post.seq.unwrap(),
+            last_unread_seq,
             authors,
             first_unread: first,
         });

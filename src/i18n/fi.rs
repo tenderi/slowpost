@@ -277,7 +277,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Markdown; the community's norms, shown to every member",
         "Markdownia; yhteisön pelisäännöt, näkyy kaikille jäsenille",
     ),
-    ("Mark everything as read", "Merkitse kaikki luetuiksi"),
     ("Members", "Jäsenet"),
     (
         "members can choose their own on their profile",
@@ -849,10 +848,6 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "Draft saved. You'll find it under Yours.",
         "Luonnos tallennettu. Löydät sen kohdasta Omat.",
-    ),
-    (
-        "Everything is marked as read.",
-        "Kaikki on merkitty luetuiksi.",
     ),
     (
         "Following: you'll get an email after each delivery in this thread, and it stays out of your digest.",

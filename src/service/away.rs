@@ -119,6 +119,7 @@ pub async fn summary(app: &App, me: &Member, now: DateTime<Utc>) -> Result<Optio
     let top: Vec<ThreadSince> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.thread_id, t.title, count(*) AS posts,
                 (SELECT p2.id FROM posts p2 WHERE p2.thread_id = p.thread_id AND p2.seq > ?1
+                   AND p2.status = 'delivered' AND p2.author_id != ?2
                  ORDER BY p2.seq LIMIT 1) AS first_post_id
          {FROM} GROUP BY p.thread_id ORDER BY posts DESC, MAX(p.seq) DESC LIMIT ?3"
     )))

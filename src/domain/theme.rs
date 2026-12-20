@@ -533,6 +533,8 @@ fn text_pairs(t: &Theme) -> Vec<(&'static str, &'static str)> {
         ("ok", "ok-bg"),
         ("bad", "bad-bg"),
         ("bad", "surface"),
+        // Danger buttons with a transparent background (outline, text).
+        ("bad", "bg"),
     ];
     if t.choice("headings") == "bars" {
         v.push(("bar-text", "bar"));
@@ -649,7 +651,9 @@ pub fn css(t: &Theme) -> String {
         );
     }
     s.push_str(match t.choice("buttons") {
-        "filled" => "button,.button{background:var(--chip);border-color:var(--chip)}\nbutton:hover,.button:hover{border-color:var(--muted)}\n",
+        // A danger button keeps its `bad` text, so it gets the background
+        // that colour is checked against rather than `chip`.
+        "filled" => "button,.button{background:var(--chip);border-color:var(--chip)}\nbutton:hover,.button:hover{border-color:var(--muted)}\nbutton.danger{background:var(--bad-bg);border-color:var(--bad)}\n",
         "outline" => "button,.button{background:transparent;color:var(--accent);border-color:var(--accent)}\n",
         "text" => "button,.button{background:transparent;border-color:transparent;color:var(--accent);padding-inline:4px}\nbutton:hover,.button:hover{border-color:transparent;text-decoration:underline}\n",
         _ => "",
@@ -688,6 +692,33 @@ pub fn reference() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every background a danger button can have is checked against `bad`.
+    #[test]
+    fn danger_buttons_stay_readable_in_every_button_style() {
+        // Passes every pair, yet bad on chip is 1:1: a filled button must
+        // not put the danger text on chip.
+        let src = "scheme = light\ntext = #000\nmuted = #000\nsurface = #fff\nbad-bg = #fff\nbad = #767676\nchip = #767676\n";
+        for style in ["classic", "filled", "outline", "text"] {
+            let t = parse(&format!("{src}buttons = {style}\n")).unwrap();
+            let css = css(&t);
+            if style == "filled" {
+                assert!(
+                    css.contains("button.danger{background:var(--bad-bg)"),
+                    "{css}"
+                );
+            }
+            // Whatever the style, contrast_problems decides on bad against
+            // bg, surface and bad-bg, the backgrounds a danger button sits on.
+            let low = contrast_problems(&t);
+            assert!(
+                low.iter().any(|c| c.fg == "bad" && c.bg == "bg"),
+                "{style}: {low:?}"
+            );
+        }
+        let bad_on_bg = parse(&format!("{src}bg = #fff\n")).unwrap();
+        assert!(contrast_problems(&bad_on_bg).iter().all(|c| c.fg != "bad"));
+    }
 
     #[test]
     fn colours_parse_and_print() {

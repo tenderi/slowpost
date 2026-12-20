@@ -1355,3 +1355,105 @@ async fn leaving_and_erasing_takes_your_themes_along() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].name, "Kept");
 }
+
+#[tokio::test]
+async fn a_deleted_themes_number_is_never_given_to_another_theme() {
+    use slowpost::service::themes;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let liisa = h.join(Some(&admin), "Liisa", "member").await;
+    let a = sign_in(&h, &anna).await;
+    let l = sign_in(&h, &liisa).await;
+    let boss = sign_in(&h, &admin).await;
+
+    let night = themes::create(&h.app, &anna, "Night", "scheme = dark", true, h.now())
+        .await
+        .unwrap();
+    let key = night.key();
+    send(
+        &h,
+        form("/themes/default", Some(&boss), &format!("theme={key}")),
+    )
+    .await;
+    send(&h, form("/themes/use", Some(&l), &format!("theme={key}"))).await;
+    send(
+        &h,
+        form(&format!("/themes/{}/delete", night.id), Some(&a), ""),
+    )
+    .await;
+
+    // The only row is gone; a new theme by someone else must not take its id.
+    let other = themes::create(&h.app, &pekka, "Loud", "accent = #6a2a8a", true, h.now())
+        .await
+        .unwrap();
+    assert_ne!(other.id, night.id);
+    assert_eq!(theme_href(&send(&h, get("/login", None)).await.body), None);
+    assert_eq!(theme_href(&send(&h, get("/", Some(&l))).await.body), None);
+}
+
+#[tokio::test]
+async fn an_unshared_forum_default_is_gone_for_its_author_too() {
+    use slowpost::service::themes;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let a = sign_in(&h, &anna).await;
+    let boss = sign_in(&h, &admin).await;
+    let night = themes::create(&h.app, &anna, "Night", "scheme = dark", true, h.now())
+        .await
+        .unwrap();
+    let key = night.key();
+    send(
+        &h,
+        form("/themes/default", Some(&boss), &format!("theme={key}")),
+    )
+    .await;
+    assert!(theme_href(&send(&h, get("/", Some(&a))).await.body).is_some());
+
+    // Anna follows the default; unsharing it puts her on Paper like everyone.
+    themes::update(
+        &h.app,
+        &anna,
+        night.id,
+        "Night",
+        "scheme = dark",
+        false,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(theme_href(&send(&h, get("/", Some(&a))).await.body), None);
+    assert_eq!(
+        theme_href(&send(&h, get("/", Some(&boss))).await.body),
+        None
+    );
+
+    // Choosing it herself still works.
+    send(&h, form("/themes/use", Some(&a), &format!("theme={key}"))).await;
+    let href = theme_href(&send(&h, get("/", Some(&a))).await.body).unwrap();
+    assert!(href.starts_with(&format!("/theme/{key}-")));
+}
+
+#[tokio::test]
+async fn the_theme_limit_holds_when_two_saves_race() {
+    use slowpost::service::themes;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    for i in 1..themes::MAX_PER_MEMBER {
+        themes::create(&h.app, &anna, &format!("T{i}"), "", false, h.now())
+            .await
+            .unwrap();
+    }
+    let (x, y) = tokio::join!(
+        themes::create(&h.app, &anna, "X", "", false, h.now()),
+        themes::create(&h.app, &anna, "Y", "", false, h.now()),
+    );
+    assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1, "{x:?} {y:?}");
+    assert_eq!(
+        themes::list_for(&h.app, &anna).await.unwrap().len() as i64,
+        themes::MAX_PER_MEMBER
+    );
+}

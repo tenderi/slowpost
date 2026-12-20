@@ -137,7 +137,7 @@ END;
 -- text itself; the CSS is generated from it on request. Shared themes can be
 -- used by everyone, the others only by their owner.
 CREATE TABLE themes (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   source TEXT NOT NULL,

@@ -1207,4 +1207,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Perinteinen: rivit ja taulukot, alueet etusivulla",
     ),
     ("Layout", "Ulkoasu"),
+    (
+        "Image added. Check your post, then press Send.",
+        "Kuva lisätty. Tarkista viestisi ja paina sitten Lähetä.",
+    ),
 ];

@@ -483,8 +483,10 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     erase_posts_of(app, member_id).await
 }
 
-/// Deletes every post a member wrote (delivered ones leave a "deleted" mark).
+/// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
+/// and the notes on threads they started.
 pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
+    super::notes::erase_of(app, member_id).await?;
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )

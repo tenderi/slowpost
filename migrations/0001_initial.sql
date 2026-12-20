@@ -68,7 +68,11 @@ CREATE TABLE threads (
   created_by INTEGER NOT NULL REFERENCES members(id),
   created_at TEXT NOT NULL,
   last_delivered_at TEXT,                           -- NULL until its first post is delivered
-  last_seq INTEGER NOT NULL DEFAULT 0               -- seq of its newest delivered post
+  last_seq INTEGER NOT NULL DEFAULT 0,              -- seq of its newest delivered post
+  note_md TEXT NOT NULL DEFAULT '',                 -- the starter's optional thread note
+  note_visible INTEGER NOT NULL DEFAULT 0,          -- shown to others only when the starter says so
+  note_edited_at TEXT,
+  note_edited_by INTEGER REFERENCES members(id)
 );
 CREATE INDEX threads_board ON threads (board_id, last_delivered_at);
 

@@ -7,7 +7,7 @@ use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, boards, email_tokens, prefs, search};
+use crate::service::{App, AppError, boards, email_tokens, notes, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -26,6 +26,7 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}", get(thread))
         .route("/t/{id}/reply", post(reply))
         .route("/t/{id}/pref", post(thread_pref))
+        .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
@@ -309,6 +310,8 @@ async fn thread(
     let tp = posts::thread_page(&app, &cx.me, id).await?;
     cx.board_id = Some(tp.board.id);
     let pref = prefs::get(&app, &cx.me, tp.thread.id).await?;
+    let note = notes::get(&app, tp.thread.id).await?;
+    let may = notes::rights(&tp.thread, &note, &cx.me);
     let reply_addr = if tp.thread.is_delivered() {
         email_tokens::reply_address(&app, &cx.me, tp.thread.id).await?
     } else {
@@ -367,6 +370,7 @@ async fn thread(
             h1.grow { (tp.thread.title) }
             @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref)) }
         }
+        (note_box(tp.thread.id, &note, may))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
                 summary.small { (t("Admin: rename or move")) }
@@ -421,6 +425,63 @@ async fn thread(
         }
     };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
+}
+
+/// The thread note, if the viewer may see it, and its form, if they may
+/// edit it.
+fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights) -> Html {
+    let lang = crate::i18n::content().code();
+    html! {
+        @if may.see {
+            aside.thread-note aria-label=(t("Thread note")) {
+                div.body lang=(lang) { (layout::render_body(&note.body_md)) }
+                @if !note.visible {
+                    p.small.muted {
+                        @if may.reveal { (t("Only you can see this note until you make it visible.")) }
+                        @else { (t("Hidden from others by the thread's starter.")) }
+                    }
+                }
+            }
+        }
+        @if may.edit {
+            details.menu.note-edit {
+                summary.small {
+                    @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
+                }
+                form.stack method="post" action={"/t/" (thread_id) "/note"} {
+                    textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
+                    p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
+                    @if may.reveal {
+                        label.check { input type="checkbox" name="visible" checked[note.visible]; " " (t("Show the note to everyone")) }
+                    } @else if note.visible {
+                        label.check { input type="checkbox" name="visible" checked; " " (t("Keep the note visible")) }
+                    }
+                    div { button type="submit" { (t("Save the note")) } }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NoteForm {
+    #[serde(default)]
+    note: String,
+    visible: Option<String>,
+}
+
+async fn thread_note(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    axum::Form(f): axum::Form<NoteForm>,
+) -> WebResult {
+    let back = format!("/t/{id}");
+    match notes::save(&app, &me, id, &f.note, f.visible.is_some(), app.now()).await {
+        Ok(()) => Ok(go(&back, Some("Thread note saved."))),
+        Err(AppError::Invalid(m)) => Ok(go_error(&back, &m)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn pref_form(thread_id: i64, pref: prefs::Mode) -> Html {

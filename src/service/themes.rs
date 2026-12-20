@@ -181,25 +181,24 @@ pub async fn create(
     now: DateTime<Utc>,
 ) -> Result<ThemeRow> {
     let name = check(name, source)?;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM themes WHERE owner_id = ?")
-        .bind(me.id)
-        .fetch_one(&app.db)
-        .await?;
-    if count >= MAX_PER_MEMBER {
-        return invalid("You can have at most 20 themes. Delete one first.");
-    }
-    let id: i64 = sqlx::query_scalar(
+    // One statement, so two saves at once can't both pass the limit.
+    let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?5
+         WHERE (SELECT count(*) FROM themes WHERE owner_id = ?1) < ?6
+         RETURNING id",
     )
     .bind(me.id)
     .bind(&name)
     .bind(source)
     .bind(shared)
     .bind(ts(now))
-    .bind(ts(now))
-    .fetch_one(&app.db)
+    .bind(MAX_PER_MEMBER)
+    .fetch_optional(&app.db)
     .await?;
+    let Some(id) = id else {
+        return invalid("You can have at most 20 themes. Delete one first.");
+    };
     own(app, me, id).await
 }
 
@@ -301,12 +300,18 @@ pub fn hash(source: &str) -> String {
 pub async fn resolve(app: &App, me: Option<&Member>) -> Result<Option<(String, String)>> {
     let forum = forum_default(app).await?;
     let mine = me.map(|m| m.theme.as_str()).filter(|k| !k.is_empty());
-    for key in mine.into_iter().chain([forum.as_str()]) {
+    // The member may use their own private theme; the forum's default must
+    // be shared, for its author too.
+    let candidates = mine
+        .map(|k| (k, me))
+        .into_iter()
+        .chain([(forum.as_str(), None)]);
+    for (key, viewer) in candidates {
         match parse_key(key) {
             Some(Pick::Preset(p)) if p.slug == PRESETS[0].slug => return Ok(None),
             Some(Pick::Preset(p)) => return Ok(Some((key.to_string(), p.source.to_string()))),
             Some(Pick::Theme(id)) => {
-                if let Some(t) = visible(app, me, id).await?
+                if let Some(t) = visible(app, viewer, id).await?
                     && usable(&t.source).is_some()
                 {
                     return Ok(Some((key.to_string(), t.source)));

@@ -278,6 +278,8 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 - [x] Data export for members (their own posts as Markdown) and for admins (whole instance)
 - [x] Finnish (other languages: add a table like `src/i18n/fi.rs`)
 
+- [x] Themes: built-in presets and member-written themes in a small key = value format (`docs/THEMES.md`)
+
 Also built after v0.1: changing your address (confirmed by the new one), signing out everywhere, leaving the forum (optionally taking your posts), a sign-in email rate limit, one-click unsubscribe, deleting images taken out of a post, and admins renaming and moving threads.
 
 ## Open questions
@@ -334,6 +336,7 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Speculative visits.** Opening a thread marks it read. Reject requests labelled as prefetches with an empty, uncacheable 403 so a speculative load cannot spend that mark or replace a later click. A request without that signal still looks like a normal visit.
 - **Mark listed threads as read.** Home submits the last unread delivery sequence shown for each thread. Each sequence identifies the thread and bounds its read mark. Later arrivals stay unread, muted threads are skipped and an older tab cannot undo newer progress.
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
+- **Themes are data, not CSS (December 2026).** Members write themes in a small `key = value` format (`docs/THEMES.md`), and the server turns that into CSS from fixed templates. Raw CSS from members was ruled out. A shared stylesheet could hide or fake parts of the page, load images from elsewhere to see who reads, or fight the layout, and every future change to `app.css` would risk breaking someone's theme. The format covers what people asked for: colours (a light and a dark palette), fonts from system stacks, text size, corners, border width, and a few named styles for buttons, menus, headings, rows and spacing. A theme that leaves text below 4.5:1 contrast is refused, because a shared theme with unreadable text hurts other people too. Faint borders only get a warning. A theme is private until its author shares it. The forum's default (an admin's choice, also used before sign-in) must be a built-in or shared theme. A choice that stops being available, because the theme was unshared or deleted, falls back to the default when the page is drawn. The stored choice isn't rewritten, so sharing the theme again restores it. Paper is the built-in look and links no extra stylesheet. Any other theme is a second same-origin stylesheet at `/theme/<key>-<hash>.css`, so the CSP (`style-src 'self'`) stays as it is. The hash covers the source and the generator version, so the file is cached for good and changes when either changes. A private theme's file is served only to its owner.
 - **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request: the member's saved choice, else a visitor's `slowpost_lang` cookie, else the forum's. The header button saves a member's choice, so their emails follow it. Emails take the recipient's language explicitly. Text in the browser script comes from `data-` attributes the server translates; the stylesheet holds no words.
 
 Schema differences from the sketch above:
@@ -348,3 +351,4 @@ Schema differences from the sketch above:
 - `passkeys` (COSE public key, algorithm, counter, a name) and `webauthn_challenges`.
 - `members.language` (`''` follows the forum's language, set in the admin settings).
 - `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).
+- `members.theme` (`''` follows the forum's default, else a built-in theme's name or `t<id>`) and `themes` (owner, name, source, shared). The forum's default is the `forum_theme` setting.

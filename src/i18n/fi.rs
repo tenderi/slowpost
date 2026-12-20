@@ -945,4 +945,146 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
+    (
+        "A theme needs a name of at most 60 characters.",
+        "Teemalla pitää olla nimi, enintään 60 merkkiä.",
+    ),
+    (
+        "Only a shared theme can be the forum's default.",
+        "Vain jaettu teema voi olla foorumin oletus.",
+    ),
+    (
+        "Some text in this theme would be too hard to read.",
+        "Osa tämän teeman teksteistä olisi liian vaikea lukea.",
+    ),
+    (
+        "The theme has mistakes. Fix them and try again.",
+        "Teemassa on virheitä. Korjaa ne ja yritä uudelleen.",
+    ),
+    (
+        "You can have at most 20 themes. Delete one first.",
+        "Sinulla voi olla enintään 20 teemaa. Poista ensin jokin.",
+    ),
+    (
+        "Choose how the forum looks to you, or write a theme of your own.",
+        "Valitse, miltä foorumi näyttää sinulle, tai kirjoita oma teema.",
+    ),
+    ("Theme", "Teema"),
+    ("Themes", "Teemat"),
+    (
+        "A theme changes the forum's colours, fonts, buttons and menus for you. It never changes what you can read or do.",
+        "Teema muuttaa foorumin värit, fontit, painikkeet ja valikot sinulle. Se ei koskaan muuta sitä, mitä voit lukea tai tehdä.",
+    ),
+    (
+        "A theme with text this hard to read can be previewed but not saved.",
+        "Teemaa, jonka tekstiä on näin vaikea lukea, voi esikatsella mutta ei tallentaa.",
+    ),
+    (
+        "Anyone using this theme goes back to the forum's default.",
+        "Kaikki tätä teemaa käyttävät palaavat foorumin oletukseen.",
+    ),
+    ("Built in", "Valmiit"),
+    ("Copy", "Kopioi"),
+    ("Dark mode", "Tumma tila"),
+    ("Light mode", "Vaalea tila"),
+    ("Dark", "Tumma"),
+    ("Delete this theme", "Poista tämä teema"),
+    ("Delete…", "Poista…"),
+    ("Edit theme", "Muokkaa teemaa"),
+    ("Forest", "Metsä"),
+    ("High contrast", "Suuri kontrasti"),
+    (
+        "Line {}: a [dark] section needs scheme = both.",
+        "Rivi {}: [dark]-osio vaatii asetuksen scheme = both.",
+    ),
+    (
+        "Line {}: only colours can be set under [dark], not {}.",
+        "Rivi {}: [dark]-osiossa voi asettaa vain värejä, ei asetusta {}.",
+    ),
+    (
+        "Line {}: there is no section [{}]. The only section is [dark].",
+        "Rivi {}: osiota [{}] ei ole. Ainoa osio on [dark].",
+    ),
+    (
+        "Line {}: there is no setting called “{}”.",
+        "Rivi {}: asetusta ”{}” ei ole.",
+    ),
+    (
+        "Line {}: write a setting as key = value.",
+        "Rivi {}: kirjoita asetus muodossa avain = arvo.",
+    ),
+    (
+        "Line {}: {} must be a number from {} to {}.",
+        "Rivi {}: asetuksen {} pitää olla luku väliltä {}–{}.",
+    ),
+    (
+        "Line {}: {} must be one of: {}.",
+        "Rivi {}: asetuksen {} pitää olla jokin näistä: {}.",
+    ),
+    (
+        "Line {}: “{}” for {} isn't a colour. Write it like #8a4b2a.",
+        "Rivi {}: ”{}” ei kelpaa väriksi asetukselle {}. Kirjoita se muodossa #8a4b2a.",
+    ),
+    (
+        "Line {}: “{}” is set twice.",
+        "Rivi {}: ”{}” on asetettu kahdesti.",
+    ),
+    ("Make it the forum's default", "Tee siitä foorumin oletus"),
+    ("New theme", "Uusi teema"),
+    (
+        "One setting per line, as key = value. Colours before any section are the theme's main look; with scheme = both, colours under a [dark] section are used when the device asks for dark mode. Comments go on their own line and start with #. Anything left out keeps the built-in value.",
+        "Yksi asetus riville, muodossa avain = arvo. Ennen osioita annetut värit ovat teeman päävärit; kun scheme = both, [dark]-osion värejä käytetään, kun laite pyytää tummaa tilaa. Kommentit kirjoitetaan omalle rivilleen #-merkin perään. Pois jätetyt asetukset pitävät valmiin arvonsa.",
+    ),
+    ("Paper", "Paperi"),
+    ("Sepia", "Seepia"),
+    ("Setting", "Asetus"),
+    ("Values", "Arvot"),
+    (
+        "Share with the forum, so others can use it and copy it",
+        "Jaa foorumille, jotta muut voivat käyttää ja kopioida sitä",
+    ),
+    ("Shared by others", "Muiden jakamat"),
+    ("The forum's default ({})", "Foorumin oletus ({})"),
+    (
+        "The forum's default theme changed.",
+        "Foorumin oletusteema vaihdettiin.",
+    ),
+    ("The theme has mistakes:", "Teemassa on virheitä:"),
+    (
+        "The theme is too long: at most {} characters.",
+        "Teema on liian pitkä: enintään {} merkkiä.",
+    ),
+    ("Theme changed.", "Teema vaihdettu."),
+    ("Theme deleted.", "Teema poistettu."),
+    ("Theme saved.", "Teema tallennettu."),
+    (
+        "This page shows the theme as a preview. It isn't saved yet.",
+        "Tämä sivu näyttää teeman esikatseluna. Sitä ei ole vielä tallennettu.",
+    ),
+    ("Use", "Käytä"),
+    ("What a theme can set", "Mitä teemalla voi asettaa"),
+    (
+        "You haven't written a theme yet.",
+        "Et ole vielä kirjoittanut teemaa.",
+    ),
+    ("Your themes", "Omat teemasi"),
+    (
+        "a theme that is no longer shared",
+        "teema, jota ei enää jaeta",
+    ),
+    ("by {}", "tekijä: {}"),
+    ("forum default", "foorumin oletus"),
+    ("in use", "käytössä"),
+    ("only you", "vain sinulle"),
+    ("shared", "jaettu"),
+    ("{} (copy)", "{} (kopio)"),
+    (
+        "{}: borders ({} on {}) have a contrast of only {}:1 and may be hard to see.",
+        "{}: reunojen ({} taustalla {}) kontrasti on vain {}:1, joten niitä voi olla vaikea nähdä.",
+    ),
+    (
+        "{}: {} on {} has a contrast of {}:1. Text needs at least {}:1.",
+        "{}: {} taustalla {}: kontrasti on {}:1. Tekstille tarvitaan vähintään {}:1.",
+    ),
+    ("← All themes", "← Kaikki teemat"),
 ];

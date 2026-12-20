@@ -132,7 +132,7 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
     let now = app.now().with_timezone(&tz).format("%Y-%m-%d %H:%M %Z");
     let mut readme = match scope {
         Scope::Member(m) => format!(
-            "Everything {} wrote on {}, exported {now}.\n\nthreads/  one Markdown file per thread you posted in, with your posts\nimages/   the pictures you uploaded\nprofile.md\n",
+            "Everything {} wrote on {}, exported {now}.\n\nthreads/  one Markdown file per thread you posted in, with your posts\nimages/   the pictures you uploaded\nthemes/   the themes you wrote, if any\nprofile.md\n",
             m.display_name, s.instance_name
         ),
         Scope::Everything => format!(
@@ -157,6 +157,12 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
                     m.bio
                 ),
             ));
+            for th in super::themes::own_all(app, m.id).await? {
+                files.push((
+                    format!("themes/{}.theme", th.id),
+                    format!("# {}\n{}", th.name, th.source),
+                ));
+            }
         }
         Scope::Everything => {
             let mut csv = String::from("id,display_name,email,role,status,invited_by,joined\n");

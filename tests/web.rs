@@ -1108,3 +1108,250 @@ async fn bulk_read_accepts_a_long_list_even_after_another_tab_caught_up() {
         assert!(posts::unread(&h.app, &reader).await.unwrap().is_empty());
     }
 }
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// The theme stylesheet a page links, if any.
+fn theme_href(body: &str) -> Option<String> {
+    let i = body.find("href=\"/theme/")?;
+    let rest = &body[i + 6..];
+    Some(rest[..rest.find('"').unwrap()].to_string())
+}
+
+#[tokio::test]
+async fn themes_change_the_stylesheet_and_private_ones_stay_private() {
+    use slowpost::service::themes;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let a = sign_in(&h, &anna).await;
+    let p = sign_in(&h, &pekka).await;
+    let boss = sign_in(&h, &admin).await;
+
+    // Paper, the built-in look, links nothing extra.
+    assert_eq!(theme_href(&send(&h, get("/", Some(&a))).await.body), None);
+
+    // A preset.
+    let r = send(&h, form("/themes/use", Some(&a), "theme=forest")).await;
+    assert!(r.location().starts_with("/themes?notice="));
+    let href = theme_href(&send(&h, get("/", Some(&a))).await.body).unwrap();
+    assert!(href.starts_with("/theme/forest-"), "{href}");
+    let css = send(&h, get(&href, None)).await;
+    assert_eq!(css.status, StatusCode::OK);
+    assert_eq!(css.headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    assert!(
+        css.headers[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    assert!(css.body.contains("--bar:#394b46;") && css.body.contains("main > h2"));
+    // An old hash still gets the current CSS, but uncached.
+    let stale = send(&h, get("/theme/forest-000000000000.css", None)).await;
+    assert_eq!(stale.headers[header::CACHE_CONTROL], "no-store");
+    // Others are unaffected.
+    assert_eq!(theme_href(&send(&h, get("/", Some(&p))).await.body), None);
+
+    // A private theme of Anna's.
+    let body = format!(
+        "name=Night&source={}&do=save",
+        enc("scheme = dark\naccent = #ffb070\nbuttons = outline")
+    );
+    let r = send(&h, form("/themes/new", Some(&a), &body)).await;
+    assert_eq!(r.location(), "/themes?notice=Theme+saved.");
+    let night = themes::list_for(&h.app, &anna).await.unwrap().remove(0);
+    assert!(!night.shared);
+    let key = night.key();
+    send(&h, form("/themes/use", Some(&a), &format!("theme={key}"))).await;
+    let href = theme_href(&send(&h, get("/", Some(&a))).await.body).unwrap();
+    assert!(href.starts_with(&format!("/theme/{key}-")));
+    let css = send(&h, get(&href, Some(&a))).await;
+    assert!(css.body.contains("--accent:#ffb070;") && css.body.contains("color-scheme:dark"));
+    // Nobody else can load it, use it, copy it or make it the default.
+    assert_eq!(
+        send(&h, get(&href, Some(&p))).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&h, get(&href, None)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let r = send(&h, form("/themes/use", Some(&p), &format!("theme={key}"))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(&h, get(&format!("/themes/new?from={key}"), Some(&p))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(
+        !send(&h, get("/themes", Some(&p)))
+            .await
+            .body
+            .contains("Night")
+    );
+    let r = send(
+        &h,
+        form("/themes/default", Some(&boss), &format!("theme={key}")),
+    )
+    .await;
+    assert!(r.location().starts_with("/themes?error="));
+    // Only admins choose the forum's default.
+    let r = send(&h, form("/themes/default", Some(&p), "theme=sepia")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(
+        &h,
+        form(
+            &format!("/themes/{}/edit", night.id),
+            Some(&p),
+            "name=x&source=&do=save",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Shared, Pekka can use it, and it can be everyone's default, the
+    // sign-in page included.
+    let body = format!("name=Night&source={}&shared=on&do=save", enc(&night.source));
+    send(
+        &h,
+        form(&format!("/themes/{}/edit", night.id), Some(&a), &body),
+    )
+    .await;
+    assert!(
+        send(&h, get("/themes", Some(&p)))
+            .await
+            .body
+            .contains("Night")
+    );
+    let r = send(
+        &h,
+        form("/themes/default", Some(&boss), &format!("theme={key}")),
+    )
+    .await;
+    assert!(r.location().starts_with("/themes?notice="));
+    let login = send(&h, get("/login", None)).await;
+    let href = theme_href(&login.body).unwrap();
+    assert!(href.starts_with(&format!("/theme/{key}-")));
+    assert_eq!(send(&h, get(&href, None)).await.status, StatusCode::OK);
+    assert!(theme_href(&send(&h, get("/", Some(&p))).await.body).is_some());
+
+    // Unshared again, everyone else falls back to the built-in look on their
+    // next page; Anna keeps using it.
+    let body = format!("name=Night&source={}&do=save", enc(&night.source));
+    send(
+        &h,
+        form(&format!("/themes/{}/edit", night.id), Some(&a), &body),
+    )
+    .await;
+    assert_eq!(theme_href(&send(&h, get("/", Some(&p))).await.body), None);
+    assert_eq!(theme_href(&send(&h, get("/login", None)).await.body), None);
+    assert!(theme_href(&send(&h, get("/", Some(&a))).await.body).is_some());
+
+    // Deleted, Anna is back on the forum's default too.
+    let r = send(
+        &h,
+        form(&format!("/themes/{}/delete", night.id), Some(&a), ""),
+    )
+    .await;
+    assert_eq!(r.location(), "/themes?notice=Theme+deleted.");
+    assert_eq!(theme_href(&send(&h, get("/", Some(&a))).await.body), None);
+}
+
+#[tokio::test]
+async fn the_theme_editor_lists_mistakes_and_refuses_unreadable_text() {
+    use slowpost::service::themes;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let a = sign_in(&h, &anna).await;
+
+    let page = send(&h, get("/themes/new?from=sepia", Some(&a))).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Sepia (copy)") && page.body.contains("post-font = oldstyle"));
+    assert!(page.body.contains("<code>buttons</code>"));
+
+    let body = format!(
+        "name=Broken&source={}&do=save",
+        enc("accent = red\nfoo = 1\nradius = 99")
+    );
+    let r = send(&h, form("/themes/new", Some(&a), &body)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    for text in [
+        "Line 1: “red” for accent isn",
+        "Line 2: there is no setting called “foo”.",
+        "Line 3: radius must be a number from 0 to 20.",
+    ] {
+        assert!(r.body.contains(text), "{text}");
+    }
+    // The text stays in the box to be fixed.
+    assert!(r.body.contains("foo = 1"));
+
+    let unreadable = enc("muted = #dddddd");
+    let r = send(
+        &h,
+        form(
+            "/themes/new",
+            Some(&a),
+            &format!("name=Pale&source={unreadable}&do=save"),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("Light mode: muted on bg has a contrast of"));
+    assert!(
+        r.body
+            .contains("Some text in this theme would be too hard to read.")
+    );
+    assert!(themes::list_for(&h.app, &anna).await.unwrap().is_empty());
+
+    // It can still be previewed, in the page itself.
+    let r = send(
+        &h,
+        form(
+            "/themes/new",
+            Some(&a),
+            &format!("name=Pale&source={unreadable}&do=preview"),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let href = theme_href(&r.body).unwrap();
+    assert!(href.starts_with("/theme/preview.css?s="), "{href}");
+    let css = send(&h, get(&href.replace("&amp;", "&"), Some(&a))).await;
+    assert!(css.body.contains("--muted:#dddddd;"));
+    assert_eq!(css.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        send(&h, get(&href, None)).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        send(&h, get("/theme/preview.css?s=foo", Some(&a)))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&h, get("/theme/nothing.css", None)).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn leaving_and_erasing_takes_your_themes_along() {
+    use slowpost::service::{members, themes};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    themes::create(&h.app, &anna, "Mine", "accent = #112233", true, h.now())
+        .await
+        .unwrap();
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    themes::create(&h.app, &pekka, "Kept", "", true, h.now())
+        .await
+        .unwrap();
+    members::leave(&h.app, &anna, true).await.unwrap();
+    members::leave(&h.app, &pekka, false).await.unwrap();
+    let left = themes::list_for(&h.app, &admin).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].name, "Kept");
+}

@@ -5,4 +5,5 @@ pub mod markdown;
 pub mod reply;
 pub mod schedule;
 pub mod text;
+pub mod theme;
 pub mod webauthn;

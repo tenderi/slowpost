@@ -1,0 +1,3 @@
+# Paper: the built-in look. Warm paper in light mode, charcoal in dark mode,
+# following the device's setting. Every key left out keeps this value.
+scheme = both

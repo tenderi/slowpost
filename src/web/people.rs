@@ -157,6 +157,8 @@ async fn profile_page(
         } }
         noscript { p.small.muted { (t("Adding a passkey needs JavaScript.")) } }
         }
+        h2 { (t("Theme")) }
+        p { (t("Choose how the forum looks to you, or write a theme of your own.")) " " a href="/themes" { (t("Themes")) } }
         h2 { (t("Sign-ins")) }
         p { @if sessions == 1 { (t("You're signed in on 1 device.")) } @else { (tf("You're signed in on {} devices.", &[&sessions])) } }
         form method="post" action="/profile/sessions" {

@@ -1,0 +1,41 @@
+# High contrast: black on white (or white on black in dark mode), heavier
+# borders and underlined navigation.
+scheme = both
+border = 2
+nav = underline
+buttons = outline
+
+bg = #ffffff
+surface = #ffffff
+text = #000000
+muted = #3d3d3d
+line = #767676
+accent = #0b4f9c
+accent-text = #ffffff
+ok = #1d6b2c
+ok-bg = #e6f4e8
+bad = #a4160b
+bad-bg = #fde8e6
+waiting = #fff4cc
+chip = #e8e8e8
+bar = #000000
+bar-text = #ffffff
+stripe = #f0f0f0
+
+[dark]
+bg = #000000
+surface = #0d0d0d
+text = #ffffff
+muted = #cfcfcf
+line = #8a8a8a
+accent = #8ec5ff
+accent-text = #000000
+ok = #7ee08f
+ok-bg = #0d2410
+bad = #ff9a8a
+bad-bg = #2e0d08
+waiting = #2b2500
+chip = #1f1f1f
+bar = #ffffff
+bar-text = #000000
+stripe = #141414

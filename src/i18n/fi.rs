@@ -942,4 +942,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "This list has expired. Reload the home page.",
         "Lista ehti vanhentua. Lataa etusivu uudelleen.",
     ),
+    ("Latest post", "Viimeisin viesti"),
+    ("No posts yet", "Ei vielä viestejä"),
+    ("Skip to boards", "Siirry keskustelualueisiin"),
+    ("unread", "lukematta"),
 ];

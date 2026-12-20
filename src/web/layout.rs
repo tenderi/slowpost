@@ -78,6 +78,9 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                         form.inline method="post" action="/logout" { button.link type="submit" { (t("Sign out")) } }
                     }
                 }
+                @if f.active == "new" {
+                    a.skip-boards href="#alueet" { (t("Skip to boards")) }
+                }
                 div.shell {
                     aside.side {
                         section {

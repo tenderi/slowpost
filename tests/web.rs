@@ -496,6 +496,75 @@ async fn writing_and_reading_a_thread() {
 }
 
 #[tokio::test]
+async fn board_index_resumes_unread_activity_and_excludes_private_posts() {
+    use slowpost::service::prefs;
+    let h = h().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let writer = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "Travel").await;
+    let empty = h.board(&admin, "Books").await;
+    let cookie = sign_in(&h, &reader).await;
+    let (thread, _) = posts::new_thread(&h.app, &admin, board.id, "Camping", "Tent", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 19, 18, 0));
+    h.deliver().await;
+    posts::thread_page(&h.app, &reader, thread.id)
+        .await
+        .unwrap();
+    // In one batch the older thread receives the newest reply.
+    posts::new_thread(&h.app, &admin, board.id, "Trains", "Tickets", true, h.now())
+        .await
+        .unwrap();
+    let (first, _) = posts::reply_now(&h.app, &admin, thread.id, "First", h.now())
+        .await
+        .unwrap();
+    let (last, _) = posts::reply_now(&h.app, &writer, thread.id, "Last", h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 20, 7, 0));
+    assert_eq!(h.deliver().await, 3);
+    posts::reply_now(&h.app, &admin, thread.id, "Private", h.now())
+        .await
+        .unwrap();
+    posts::new_thread(&h.app, &admin, empty.id, "Secret", "Private", true, h.now())
+        .await
+        .unwrap();
+    for path in ["/", "/boards"] {
+        let page = send(&h, get(path, Some(&cookie))).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let table = page
+            .body
+            .split_once("<table class=\"forum-index\"")
+            .unwrap()
+            .1
+            .split_once("</table>")
+            .unwrap()
+            .0;
+        assert!(table.find("Travel").unwrap() < table.find("Books").unwrap());
+        assert!(table.contains(&format!("href=\"/t/{}#p-{}\">Camping", thread.id, first.id)));
+        assert!(table.contains("Pekka · <time"));
+        assert!(table.contains("class=\"count\">2"));
+        assert!(table.contains("No posts yet"));
+        assert!(!table.contains("Secret"));
+    }
+    posts::delete(&h.app, &admin, last.id).await.unwrap();
+    prefs::set(&h.app, &reader, thread.id, prefs::Mode::Muted)
+        .await
+        .unwrap();
+    let page = send(&h, get("/boards", Some(&cookie))).await;
+    let table = page
+        .body
+        .split_once("<table class=\"forum-index\"")
+        .unwrap()
+        .1;
+    assert!(table.contains("Admin · <time"));
+    assert!(table.contains(&format!("href=\"/t/{}\">Camping", thread.id)));
+    assert!(table.contains("class=\"count\">1"));
+}
+
+#[tokio::test]
 async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
     let h = h_instant().await;
     let admin = h.admin().await;

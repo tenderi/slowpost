@@ -16,6 +16,15 @@ This is a small forum for friends, built for slow conversation.
 - **No likes, no counts, no feed.** A reply is the only reaction.
 ";
 
+pub const DEFAULT_ABOUT_FI: &str = "\
+Tämä on pieni foorumi ystäville, tehty hitaalle keskustelulle.
+
+- **Viestit saapuvat erissä.** Lähettämäsi viesti jaetaan seuraavana jakoaikana yhdessä muiden kanssa. Vastaamisella ei ole kiire.
+- **Jokainen täällä on jonkun tuttunsa kutsuma.** Kutsu vain ihmisiä, jotka tunnet.
+- **Kirjoita omin sanoin.** Älä julkaise tekoälyn kirjoittamaa tekstiä. Mikään ei valvo tätä; luotamme toisiimme.
+- **Ei tykkäyksiä, ei laskureita, ei syötettä.** Vastaus on ainoa reaktio.
+";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub instance_name: String,
@@ -31,6 +40,8 @@ pub struct Settings {
     pub posts_per_thread_per_day: i64,
     /// Open invites per member; 0 means no limit. Admins are never limited.
     pub invite_quota: i64,
+    /// The forum's language; members may choose their own.
+    pub language: crate::i18n::Lang,
 }
 
 impl Default for Settings {
@@ -46,6 +57,7 @@ impl Default for Settings {
             storage_quota_mb: 0,
             posts_per_thread_per_day: 0,
             invite_quota: 0,
+            language: crate::i18n::Lang::En,
         }
     }
 }
@@ -70,7 +82,21 @@ impl Settings {
                 self.posts_per_thread_per_day.to_string(),
             ),
             ("invite_quota", self.invite_quota.to_string()),
+            ("language", self.language.code().to_string()),
         ]
+    }
+
+    /// The About text; an untouched default comes in the reader's language.
+    pub fn about(&self, lang: crate::i18n::Lang) -> &str {
+        if lang == crate::i18n::Lang::Fi
+            && (self.about_md == DEFAULT_ABOUT.trim() || self.about_md == DEFAULT_ABOUT_FI.trim())
+        {
+            DEFAULT_ABOUT_FI.trim()
+        } else if self.about_md == DEFAULT_ABOUT_FI.trim() {
+            DEFAULT_ABOUT.trim()
+        } else {
+            &self.about_md
+        }
     }
 
     /// Builds settings from key/value text (the table, or the admin form).
@@ -132,6 +158,10 @@ impl Settings {
                 100,
             )?,
             invite_quota: num("invite_quota", "The invite quota", 0, 0, 100)?,
+            language: match get("language") {
+                None => d.language,
+                Some(v) => crate::i18n::Lang::parse(v).ok_or("Unknown language.")?,
+            },
         })
     }
 }

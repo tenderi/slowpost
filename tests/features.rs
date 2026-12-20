@@ -748,3 +748,31 @@ async fn passkeys_register_and_sign_in() {
     assert!(passkeys::login(&h.app, &a, h.now()).await.is_err());
     assert!(passkeys::remove(&h.app, &admin, pk.id).await.is_err());
 }
+
+#[tokio::test]
+async fn emails_are_written_in_the_recipients_language() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    members::set_language(&h.app, &anna, "fi").await.unwrap();
+    h.mail.take();
+    auth::request_login(&h.app, "anna@example.org", h.now())
+        .await
+        .unwrap();
+    auth::request_login(&h.app, "admin@example.org", h.now())
+        .await
+        .unwrap();
+    let sent = h.mail.take();
+    assert!(
+        sent[0].subject.starts_with("Kirjaudu"),
+        "{}",
+        sent[0].subject
+    );
+    assert!(sent[0].text.starts_with("Hei Anna,"));
+    assert!(
+        sent[1].subject.starts_with("Sign in"),
+        "{}",
+        sent[1].subject
+    );
+    assert!(members::set_language(&h.app, &anna, "sv").await.is_err());
+}

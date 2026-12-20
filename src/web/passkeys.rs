@@ -25,9 +25,9 @@ pub fn routes() -> Router<App> {
 
 fn json_error(e: AppError) -> Response {
     let (code, msg) = match e {
-        AppError::Invalid(m) => (StatusCode::BAD_REQUEST, m),
-        AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
-        AppError::NotFound => (StatusCode::NOT_FOUND, "Not found.".into()),
+        AppError::Invalid(m) => (StatusCode::BAD_REQUEST, crate::i18n::msg(&m)),
+        AppError::Forbidden(m) => (StatusCode::FORBIDDEN, crate::i18n::msg(&m)),
+        AppError::NotFound => (StatusCode::NOT_FOUND, crate::i18n::t("Not found.").into()),
         e => {
             tracing::error!("passkey request failed: {e:#}");
             (

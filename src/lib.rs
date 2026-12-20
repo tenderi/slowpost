@@ -4,6 +4,7 @@
 pub mod config;
 pub mod db;
 pub mod domain;
+pub mod i18n;
 pub mod scheduler;
 pub mod service;
 pub mod web;

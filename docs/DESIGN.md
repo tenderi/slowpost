@@ -268,7 +268,7 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 - [x] Passkeys
 - [x] Invite tree view and invite quotas
 - [x] Data export for members (their own posts as Markdown) and for admins (whole instance)
-- [ ] Finnish and other translations
+- [x] Finnish (other languages: add a table like `src/i18n/fi.rs`)
 
 Also built after v0.1: changing your address (confirmed by the new one), signing out everywhere, leaving the forum (optionally taking your posts), a sign-in email rate limit, one-click unsubscribe, deleting images taken out of a post, and admins renaming and moving threads.
 
@@ -310,6 +310,8 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **Passkeys are hand-rolled WebAuthn, without OpenSSL,** so the binary stays static: a small CBOR reader, and signature checks for ES256 (`p256`), EdDSA (`ed25519-dalek`) and RS256 (computed directly, for Windows Hello). Attestation is "none": which device made a key doesn't matter here. Keys are discoverable, so signing in needs no address typed. Each challenge works once and for five minutes; a signature counter that goes backwards is refused. Email links keep working. Browsers allow passkeys only on a named host over HTTPS (or localhost), so the option is hidden elsewhere.
 - **New members start caught up.** `members.joined_seq` makes everything delivered before they joined count as read, so they aren’t greeted by a backlog.
 
+- **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request (the member's choice, else the forum's); emails take the recipient's language explicitly.
+
 Schema differences from the sketch above:
 
 - `posts.seq`: a counter set at delivery. Read positions (`read_marks.last_read_seq`) and digests track seqs, because post ids follow drafting order and a post drafted early can be delivered late.
@@ -320,4 +322,5 @@ Schema differences from the sketch above:
 - `posts_fts` (FTS5, external content, kept in step by triggers) for search.
 - `thread_prefs` (muted or followed, with the seq following started from) and `email_tokens` (reply, new-thread and unsubscribe tokens) for email in and out.
 - `passkeys` (COSE public key, algorithm, counter, a name) and `webauthn_challenges`.
+- `members.language` (`''` follows the forum's language, set in the admin settings).
 - `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).

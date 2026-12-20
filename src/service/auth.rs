@@ -6,6 +6,7 @@ use super::members::{self, Member};
 use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
 use crate::db::{parse_ts, ts};
 use crate::domain::text;
+use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
 
 pub const LOGIN_TTL: Duration = Duration::minutes(20);
@@ -161,14 +162,16 @@ pub async fn start_join(
     .execute(&app.db)
     .await?;
     let s = settings::load(app).await?;
+    let lang = s.language;
     let url = login_url(app, &raw);
     app.mailer
         .send(Email {
             to: email,
-            subject: format!("Confirm your address to join {}", s.instance_name),
-            text: format!(
-                "Hello {name},\n\nOpen this link to confirm your address and join {}:\n\n{url}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
-                s.instance_name
+            subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nOpen this link to confirm your address and join {}:\n\n{}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
+                &[&name, &s.instance_name, &url],
             ),
             ..Default::default()
         })
@@ -217,14 +220,16 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
     .execute(&app.db)
     .await?;
     let s = settings::load(app).await?;
+    let lang = m.lang(s.language);
     let url = login_url(app, &raw);
     app.mailer
         .send(Email {
             to: m.email.clone(),
-            subject: format!("Sign in to {}", s.instance_name),
-            text: format!(
-                "Hello {},\n\nOpen this link to sign in to {}:\n\n{url}\n\nThe link works once, within 20 minutes. If you didn't ask for it, you can ignore this email.\n",
-                m.display_name, s.instance_name
+            subject: trf(lang, "Sign in to {}", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nOpen this link to sign in to {}:\n\n{}\n\nThe link works once, within 20 minutes. If you didn't ask for it, you can ignore this email.\n",
+                &[&m.display_name, &s.instance_name, &url],
             ),
             ..Default::default()
         })
@@ -464,14 +469,16 @@ pub async fn request_email_change(
     .execute(&app.db)
     .await?;
     let s = settings::load(app).await?;
+    let lang = me.lang(s.language);
     let url = app.cfg.url(&format!("/email/{raw}"));
     app.mailer
         .send(Email {
             to: email,
-            subject: format!("Confirm your new address for {}", s.instance_name),
-            text: format!(
-                "Hello {},\n\nOpen this link to use this address on {}:\n\n{url}\n\nThe link works once, within 24 hours. If you didn't ask for this, ignore it and nothing changes.\n",
-                me.display_name, s.instance_name
+            subject: trf(lang, "Confirm your new address for {}", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nOpen this link to use this address on {}:\n\n{}\n\nThe link works once, within 24 hours. If you didn't ask for this, ignore it and nothing changes.\n",
+                &[&me.display_name, &s.instance_name, &url],
             ),
             ..Default::default()
         })
@@ -517,14 +524,16 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
         .await?;
     // Tell the old address, in case this wasn't them.
     let s = settings::load(app).await?;
+    let lang = old.lang(s.language);
     let _ = app
         .mailer
         .send(Email {
             to: old.email.clone(),
-            subject: format!("Your address on {} was changed", s.instance_name),
-            text: format!(
-                "Hello {},\n\nYour address on {} is now {email}. If you didn't do this, tell an admin.\n",
-                old.display_name, s.instance_name
+            subject: trf(lang, "Your address on {} was changed", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nYour address on {} is now {}. If you didn't do this, tell an admin.\n",
+                &[&old.display_name, &s.instance_name, &email],
             ),
             ..Default::default()
         })

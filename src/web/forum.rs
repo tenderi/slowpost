@@ -4,6 +4,7 @@
 use super::layout::{self, Composer};
 use super::{Ctx, Flash, MultiForm, Viewer, WebError, WebResult, go, go_error};
 use crate::domain::markdown;
+use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
 use crate::service::{App, AppError, boards, email_tokens, prefs, search};
@@ -48,14 +49,14 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let (_, waiting) = cx.queue;
     let next = cx.eta_label();
     let body = html! {
-        h1 { "New since your last visit" }
+        h1 { (t("New since your last visit")) }
         @if waiting > 0 {
-            p.muted { "You have " a href="/mine" { (waiting) " post" @if waiting != 1 { "s" } } " waiting for delivery." }
+            p.muted { a href="/mine" { @if waiting == 1 { (t("You have 1 post waiting for delivery.")) } @else { (tf("You have {} posts waiting for delivery.", &[&waiting])) } } }
         }
         @if unread.is_empty() {
             div.caught-up {
-                p.big { "You're all caught up." }
-                p.muted { "The next delivery is at " (next) ". Nothing new will appear before then." }
+                p.big { (t("You're all caught up.")) }
+                p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[&next])) }
             }
         } @else {
             @for u in &unread {
@@ -64,39 +65,42 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                     h2 { a href={"/t/" (u.thread.id) "#p-" (u.first_unread.post.id)} { (u.thread.title) } }
                     p.small {
                         @if u.is_new_thread {
-                            "New thread by " (u.first_unread.author_name)
-                            @if u.new_posts > 1 { ", " (u.new_posts - 1) " more post" @if u.new_posts > 2 { "s" } }
+                            (tf("New thread by {}", &[&u.first_unread.author_name]))
+                            @if u.new_posts == 2 { (t(", 1 more post")) }
+                            @if u.new_posts > 2 { (tf(", {} more posts", &[&(u.new_posts - 1)])) }
                         } @else {
-                            (u.new_posts) " new post" @if u.new_posts != 1 { "s" } " from " (crate::domain::text::name_list(&u.authors))
+                            @let who = crate::domain::text::name_list(&u.authors);
+                            @if u.new_posts == 1 { (tf("1 new post from {}", &[&who])) }
+                            @else { (tf("{} new posts from {}", &[&u.new_posts, &who])) }
                         }
                     }
                     p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
                 }
             }
             div.caught-up {
-                p { "That's everything. You're all caught up once you've read these." }
-                form method="post" action="/read-all" { button type="submit" { "Mark everything as read" } }
-                p.muted.small { "The next delivery is at " (next) "." }
+                p { (t("That's everything. You're all caught up once you've read these.")) }
+                form method="post" action="/read-all" { button type="submit" { (t("Mark everything as read")) } }
+                p.muted.small { (tf("The next delivery is at {}.", &[&next])) }
             }
         }
-        h2 { "Boards" }
+        h2 { (t("Boards")) }
         (board_list(&summaries))
     };
-    Ok(cx.page("New", "new", &flash, body))
+    Ok(cx.page(t("New"), "new", &flash, body))
 }
 
 fn board_list(summaries: &[boards::BoardSummary]) -> Html {
     html! {
         @if summaries.is_empty() {
-            p.muted { "There are no boards yet. An admin can create them under Admin → Boards." }
+            p.muted { (t("There are no boards yet. An admin can create them under Admin → Boards.")) }
         }
         ul.boards {
             @for s in summaries {
                 li {
                     a.name href={"/b/" (s.board.slug)} { (s.board.name) }
                     @if !s.board.description.is_empty() { span.muted { " · " (s.board.description) } }
-                    @if let (Some(id), Some(t)) = (s.latest_thread_id, &s.latest_title) {
-                        br; span.small.muted { "Latest: " a href={"/t/" (id)} { (t) } }
+                    @if let (Some(id), Some(title)) = (s.latest_thread_id, &s.latest_title) {
+                        br; span.small.muted { (t("Latest:")) " " a href={"/t/" (id)} { (title) } }
                     }
                 }
             }
@@ -117,10 +121,10 @@ async fn boards_index(
     let cx = Ctx::new(&app, me).await?;
     let summaries = boards::summaries(&app).await?;
     Ok(cx.page(
-        "Boards",
+        t("Boards"),
         "boards",
         &flash,
-        html! { h1 { "Boards" } (board_list(&summaries)) },
+        html! { h1 { (t("Boards")) } (board_list(&summaries)) },
     ))
 }
 
@@ -155,49 +159,49 @@ async fn board(
         error: q.error,
     };
     let body = html! {
-        p.small.muted { a href="/boards" { "Boards" } " ›" }
+        p.small.muted { a href="/boards" { (t("Boards")) } " ›" }
         div.row {
             h1.grow { (b.name) }
-            a.button.primary href={"/b/" (b.slug) "/new"} { "Start a thread" }
+            a.button.primary href={"/b/" (b.slug) "/new"} { (t("Start a thread")) }
         }
         @if !b.description.is_empty() { p.muted { (b.description) } }
-        @if rows.is_empty() { p.muted { "No threads yet. Start the first one?" } }
+        @if rows.is_empty() { p.muted { (t("No threads yet. Start the first one?")) } }
         ul.threads {
             @for r in &rows {
                 li class=[r.unread.then_some("unread")] {
                     @match drafts.get(&r.thread.id) {
                         Some(p) if p.status == "draft" => {
-                            a.title href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { "draft" }
+                            a.title href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { (t("draft")) }
                         }
-                        Some(_) => { a.title href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { "waiting" } }
+                        Some(_) => { a.title href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
                         None => {
                             a.title href={"/t/" (r.thread.id)} { (r.thread.title) }
-                            @if r.unread { " " span.badge.new { "new" } }
+                            @if r.unread { " " span.badge.new { (t("new")) } }
                             @match r.pref {
-                                prefs::Mode::Muted => { " " span.badge { "muted" } }
-                                prefs::Mode::Followed => { " " span.badge { "following" } }
+                                prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
+                                prefs::Mode::Followed => { " " span.badge { (t("following")) } }
                                 prefs::Mode::Normal => {}
                             }
                         }
                     }
                     br;
                     span.small.muted {
-                        "Started by " (r.started_by)
-                        @if let (Some(a), Some(t)) = (&r.last_author, &r.thread.last_delivered_at) {
-                            " · last post by " (a) ", " (layout::when(crate::db::parse_ts(t), cx.now, cx.tz()))
+                        (tf("Started by {}", &[&r.started_by]))
+                        @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
+                            " · " (tf("last post by {}, {}", &[a, &layout::when(crate::db::parse_ts(at), cx.now, cx.tz())]))
                         }
                     }
                 }
             }
         }
         nav.pager {
-            @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { "← Newer" } }
-            @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { "Older →" } }
+            @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { (t("← Newer")) } }
+            @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { (t("Older →")) } }
         }
         @if let Some(a) = &board_addr {
             p.small.muted.email-addr {
-                "Start a thread by email: write to " a href={"mailto:" (a)} { (a) }
-                " from " (cx.me.email) ". The subject becomes the title. This address is yours alone."
+                (t("Start a thread by email:")) " " a href={"mailto:" (a)} { (a) } " "
+                (tf("Send it from {}. The subject becomes the title. This address is yours alone.", &[&cx.me.email]))
             }
         }
     };
@@ -265,16 +269,16 @@ async fn thread(
         }
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
-                summary.small { "Admin: rename or move" }
+                summary.small { (t("Admin: rename or move")) }
                 div {
                     form.row method="post" action={"/t/" (tp.thread.id) "/admin"} {
-                        input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label="Title" required;
-                        select name="board_id" aria-label="Board" {
+                        input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
+                        select name="board_id" aria-label=(t("Board")) {
                             @for b in &cx.boards {
                                 option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
                             }
                         }
-                        button type="submit" { "Save" }
+                        button type="submit" { (t("Save")) }
                     }
                 }
             }
@@ -282,7 +286,7 @@ async fn thread(
         div.thread {
             @for v in &tp.posts {
                 @if read_before && Some(v.post.id) == tp.first_unread_id {
-                    div.divider id="new" { span { "New since your last visit" } }
+                    div.divider id="new" { span { (t("New since your last visit")) } }
                 }
                 (layout::post(v, &pc))
             }
@@ -290,7 +294,7 @@ async fn thread(
         }
         @if tp.thread.is_delivered() {
             section #reply {
-                h2 { "Reply" }
+                h2 { (t("Reply")) }
                 (layout::composer(&Composer {
                     action: &format!("/t/{}/reply", tp.thread.id),
                     title: None,
@@ -301,14 +305,14 @@ async fn thread(
                 }))
                 @if let Some(a) = &reply_addr {
                     p.small.muted.email-addr {
-                        "Or reply by email: " a href={"mailto:" (a)} { (a) }
-                        " (private to you; mail it from " (cx.me.email) ")"
+                        (t("Or reply by email:")) " " a href={"mailto:" (a)} { (a) } " "
+                        (tf("(private to you; send it from {})", &[&cx.me.email]))
                     }
                 }
                 @if let Some(d) = &tp.draft {
                     details.confirm {
-                        summary.small { "Discard this draft" }
-                        form method="post" action={"/p/" (d.id) "/discard"} { button.danger type="submit" { "Discard the draft and its images" } }
+                        summary.small { (t("Discard this draft")) }
+                        form method="post" action={"/p/" (d.id) "/discard"} { button.danger type="submit" { (t("Discard the draft and its images")) } }
                     }
                 }
             }
@@ -325,9 +329,9 @@ fn pref_form(thread_id: i64, pref: prefs::Mode) -> Html {
     };
     html! {
         form.segmented method="post" action={"/t/" (thread_id) "/pref"} {
-            (opt(prefs::Mode::Normal, "Normal", "In New and in your digest"))
-            (opt(prefs::Mode::Followed, "Follow", "Email me after each delivery in this thread"))
-            (opt(prefs::Mode::Muted, "Mute", "Keep this thread out of New and the digest"))
+            (opt(prefs::Mode::Normal, t("Normal"), t("In New and in your digest")))
+            (opt(prefs::Mode::Followed, t("Follow"), t("Email me after each delivery in this thread")))
+            (opt(prefs::Mode::Muted, t("Mute"), t("Keep this thread out of New and the digest")))
         }
     }
 }
@@ -345,16 +349,22 @@ async fn thread_pref(
 ) -> WebResult {
     let mode = prefs::Mode::parse(&f.mode).ok_or(AppError::Invalid("Unknown choice.".into()))?;
     prefs::set(&app, &me, id, mode).await?;
-    let notice = match mode {
-        prefs::Mode::Normal => "This thread is back to normal.",
-        prefs::Mode::Followed => {
-            "Following: you'll get an email after each delivery in this thread, and it stays out of your digest."
-        }
-        prefs::Mode::Muted => {
-            "Muted: this thread stays out of New and your digest. You can still open it from its board."
-        }
-    };
-    Ok(go(&format!("/t/{id}"), Some(notice)))
+    let to = format!("/t/{id}");
+    Ok(match mode {
+        prefs::Mode::Normal => go(&to, Some("This thread is back to normal.")),
+        prefs::Mode::Followed => go(
+            &to,
+            Some(
+                "Following: you'll get an email after each delivery in this thread, and it stays out of your digest.",
+            ),
+        ),
+        prefs::Mode::Muted => go(
+            &to,
+            Some(
+                "Muted: this thread stays out of New and your digest. You can still open it from its board.",
+            ),
+        ),
+    })
 }
 
 #[derive(Deserialize)]
@@ -395,24 +405,24 @@ async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         html! {
             li {
                 a href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
-                span.small.muted { " in " (x.board.name) }
-                @if let Some(eta) = x.eta { " " span.badge { "delivered at " (layout::slot_label(eta, cx.now, cx.tz())) } }
+                span.small.muted { " " (tf("in {}", &[&x.board.name])) }
+                @if let Some(eta) = x.eta { " " span.badge { (tf("delivered at {}", &[&layout::slot_label(eta, cx.now, cx.tz())])) } }
                 @let ex = markdown::excerpt(&x.post.body_md, 140);
                 @if !ex.is_empty() { br; span.small { (ex) } }
             }
         }
     };
     let body = html! {
-        h1 { "Your drafts and waiting posts" }
-        h2 { "Waiting for delivery" }
-        @if waiting.is_empty() { p.muted { "Nothing is waiting." } }
+        h1 { (t("Your drafts and waiting posts")) }
+        h2 { (t("Waiting for delivery")) }
+        @if waiting.is_empty() { p.muted { (t("Nothing is waiting.")) } }
         ul.queue { @for x in &waiting { (row(x)) } }
-        p.muted.small { "Waiting posts can still be edited or withdrawn until they're delivered." }
-        h2 { "Drafts" }
-        @if drafts.is_empty() { p.muted { "No drafts." } }
+        p.muted.small { (t("Waiting posts can still be edited or withdrawn until they're delivered.")) }
+        h2 { (t("Drafts")) }
+        @if drafts.is_empty() { p.muted { (t("No drafts.")) } }
         ul.queue { @for x in &drafts { (row(x)) } }
     };
-    Ok(cx.page("Yours", "mine", &flash, body))
+    Ok(cx.page(t("Yours"), "mine", &flash, body))
 }
 
 // ---------------------------------------------------------------- writing
@@ -435,8 +445,6 @@ fn act(f: &MultiForm) -> Act {
         _ => Act::Draft,
     }
 }
-
-const UNTITLED: &str = "Untitled draft";
 
 /// Stores the form's image for a post and returns the body with it added.
 async fn add_image(
@@ -501,7 +509,7 @@ async fn new_thread_page(
     cx.board_id = Some(b.id);
     let body = html! {
         p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
-        h1 { "Start a thread" }
+        h1 { (t("Start a thread")) }
         (layout::composer(&Composer {
             action: &format!("/b/{}/new", b.slug),
             title: Some(""),
@@ -511,7 +519,7 @@ async fn new_thread_page(
             autosave: true,
         }))
     };
-    Ok(cx.page("Start a thread", "boards", &flash, body))
+    Ok(cx.page(t("Start a thread"), "boards", &flash, body))
 }
 
 async fn new_thread(
@@ -532,7 +540,7 @@ async fn new_thread(
     let again = |msg: &str| {
         compose_again(
             &cx,
-            "Start a thread",
+            t("Start a thread"),
             Composer {
                 action: &action,
                 title: Some(title),
@@ -548,7 +556,7 @@ async fn new_thread(
         return Ok(again("The thread needs a title."));
     }
     let title = if title.trim().is_empty() {
-        UNTITLED
+        t("Untitled draft")
     } else {
         title
     };
@@ -613,7 +621,7 @@ async fn reply(
             let action = format!("/t/{id}/reply");
             return Ok(compose_again(
                 &cx,
-                "Reply",
+                t("Reply"),
                 Composer {
                     action: &action,
                     title: None,
@@ -677,14 +685,14 @@ async fn edit_page(
     if p.status == "deleted" {
         return Err(AppError::Invalid("That post was deleted.".into()).into());
     }
-    let t = posts::get_thread(&app, p.thread_id).await?;
-    let b = boards::get(&app, t.board_id).await?;
+    let th = posts::get_thread(&app, p.thread_id).await?;
+    let b = boards::get(&app, th.board_id).await?;
     let is_first =
-        posts::first_post_id(&app, t.id).await? == Some(p.id) && t.created_by == cx.me.id;
+        posts::first_post_id(&app, th.id).await? == Some(p.id) && th.created_by == cx.me.id;
     let heading = match p.status.as_str() {
-        "draft" => "Edit draft",
-        "waiting" => "Edit waiting post",
-        _ => "Edit post",
+        "draft" => t("Edit draft"),
+        "waiting" => t("Edit waiting post"),
+        _ => t("Edit post"),
     };
     let eta = match p.sent_at.as_deref() {
         Some(s) => Some(layout::slot_label(
@@ -697,16 +705,16 @@ async fn edit_page(
     let body = html! {
         p.small.muted {
             a href={"/b/" (b.slug)} { (b.name) } " › "
-            @if t.is_delivered() { a href={"/t/" (t.id)} { (t.title) } } @else { (t.title) }
+            @if th.is_delivered() { a href={"/t/" (th.id)} { (th.title) } } @else { (th.title) }
         }
         h1 { (heading) }
         @if p.status == "waiting" {
-            @if let Some(e) = &eta { p.notice { "Sent. It will be delivered at " (e) ". You can still change it until then." } }
+            @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }
         }
         div #compose {
             (layout::composer(&Composer {
                 action: &format!("/p/{}/edit", p.id),
-                title: is_first.then_some(t.title.as_str()),
+                title: is_first.then_some(th.title.as_str()),
                 body: &p.body_md,
                 eta,
                 status: &p.status,
@@ -715,15 +723,15 @@ async fn edit_page(
         }
         div.row {
             @if p.status == "waiting" {
-                form.inline method="post" action={"/p/" (p.id) "/withdraw"} { button type="submit" { "Withdraw to drafts" } }
+                form.inline method="post" action={"/p/" (p.id) "/withdraw"} { button type="submit" { (t("Withdraw to drafts")) } }
                 @if cx.me.is_admin() {
-                    form.inline method="post" action={"/p/" (p.id) "/deliver-now"} { button type="submit" title="For practical announcements only" { "Deliver now" } }
+                    form.inline method="post" action={"/p/" (p.id) "/deliver-now"} { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
                 }
             }
             @if p.status == "draft" {
                 details.confirm {
-                    summary { "Discard draft" }
-                    form method="post" action={"/p/" (p.id) "/discard"} { button.danger type="submit" { "Discard the draft and its images" } }
+                    summary { (t("Discard draft")) }
+                    form method="post" action={"/p/" (p.id) "/discard"} { button.danger type="submit" { (t("Discard the draft and its images")) } }
                 }
             }
         }
@@ -745,11 +753,11 @@ async fn edit(
         return Ok(saved_silently());
     }
     let body = f.get("body");
-    let title = f.fields.get("title").map(|t| {
-        if t.trim().is_empty() && p.status == "draft" {
-            UNTITLED
+    let title = f.fields.get("title").map(|title| {
+        if title.trim().is_empty() && p.status == "draft" {
+            t("Untitled draft")
         } else {
-            t.as_str()
+            title.as_str()
         }
     });
     let edit_url = format!("/p/{id}/edit");
@@ -758,7 +766,7 @@ async fn edit(
         Err(AppError::Invalid(m)) => {
             return Ok(compose_again(
                 &cx,
-                "Edit post",
+                t("Edit post"),
                 Composer {
                     action: &edit_url,
                     title,
@@ -960,24 +968,24 @@ async fn search_page(
     };
     let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
     let body = html! {
-        h1 { "Search" }
+        h1 { (t("Search")) }
         form.row.search-big method="get" action="/search" {
-            input.grow type="search" name="q" value=(q.q) placeholder="Words to find" autofocus;
-            button.primary type="submit" { "Search" }
+            input.grow type="search" name="q" value=(q.q) placeholder=(t("Words to find")) autofocus;
+            button.primary type="submit" { (t("Search")) }
         }
         @if q.q.trim().is_empty() {
-            p.muted { "Search the text of every delivered post. All the words must appear; the ends of words can be left off (" i { "kahv" } " finds " i { "kahvi" } ")." }
+            p.muted { (t("Search the text of every delivered post. All the words must appear; the ends of words can be left off (kahv finds kahvi).")) }
         } @else {
             @if !titles.is_empty() {
-                h2 { "Threads" }
+                h2 { (t("Threads")) }
                 ul.threads {
-                    @for t in &titles {
-                        li { a.title href={"/t/" (t.thread_id)} { (t.title) } " " span.small.muted { "in " (t.board_name) } }
+                    @for th in &titles {
+                        li { a.title href={"/t/" (th.thread_id)} { (th.title) } " " span.small.muted { (tf("in {}", &[&th.board_name])) } }
                     }
                 }
             }
-            h2 { "Posts" }
-            @if hits.is_empty() { p.muted { "No posts match." } }
+            h2 { (t("Posts")) }
+            @if hits.is_empty() { p.muted { (t("No posts match.")) } }
             ul.hits {
                 @for h in &hits {
                     li {
@@ -988,15 +996,15 @@ async fn search_page(
                 }
             }
             nav.pager {
-                @if page > 0 { a href={"/search?q=" (enc(&q.q)) "&page=" (page - 1)} { "← Better matches" } }
-                @if more { a href={"/search?q=" (enc(&q.q)) "&page=" (page + 1)} { "More →" } }
+                @if page > 0 { a href={"/search?q=" (enc(&q.q)) "&page=" (page - 1)} { (t("← Better matches")) } }
+                @if more { a href={"/search?q=" (enc(&q.q)) "&page=" (page + 1)} { (t("More →")) } }
             }
         }
     };
     let title = if q.q.trim().is_empty() {
-        "Search".to_string()
+        t("Search").to_string()
     } else {
-        format!("Search: {}", q.q.trim())
+        tf("Search: {}", &[&q.q.trim()])
     };
     Ok(cx.page(&title, "search", &Flash::default(), body))
 }

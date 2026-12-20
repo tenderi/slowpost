@@ -46,7 +46,7 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
       if (next) { form.setAttribute("action", next); history.replaceState(null, "", next); }
       if (r.ok && saved) {
         const now = new Date();
-        saved.textContent = "Draft saved " + now.toTimeString().slice(0, 5);
+        saved.textContent = (saved.dataset.label || "Draft saved {}").replace("{}", now.toTimeString().slice(0, 5));
       }
     } catch (_) { dirty = true; }
   }, 3000);
@@ -226,7 +226,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       body: JSON.stringify(body || {}),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || "Something went wrong.");
+    if (!r.ok) throw new Error(data.error || document.body.dataset.errorText || "Something went wrong.");
     return data;
   };
   const show = (box, msg) => {
@@ -255,7 +255,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
         });
         location.href = "/profile?notice=" + encodeURIComponent("Passkey added. Next time, sign in with it.");
       } catch (e) {
-        if (e && e.name === "InvalidStateError") show(reg, "This device already has a passkey for this forum.");
+        if (e && e.name === "InvalidStateError") show(reg, reg.dataset.existsText || "This device already has a passkey for this forum.");
         else if (!cancelled(e)) show(reg, e.message || String(e));
       } finally {
         button.disabled = false;

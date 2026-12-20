@@ -12,6 +12,7 @@ use super::members::{self, Member};
 use super::uploads::{self, Kind};
 use super::{App, AppError, Email, Result, posts};
 use crate::domain::reply;
+use crate::i18n::trf;
 use chrono::{DateTime, Utc};
 use mail_parser::{MessageParser, MimeHeaders};
 
@@ -183,17 +184,18 @@ pub async fn process(app: &App, raw: &[u8], now: DateTime<Utc>) -> Result<Outcom
     };
 
     let s = super::settings::load(app).await?;
+    let l = member.lang(s.language);
     match result {
         Ok((p, eta, title)) => {
-            let when = super::digest::format_time(eta, app.cfg.tz);
+            let when = crate::i18n::slot(l, eta, now, app.cfg.tz);
             tell(
                 app,
                 &member.email,
-                &format!("Received: {title}"),
-                format!(
-                    "Your post in \"{title}\" on {} arrived. It will be delivered at {when}.\nUntil then you can edit or withdraw it: {}\n",
-                    s.instance_name,
-                    app.cfg.url(&format!("/p/{}/edit", p.id))
+                &trf(l, "Received: {}", &[&title]),
+                trf(
+                    l,
+                    "Your post in \"{}\" on {} arrived. It will be delivered {}.\nUntil then you can edit or withdraw it: {}\n",
+                    &[&title, &s.instance_name, &when, &app.cfg.url(&format!("/p/{}/edit", p.id))],
                 ),
             )
             .await;
@@ -203,10 +205,11 @@ pub async fn process(app: &App, raw: &[u8], now: DateTime<Utc>) -> Result<Outcom
             tell(
                 app,
                 &member.email,
-                &format!("Not posted: {}", reply::clean_subject(&subject)),
-                format!(
-                    "Your email to {} couldn't be posted: {reason}\n\nNothing was published. You can also write on the forum: {}\n",
-                    s.instance_name, app.cfg.base_url
+                &trf(l, "Not posted: {}", &[&reply::clean_subject(&subject)]),
+                trf(
+                    l,
+                    "Your email to {} couldn't be posted: {}\n\nNothing was published. You can also write on the forum: {}\n",
+                    &[&s.instance_name, &crate::i18n::msgl(l, &reason), &app.cfg.base_url],
                 ),
             )
             .await;

@@ -4,6 +4,7 @@ use super::layout;
 use super::{Admin, Ctx, Flash, WebResult, go, go_error};
 use crate::db::parse_ts;
 use crate::domain::schedule;
+use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
 use crate::service::{App, AppError, auth, boards, members, posts, uploads};
 use axum::Router;
@@ -37,18 +38,26 @@ pub fn routes() -> Router<App> {
 }
 
 fn tabs(active: &str) -> Html {
-    let t = |href: &str, label: &str, key: &str| {
+    let tab = |href: &str, label: &str, key: &str| {
         html! {
             a href=(href) class=[(active == key).then_some("on")] { (label) }
         }
     };
     html! {
         nav.tabs {
-            (t("/admin/settings", "Settings", "settings"))
-            (t("/admin/boards", "Boards", "boards"))
-            (t("/admin/members", "Members", "members"))
-            (t("/admin/data", "Data", "data"))
+            (tab("/admin/settings", t("Settings"), "settings"))
+            (tab("/admin/boards", t("Boards"), "boards"))
+            (tab("/admin/members", t("Members"), "members"))
+            (tab("/admin/data", t("Data"), "data"))
         }
+    }
+}
+
+fn status_label(s: &str) -> &'static str {
+    match s {
+        "suspended" => t("suspended"),
+        "removed" => t("removed"),
+        _ => t("active"),
     }
 }
 
@@ -64,24 +73,29 @@ fn settings_form(s: &Settings, used: i64) -> Html {
     };
     html! {
         form.stack method="post" action="/admin/settings" {
-            label { "Forum name" input type="text" name="instance_name" value=(s.instance_name) maxlength="60"; }
-            label { "About page " span.hint { "Markdown; the community's norms, shown to every member" }
+            label { (t("Forum name")) input type="text" name="instance_name" value=(s.instance_name) maxlength="60"; }
+            label { (t("Language")) " " span.hint { (t("members can choose their own on their profile")) }
+                select name="language" {
+                    @for l in Lang::ALL { option value=(l.code()) selected[s.language == l] { (l.name()) } }
+                }
+            }
+            label { (t("About page")) " " span.hint { (t("Markdown; the community's norms, shown to every member")) }
                 textarea name="about_md" rows="10" { (s.about_md) } }
-            h2 { "Pace" }
-            label { "Delivery times " span.hint { "1–4 a day, like 07:00, 18:00" }
+            h2 { (t("Pace")) }
+            label { (t("Delivery times")) " " span.hint { (t("1–4 a day, like 07:00, 18:00")) }
                 input type="text" name="delivery_slots" value=(schedule::format_slots(&s.slots)); }
-            (num("hold_minutes", "Minimum hold, minutes", "a post sent closer than this to a delivery time waits for the next one", s.hold_minutes))
-            label { "Digest time " span.hint { "when the daily (and Monday's weekly) digest goes out" }
+            (num("hold_minutes", t("Minimum hold, minutes"), t("a post sent closer than this to a delivery time waits for the next one"), s.hold_minutes))
+            label { (t("Digest time")) " " span.hint { (t("when the daily (and Monday's weekly) digest goes out")) }
                 input type="text" name="digest_time" value=(s.digest_time.format("%H:%M")); }
-            (num("posts_per_thread_per_day", "Posts per thread per day", "per member; 0 means no limit", s.posts_per_thread_per_day))
-            h2 { "Images" }
-            (num("max_upload_mb", "Upload limit, MB", "per image", s.max_upload_mb))
-            (num("max_full_quality_mb", "Full-quality upload limit, MB", "per image kept at full quality", s.max_full_quality_mb))
-            (num("storage_quota_mb", "Storage quota per member, MB", "0 means no quota", s.storage_quota_mb))
-            p.small.muted { "Images take " (mb(used)) " in all." }
-            h2 { "Invites" }
-            (num("invite_quota", "Open invites per member", "0 means no limit; admins are never limited", s.invite_quota))
-            div { button.primary type="submit" { "Save settings" } }
+            (num("posts_per_thread_per_day", t("Posts per thread per day"), t("per member; 0 means no limit"), s.posts_per_thread_per_day))
+            h2 { (t("Images")) }
+            (num("max_upload_mb", t("Upload limit, MB"), t("per image"), s.max_upload_mb))
+            (num("max_full_quality_mb", t("Full-quality upload limit, MB"), t("per image kept at full quality"), s.max_full_quality_mb))
+            (num("storage_quota_mb", t("Storage quota per member, MB"), t("0 means no quota"), s.storage_quota_mb))
+            p.small.muted { (tf("Images take {} in all.", &[&mb(used)])) }
+            h2 { (t("Invites")) }
+            (num("invite_quota", t("Open invites per member"), t("0 means no limit; admins are never limited"), s.invite_quota))
+            div { button.primary type="submit" { (t("Save settings")) } }
         }
     }
 }
@@ -93,8 +107,8 @@ async fn settings_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let used = uploads::storage_used(&app, None).await?;
-    let body = html! { h1 { "Admin" } (tabs("settings")) (settings_form(&cx.settings, used)) };
-    Ok(cx.page("Settings", "admin", &flash, body))
+    let body = html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, used)) };
+    Ok(cx.page(t("Settings"), "admin", &flash, body))
 }
 
 async fn settings_save(
@@ -120,10 +134,10 @@ async fn settings_save(
                 error: Some(msg),
             };
             let mut r = cx.page(
-                "Settings",
+                t("Settings"),
                 "admin",
                 &flash,
-                html! { h1 { "Admin" } (tabs("settings")) (settings_form(&shown, used)) },
+                html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&shown, used)) },
             );
             *r.status_mut() = axum::http::StatusCode::BAD_REQUEST;
             Ok(r)
@@ -139,34 +153,34 @@ async fn boards_page(
     let cx = Ctx::new(&app, me).await?;
     let all = boards::list(&app).await?;
     let body = html! {
-        h1 { "Admin" }
+        h1 { (t("Admin")) }
         (tabs("boards"))
-        p.muted { "Keep boards few. A board's address stays the same when it's renamed; only an empty board can be deleted." }
+        p.muted { (t("Keep boards few. A board's address stays the same when it's renamed; only an empty board can be deleted.")) }
         @for (i, b) in all.iter().enumerate() {
             div.card {
                 form.stack method="post" action={"/admin/boards/" (b.id)} {
                     div.row {
-                        label.grow { "Name" input type="text" name="name" value=(b.name) maxlength="60" required; }
+                        label.grow { (t("Name")) input type="text" name="name" value=(b.name) maxlength="60" required; }
                         span.small.muted { "/b/" (b.slug) }
                     }
-                    label { "Description" input type="text" name="description" value=(b.description) maxlength="200"; }
+                    label { (t("Description")) input type="text" name="description" value=(b.description) maxlength="200"; }
                     div.row {
-                        button type="submit" { "Save" }
-                        @if i > 0 { button type="submit" formaction={"/admin/boards/" (b.id) "/up"} { "↑ Up" } }
-                        @if i + 1 < all.len() { button type="submit" formaction={"/admin/boards/" (b.id) "/down"} { "↓ Down" } }
-                        button.danger type="submit" formaction={"/admin/boards/" (b.id) "/delete"} { "Delete" }
+                        button type="submit" { (t("Save")) }
+                        @if i > 0 { button type="submit" formaction={"/admin/boards/" (b.id) "/up"} { (t("↑ Up")) } }
+                        @if i + 1 < all.len() { button type="submit" formaction={"/admin/boards/" (b.id) "/down"} { (t("↓ Down")) } }
+                        button.danger type="submit" formaction={"/admin/boards/" (b.id) "/delete"} { (t("Delete")) }
                     }
                 }
             }
         }
-        h2 { "New board" }
+        h2 { (t("New board")) }
         form.stack method="post" action="/admin/boards" {
-            label { "Name" input type="text" name="name" maxlength="60" required placeholder="General"; }
-            label { "Description" input type="text" name="description" maxlength="200"; }
-            div { button.primary type="submit" { "Create board" } }
+            label { (t("Name")) input type="text" name="name" maxlength="60" required placeholder=(t("General")); }
+            label { (t("Description")) input type="text" name="description" maxlength="200"; }
+            div { button.primary type="submit" { (t("Create board")) } }
         }
     };
-    Ok(cx.page("Boards", "admin", &flash, body))
+    Ok(cx.page(t("Boards"), "admin", &flash, body))
 }
 
 #[derive(Deserialize)]
@@ -194,7 +208,7 @@ async fn board_create(
         boards::create(&app, &me, &f.name, &f.description)
             .await
             .map(|_| ()),
-        "Board created.",
+        t("Board created."),
     )
 }
 
@@ -206,20 +220,20 @@ async fn board_update(
 ) -> WebResult {
     back(
         boards::update(&app, &me, id, &f.name, &f.description).await,
-        "Board saved.",
+        t("Board saved."),
     )
 }
 
 async fn board_up(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::shift(&app, &me, id, true).await, "Moved.")
+    back(boards::shift(&app, &me, id, true).await, t("Moved."))
 }
 
 async fn board_down(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::shift(&app, &me, id, false).await, "Moved.")
+    back(boards::shift(&app, &me, id, false).await, t("Moved."))
 }
 
 async fn board_delete(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::delete(&app, &me, id).await, "Board deleted.")
+    back(boards::delete(&app, &me, id).await, t("Board deleted."))
 }
 
 async fn members_page(
@@ -230,9 +244,9 @@ async fn members_page(
     let cx = Ctx::new(&app, me).await?;
     let tree = auth::invite_tree(&app).await?;
     let body = html! {
-        h1 { "Admin" }
+        h1 { (t("Admin")) }
         (tabs("members"))
-        p.muted { "Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask)." }
+        p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).")) }
         ul.tree {
             @for (m, path) in &tree {
                 li class={"depth" (path.len().min(6))} {
@@ -240,16 +254,16 @@ async fn members_page(
                         (layout::avatar(&m.display_name, m.avatar_upload_id, "small"))
                         div.grow {
                             b { (m.display_name) }
-                            @if m.is_admin() { " " span.badge { "admin" } }
-                            @if !m.is_active() { " " span.badge { (m.status) } }
+                            @if m.is_admin() { " " span.badge { (t("admin")) } }
+                            @if !m.is_active() { " " span.badge { (status_label(&m.status)) } }
                             br;
-                            span.small.muted { (m.email) " · joined " (layout::when(parse_ts(&m.created_at), cx.now, cx.tz())) }
+                            span.small.muted { (m.email) " · " (tf("joined {}", &[&layout::when(parse_ts(&m.created_at), cx.now, cx.tz())])) }
                         }
                         @if m.id != cx.me.id {
                             details.menu {
-                                summary { "Manage" }
+                                summary { (t("Manage")) }
                                 div.stack {
-                                    @for (st, label) in [("active", "Reactivate"), ("suspended", "Suspend"), ("removed", "Remove")] {
+                                    @for (st, label) in [("active", t("Reactivate")), ("suspended", t("Suspend")), ("removed", t("Remove"))] {
                                         @if m.status != st {
                                             form method="post" action={"/admin/members/" (m.id) "/status"} {
                                                 input type="hidden" name="value" value=(st);
@@ -260,16 +274,16 @@ async fn members_page(
                                     form method="post" action={"/admin/members/" (m.id) "/role"} {
                                         @if m.is_admin() {
                                             input type="hidden" name="value" value="member";
-                                            button type="submit" { "Make a regular member" }
+                                            button type="submit" { (t("Make a regular member")) }
                                         } @else {
                                             input type="hidden" name="value" value="admin";
-                                            button type="submit" { "Make an admin" }
+                                            button type="submit" { (t("Make an admin")) }
                                         }
                                     }
                                     details.confirm {
-                                        summary { "Delete all their posts…" }
+                                        summary { (t("Delete all their posts…")) }
                                         form method="post" action={"/admin/members/" (m.id) "/delete-posts"} {
-                                            button.danger type="submit" { "Delete every post by " (m.display_name) }
+                                            button.danger type="submit" { (tf("Delete every post by {}", &[&m.display_name])) }
                                         }
                                     }
                                 }
@@ -280,7 +294,7 @@ async fn members_page(
             }
         }
     };
-    Ok(cx.page("Members", "admin", &flash, body))
+    Ok(cx.page(t("Members"), "admin", &flash, body))
 }
 
 #[derive(Deserialize)]
@@ -305,7 +319,7 @@ async fn member_status(
     back_members(
         members::set_status(&app, &me, id, &f.value)
             .await
-            .map(|_| "Status changed.".into()),
+            .map(|_| t("Status changed.").into()),
     )
 }
 
@@ -318,7 +332,7 @@ async fn member_role(
     back_members(
         members::set_role(&app, &me, id, &f.value)
             .await
-            .map(|_| "Role changed.".into()),
+            .map(|_| t("Role changed.").into()),
     )
 }
 
@@ -330,7 +344,7 @@ async fn member_delete_posts(
     back_members(
         posts::delete_all_by(&app, &me, id)
             .await
-            .map(|n| format!("Deleted {n} post(s).")),
+            .map(|n| tf("Deleted {} post(s).", &[&n])),
     )
 }
 
@@ -350,27 +364,27 @@ async fn data_page(
     .await
     .map_err(crate::service::AppError::from)?;
     let body = html! {
-        h1 { "Admin" }
+        h1 { (t("Admin")) }
         (tabs("data"))
-        h2 { "This forum in numbers" }
-        p { (counts.0) " threads, " (counts.1) " delivered posts, " (counts.2) " images using " (mb(used)) "." }
-        h2 { "Export" }
-        p { "Every delivered post as Markdown, one file per thread, with the pictures, the member list and the About text." }
-        p { a.button href="/admin/export" download { "Download the whole forum" } }
-        p.small.muted { "Drafts and waiting posts are private to their authors and are not included. For a full backup, use the backups described in the deployment guide." }
-        h2 { "Tidy up images" }
-        p { "Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post." }
-        form method="post" action="/admin/data/prune" { button type="submit" { "Delete unused images" } }
+        h2 { (t("This forum in numbers")) }
+        p { (tf("{} threads, {} delivered posts, {} images using {}.", &[&counts.0, &counts.1, &counts.2, &mb(used)])) }
+        h2 { (t("Export")) }
+        p { (t("Every delivered post as Markdown, one file per thread, with the pictures, the member list and the About text.")) }
+        p { a.button href="/admin/export" download { (t("Download the whole forum")) } }
+        p.small.muted { (t("Drafts and waiting posts are private to their authors and are not included. For a full backup, use the backups described in the deployment guide.")) }
+        h2 { (t("Tidy up images")) }
+        p { (t("Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post.")) }
+        form method="post" action="/admin/data/prune" { button type="submit" { (t("Delete unused images")) } }
     };
-    Ok(cx.page("Admin: data", "admin", &flash, body))
+    Ok(cx.page(t("Admin: data"), "admin", &flash, body))
 }
 
 async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
     let n = crate::service::uploads::prune(&app, None).await?;
     let msg = match n {
-        0 => "No unused images.".to_string(),
-        1 => "Deleted 1 unused image.".to_string(),
-        n => format!("Deleted {n} unused images."),
+        0 => t("No unused images.").to_string(),
+        1 => t("Deleted 1 unused image.").to_string(),
+        n => tf("Deleted {} unused images.", &[&n]),
     };
     Ok(go("/admin/data", Some(&msg)))
 }

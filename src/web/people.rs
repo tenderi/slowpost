@@ -3,6 +3,7 @@
 use super::layout;
 use super::{Ctx, Flash, MultiForm, Viewer, WebResult, go, go_error};
 use crate::db::parse_ts;
+use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
 use crate::service::{App, AppError, auth, digest, export, members};
 use axum::Router;
@@ -49,19 +50,19 @@ async fn members_page(
             .map(|m| m.display_name.clone())
     };
     let body = html! {
-        h1 { "Members" }
+        h1 { (t("Members")) }
         ul.members {
             @for m in all.iter().filter(|m| m.status != "removed") {
                 li {
                     (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
                     div {
                         b { (m.display_name) }
-                        @if m.is_admin() { " " span.badge { "admin" } }
-                        @if m.status == "suspended" { " " span.badge { "suspended" } }
+                        @if m.is_admin() { " " span.badge { (t("admin")) } }
+                        @if m.status == "suspended" { " " span.badge { (t("suspended")) } }
                         br;
                         span.small.muted {
-                            "Joined " (parse_ts(&m.created_at).with_timezone(&cx.tz()).format("%B %Y"))
-                            @if let Some(n) = name_of(m.invited_by) { ", invited by " (n) }
+                            (tf("Joined {}", &[&i18n::month_year(i18n::current(), parse_ts(&m.created_at), cx.tz())]))
+                            @if let Some(n) = name_of(m.invited_by) { (tf(", invited by {}", &[&n])) }
                         }
                         @if !m.bio.is_empty() { p.bio { (m.bio) } }
                     }
@@ -69,7 +70,7 @@ async fn members_page(
             }
         }
     };
-    Ok(cx.page("Members", "members", &flash, body))
+    Ok(cx.page(t("Members"), "members", &flash, body))
 }
 
 async fn profile_page(
@@ -87,89 +88,96 @@ async fn profile_page(
         }
     };
     let body = html! {
-        h1 { "Your profile" }
+        h1 { (t("Your profile")) }
         form.stack method="post" action="/profile" {
-            label { "Display name" input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
-            label { "A few words about you " span.hint { "optional, shown on the members page" }
+            label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
+            label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
                 textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
             fieldset {
-                legend { "Digest email" }
-                p.small.muted { "The digest brings the posts you haven't read yet, in full, at "
-                    (cx.settings.digest_time.format("%H:%M")) ". Threads you follow are emailed after each delivery instead; muted threads are left out." }
-                (digest_opt("daily", "Daily"))
-                (digest_opt("weekly", "Weekly, on Mondays"))
-                (digest_opt("off", "No email"))
+                legend { (t("Digest email")) }
+                p.small.muted { (tf("The digest brings the posts you haven't read yet, in full, at {}. Threads you follow are emailed after each delivery instead; muted threads are left out.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
+                (digest_opt("daily", t("Daily")))
+                (digest_opt("weekly", t("Weekly, on Mondays")))
+                (digest_opt("off", t("No email")))
             }
-            div { button.primary type="submit" { "Save" } }
+            label { (t("Language"))
+                select name="language" {
+                    option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
+                    @for l in Lang::ALL {
+                        option value=(l.code()) selected[m.language == l.code()] { (l.name()) }
+                    }
+                }
+            }
+            div { button.primary type="submit" { (t("Save")) } }
         }
-        h2 { "Email address" }
-        p { (m.email) span.small.muted { " · only admins see it" } }
+        h2 { (t("Email address")) }
+        p { (m.email) span.small.muted { " · " (t("only admins see it")) } }
         form.row method="post" action="/profile/email" {
-            input.grow type="email" name="email" placeholder="new@example.org" required aria-label="New address";
-            button type="submit" { "Change address" }
+            input.grow type="email" name="email" placeholder="new@example.org" required aria-label=(t("New address"));
+            button type="submit" { (t("Change address")) }
         }
-        p.small.muted { "We send a link to the new address; it takes over once you open it." }
-        h2 { "Picture" }
+        p.small.muted { (t("We send a link to the new address; it takes over once you open it.")) }
+        h2 { (t("Picture")) }
         div.row {
             (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
             form.inline method="post" action="/profile/avatar" enctype="multipart/form-data" {
                 input type="file" name="image" accept="image/jpeg,image/png,image/webp" required;
-                " " button type="submit" { "Upload" }
+                " " button type="submit" { (t("Upload")) }
             }
             @if m.avatar_upload_id.is_some() {
-                form.inline method="post" action="/profile/avatar/remove" { button.link type="submit" { "Remove" } }
+                form.inline method="post" action="/profile/avatar/remove" { button.link type="submit" { (t("Remove")) } }
             }
         }
         @if app.cfg.passkeys_possible() || !keys.is_empty() {
-        h2 { "Passkeys" }
-        p.small.muted { "Sign in with your device's fingerprint, face or PIN instead of waiting for an email. Email links keep working too." }
+        h2 { (t("Passkeys")) }
+        p.small.muted { (t("Sign in with your device's fingerprint, face or PIN instead of waiting for an email. Email links keep working too.")) }
         @if !keys.is_empty() {
             ul.passkeys {
                 @for k in &keys {
                     li.row {
                         form.row.grow method="post" action={"/passkeys/" (k.id) "/rename"} {
-                            input type="text" name="name" value=(k.name) maxlength="60" aria-label="Passkey name";
-                            button.link type="submit" { "Rename" }
+                            input type="text" name="name" value=(k.name) maxlength="60" aria-label=(t("Passkey name"));
+                            button.link type="submit" { (t("Rename")) }
                         }
                         span.small.muted {
-                            "added " (layout::when(parse_ts(&k.created_at), cx.now, cx.tz()))
-                            @if let Some(u) = &k.last_used_at { " · last used " (layout::when(parse_ts(u), cx.now, cx.tz())) }
+                            (tf("added {}", &[&layout::when(parse_ts(&k.created_at), cx.now, cx.tz())]))
+                            @if let Some(u) = &k.last_used_at { " · " (tf("last used {}", &[&layout::when(parse_ts(u), cx.now, cx.tz())])) }
                         }
-                        form.inline method="post" action={"/passkeys/" (k.id) "/remove"} { button.link type="submit" { "Remove" } }
+                        form.inline method="post" action={"/passkeys/" (k.id) "/remove"} { button.link type="submit" { (t("Remove")) } }
                     }
                 }
             }
         }
-        @if app.cfg.passkeys_possible() { div.passkey-add hidden data-passkey-register="" {
+        @if app.cfg.passkeys_possible() { div.passkey-add hidden data-passkey-register="" data-exists-text=(t("This device already has a passkey for this forum.")) {
             div.row {
-                input type="text" name="passkey_name" placeholder="Name it, e.g. “Laptop”" maxlength="60" aria-label="Name for the new passkey";
-                button type="button" { "Add a passkey" }
+                input type="text" name="passkey_name" placeholder=(t("Name it, e.g. “Laptop”")) maxlength="60" aria-label=(t("Name for the new passkey"));
+                button type="button" { (t("Add a passkey")) }
             }
             p.errors.passkey-error hidden role="alert" {}
         } }
-        noscript { p.small.muted { "Adding a passkey needs JavaScript." } }
+        noscript { p.small.muted { (t("Adding a passkey needs JavaScript.")) } }
         }
-        h2 { "Sign-ins" }
-        p { "You're signed in on " (sessions) " device" @if sessions != 1 { "s" } "." }
+        h2 { (t("Sign-ins")) }
+        p { @if sessions == 1 { (t("You're signed in on 1 device.")) } @else { (tf("You're signed in on {} devices.", &[&sessions])) } }
         form method="post" action="/profile/sessions" {
-            button type="submit" { "Sign out everywhere" }
-            " " span.small.muted { "including here" }
+            button type="submit" { (t("Sign out everywhere")) }
+            " " span.small.muted { (t("including here")) }
         }
-        h2 { "Your data" }
-        p { a.button href="/profile/export" download { "Download everything you wrote" } }
-        p.small.muted { "A zip of Markdown files, one per thread you posted in, with your pictures and profile." }
-        h2 { "Leave the forum" }
+        h2 { (t("Your data")) }
+        p { a.button href="/profile/export" download { (t("Download everything you wrote")) } }
+        p.small.muted { (t("A zip of Markdown files, one per thread you posted in, with your pictures and profile.")) }
+        h2 { (t("Leave the forum")) }
         details.confirm {
-            summary { "Leave " (cx.settings.instance_name) "…" }
+            summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
             form.stack method="post" action="/profile/leave" {
-                p { "You'll be signed out and won't be able to sign in again. To come back you'd need a new invite." }
-                label.check { input type="checkbox" name="erase"; " Also delete all my posts, my picture and my bio" }
-                label.check { input type="checkbox" name="sure" required; " Yes, I want to leave" }
-                div { button.danger type="submit" { "Leave the forum" } }
+                p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
+                label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture and my bio")) }
+                label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
+                div { button.danger type="submit" { (t("Leave the forum")) } }
             }
         }
     };
-    Ok(cx.page("Profile", "profile", &flash, body))
+    Ok(cx.page(t("Profile"), "profile", &flash, body))
 }
 
 #[derive(Deserialize)]
@@ -178,6 +186,8 @@ struct ProfileForm {
     #[serde(default)]
     bio: String,
     digest: String,
+    #[serde(default)]
+    language: String,
 }
 
 async fn profile_save(
@@ -185,6 +195,9 @@ async fn profile_save(
     Viewer(me): Viewer,
     Form(f): Form<ProfileForm>,
 ) -> WebResult {
+    if let Err(AppError::Invalid(m)) = members::set_language(&app, &me, &f.language).await {
+        return Ok(go_error("/profile", &m));
+    }
     match members::update_profile(&app, &me, &f.display_name, &f.bio, &f.digest).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),
         Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
@@ -232,37 +245,36 @@ async fn render_invites(
     let open = auth::open_invites(app, &cx.me, cx.now).await?;
     let quota = cx.settings.invite_quota;
     let body = html! {
-        h1 { "Invite someone" }
-        p { "Everyone here was invited by someone who knows them, and the forum remembers who invited whom. Invite people you know." }
-        p.muted.small { "An invite link works once and expires after 7 days. Send it to the person yourself, by any channel you like."
-            @if quota > 0 && !cx.me.is_admin() { " You can have " (quota) " open invite" @if quota != 1 { "s" } " at a time." } }
+        h1 { (t("Invite someone")) }
+        p { (t("Everyone here was invited by someone who knows them, and the forum remembers who invited whom. Invite people you know.")) }
+        p.muted.small { (t("An invite link works once and expires after 7 days. Send it to the person yourself, by any channel you like."))
+            @if quota > 0 && !cx.me.is_admin() { " " (tf("You can have {} open invite(s) at a time.", &[&quota])) } }
         @if let Some(raw) = &new {
             div.card.highlight {
-                p { b { "Your new invite link" } " (shown only now; copy it before leaving this page):" }
+                p { b { (t("Your new invite link")) } " " (t("(shown only now; copy it before leaving this page):")) }
                 input.copy type="text" readonly value=(auth::invite_url(app, raw)) data-select-on-focus="";
             }
         }
         form method="post" action="/invites" {
             @if cx.me.is_admin() {
-                label.check { input type="checkbox" name="admin"; " Make the new member an admin" }
+                label.check { input type="checkbox" name="admin"; " " (t("Make the new member an admin")) }
             }
-            button.primary type="submit" { "Create an invite link" }
+            button.primary type="submit" { (t("Create an invite link")) }
         }
-        h2 { "Your open invites" }
-        @if open.is_empty() { p.muted { "None." } }
+        h2 { (t("Your open invites")) }
+        @if open.is_empty() { p.muted { (t("None.")) } }
         ul {
             @for i in &open {
                 li {
-                    "Created " (layout::when(parse_ts(&i.created_at), cx.now, cx.tz()))
-                    ", expires " (layout::when(parse_ts(&i.expires_at), cx.now, cx.tz()))
-                    @if i.role == "admin" { " " span.badge { "admin" } }
+                    (tf("Created {}, expires {}", &[&layout::when(parse_ts(&i.created_at), cx.now, cx.tz()), &layout::when(parse_ts(&i.expires_at), cx.now, cx.tz())]))
+                    @if i.role == "admin" { " " span.badge { (t("admin")) } }
                     " "
-                    form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { "Revoke" } }
+                    form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { (t("Revoke")) } }
                 }
             }
         }
     };
-    Ok(cx.page("Invite", "invites", &flash, body))
+    Ok(cx.page(t("Invite"), "invites", &flash, body))
 }
 
 #[derive(Deserialize)]
@@ -303,20 +315,19 @@ async fn about(
     let cx = Ctx::new(&app, me).await?;
     let slots = crate::domain::schedule::format_slots(&cx.settings.slots);
     let body = html! {
-        h1 { "About " (cx.settings.instance_name) }
-        div.body.about { (layout::render_body(&cx.settings.about_md)) }
-        h2 { "How this forum works" }
+        h1 { (tf("About {}", &[&cx.settings.instance_name])) }
+        div.body.about { (layout::render_body(cx.settings.about(i18n::current()))) }
+        h2 { (t("How this forum works")) }
         ul {
-            li { "Posts are delivered at " b { (slots) } " (" (cx.tz().name()) "). A post sent less than "
-                (cx.settings.hold_minutes) " minutes before a delivery time waits for the next one." }
-            li { "Until it's delivered, you can edit or withdraw what you sent." }
-            li { "The digest email goes out at " (cx.settings.digest_time.format("%H:%M")) "; choose daily, weekly or none on your profile." }
-            li { "Location data is removed from every photo you upload." }
-            li { "Nothing here is visible without signing in, and search engines are asked to stay out." }
+            li { (tf("Posts are delivered at {} ({}). A post sent less than {} minutes before a delivery time waits for the next one.", &[&slots, &cx.tz().name(), &cx.settings.hold_minutes])) }
+            li { (t("Until it's delivered, you can edit or withdraw what you sent.")) }
+            li { (tf("The digest email goes out at {}; choose daily, weekly or none on your profile.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
+            li { (t("Location data is removed from every photo you upload.")) }
+            li { (t("Nothing here is visible without signing in, and search engines are asked to stay out.")) }
         }
-        p.muted.small { "Runs on Slowpost, free software under the AGPL-3.0." }
+        p.muted.small { (t("Runs on Slowpost, free software under the AGPL-3.0.")) }
     };
-    Ok(cx.page("About", "about", &flash, body))
+    Ok(cx.page(t("About"), "about", &flash, body))
 }
 
 // ---------------------------------------------------------------- account
@@ -348,17 +359,17 @@ async fn email_confirm_page(State(app): State<App>, Path(token): Path<String>) -
     let body = match auth::check_email_change(&app, &token, app.now()).await {
         Ok((_, email)) => html! {
             main.narrow {
-                h1 { "Use this address?" }
-                p { "Your address on " (s.instance_name) " will become " b { (email) } "." }
-                form method="post" { button.primary.big type="submit" { "Use this address" } }
+                h1 { (t("Use this address?")) }
+                p { (tf("Your address on {} will become {}.", &[&s.instance_name, &email])) }
+                form method="post" { button.primary.big type="submit" { (t("Use this address")) } }
             }
         },
         Err(AppError::Forbidden(m)) => {
-            html! { main.narrow { h1 { "Link not valid" } p { (m) } p { a href="/" { "Go to the forum" } } } }
+            html! { main.narrow { h1 { (t("Link not valid")) } p { (i18n::msg(&m)) } p { a href="/" { (t("Go to the forum")) } } } }
         }
         Err(e) => return Err(e.into()),
     };
-    Ok(layout::bare_site("Confirm address", &s.instance_name, body).into_response())
+    Ok(layout::bare_site(t("Confirm address"), &s.instance_name, body).into_response())
 }
 
 async fn email_confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult {
@@ -370,9 +381,9 @@ async fn email_confirm(State(app): State<App>, Path(token): Path<String>) -> Web
         Err(AppError::Forbidden(m)) | Err(AppError::Invalid(m)) => {
             let s = crate::service::settings::load(&app).await?;
             Ok(layout::bare_site(
-                "Link not valid",
+                t("Link not valid"),
                 &s.instance_name,
-                html! { main.narrow { h1 { "Link not valid" } p { (m) } p { a href="/" { "Go to the forum" } } } },
+                html! { main.narrow { h1 { (t("Link not valid")) } p { (i18n::msg(&m)) } p { a href="/" { (t("Go to the forum")) } } } },
             )
             .into_response())
         }
@@ -414,9 +425,9 @@ async fn leave(State(app): State<App>, Viewer(me): Viewer, Form(f): Form<LeaveFo
                 super::COOKIE
             );
             let page = layout::bare_site(
-                "Goodbye",
+                t("Goodbye"),
                 &s.instance_name,
-                html! { main.narrow { h1 { "Goodbye" } p { "You've left " (s.instance_name) ". Thank you for the conversations." } } },
+                html! { main.narrow { h1 { (t("Goodbye")) } p { (tf("You've left {}. Thank you for the conversations.", &[&s.instance_name])) } } },
             );
             Ok(([(header::SET_COOKIE, cookie)], page).into_response())
         }
@@ -483,15 +494,15 @@ async fn unsubscribe_page(State(app): State<App>, Path(token): Path<String>) -> 
     let body = if valid {
         html! {
             main.narrow {
-                h1 { "Stop emails?" }
-                p { "This turns off your digest and stops emails from threads you follow on " (s.instance_name) ". You can turn them back on in your profile." }
-                form method="post" { button.primary.big type="submit" { "Stop emails" } }
+                h1 { (t("Stop emails?")) }
+                p { (tf("This turns off your digest and stops emails from threads you follow on {}. You can turn them back on in your profile.", &[&s.instance_name])) }
+                form method="post" { button.primary.big type="submit" { (t("Stop emails")) } }
             }
         }
     } else {
-        html! { main.narrow { h1 { "Link not valid" } p { "Change your email settings in your profile instead." } } }
+        html! { main.narrow { h1 { (t("Link not valid")) } p { (t("Change your email settings in your profile instead.")) } } }
     };
-    Ok(layout::bare_site("Unsubscribe", &s.instance_name, body).into_response())
+    Ok(layout::bare_site(t("Unsubscribe"), &s.instance_name, body).into_response())
 }
 
 async fn unsubscribe(State(app): State<App>, Path(token): Path<String>) -> WebResult {
@@ -499,13 +510,13 @@ async fn unsubscribe(State(app): State<App>, Path(token): Path<String>) -> WebRe
     let body = match digest::unsubscribe(&app, &token).await? {
         Some(_) => html! {
             main.narrow {
-                h1 { "Done" }
-                p { "No more emails from " (s.instance_name) ". Change your mind any time in " a href="/profile" { "your profile" } "." }
+                h1 { (t("Done")) }
+                p { (tf("No more emails from {}. Change your mind any time in your profile.", &[&s.instance_name])) " " a href="/profile" { (t("Open your profile")) } }
             }
         },
         None => {
-            html! { main.narrow { h1 { "Link not valid" } p { "Change your email settings in your profile instead." } } }
+            html! { main.narrow { h1 { (t("Link not valid")) } p { (t("Change your email settings in your profile instead.")) } } }
         }
     };
-    Ok(layout::bare_site("Unsubscribe", &s.instance_name, body).into_response())
+    Ok(layout::bare_site(t("Unsubscribe"), &s.instance_name, body).into_response())
 }

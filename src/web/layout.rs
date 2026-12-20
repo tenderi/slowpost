@@ -2,9 +2,10 @@
 
 use crate::domain::markdown::{self, Target};
 use crate::domain::text;
+use crate::i18n::{self, t, tf};
 use crate::service::members::Member;
 use crate::service::posts::PostView;
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use maud::{DOCTYPE, Html, html};
 
@@ -48,84 +49,85 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
     let total_unread: i64 = f.overview.unread_by_board.values().sum();
     html! {
         (DOCTYPE)
-        html lang="en" {
+        html lang=(i18n::current().code()) {
             (head(title, f.site))
-            body {
+            body data-error-text=(t("Something went wrong.")) {
                 header.top {
                     a.brand href="/" { (f.site) }
                     nav {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            "New" @if total_unread > 0 { " " span.count { (total_unread) } }
+                            (t("New")) @if total_unread > 0 { " " span.count { (total_unread) } }
                         }
-                        (link("/boards", "Boards", "boards"))
+                        (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
-                            "Yours"
-                            @if drafts + waiting > 0 { " " span.count.quiet title={(drafts) " draft(s), " (waiting) " waiting"} { (drafts + waiting) } }
+                            (t("Yours"))
+                            @if drafts + waiting > 0 { " " span.count.quiet title=(tf("{} draft(s), {} waiting", &[&drafts, &waiting])) { (drafts + waiting) } }
                         }
-                        (link("/members", "Members", "members"))
-                        (link("/invites", "Invite", "invites"))
-                        @if f.me.is_admin() { (link("/admin/settings", "Admin", "admin")) }
+                        (link("/members", t("Members"), "members"))
+                        (link("/invites", t("Invite"), "invites"))
+                        @if f.me.is_admin() { (link("/admin/settings", t("Admin"), "admin")) }
                     }
                     form.search method="get" action="/search" role="search" {
-                        input type="search" name="q" value=(f.search) placeholder="Search posts  ( / )" aria-label="Search posts" data-search;
+                        input type="search" name="q" value=(f.search) placeholder=(t("Search posts  ( / )")) aria-label=(t("Search posts")) data-search;
                     }
                     div.me {
                         a href="/profile" class=[(f.active == "profile").then_some("on")] {
                             (avatar(&f.me.display_name, f.me.avatar_upload_id, "tiny")) (f.me.display_name)
                         }
-                        form.inline method="post" action="/logout" { button.link type="submit" { "Sign out" } }
+                        form.inline method="post" action="/logout" { button.link type="submit" { (t("Sign out")) } }
                     }
                 }
                 div.shell {
                     aside.side {
                         section {
-                            h3 { "Boards" }
+                            h3 { (t("Boards")) }
                             ul.side-boards {
                                 @for b in f.boards {
                                     li class=[(f.board_id == Some(b.id)).then_some("on")] {
                                         a href={"/b/" (b.slug)} { (b.name) }
                                         @if let Some(n) = f.overview.unread_by_board.get(&b.id) {
-                                            span.count title={(n) " unread thread(s)"} { (n) }
+                                            span.count title=(tf("{} unread thread(s)", &[n])) { (n) }
                                         }
                                     }
                                 }
                             }
                         }
                         section.delivery {
-                            h3 { "Next delivery" }
+                            h3 { (t("Next delivery")) }
                             p.big-time { (f.next_delivery) }
                             p.small.muted {
                                 @match f.overview.waiting_total {
-                                    0 => "Nothing waiting yet.",
-                                    1 => "1 post waiting.",
-                                    n => { (n) " posts waiting." }
+                                    0 => (t("Nothing waiting yet.")),
+                                    1 => (t("1 post waiting.")),
+                                    n => (tf("{} posts waiting.", &[&n]))
                                 }
                             }
                         }
                         @if drafts + waiting > 0 {
                             section {
-                                h3 { "Yours" }
+                                h3 { (t("Yours")) }
                                 p.small {
                                     a href="/mine" {
-                                        @if drafts > 0 { (drafts) " draft" @if drafts != 1 { "s" } }
+                                        @if drafts == 1 { (t("1 draft")) }
+                                        @if drafts > 1 { (tf("{} drafts", &[&drafts])) }
                                         @if drafts > 0 && waiting > 0 { ", " }
-                                        @if waiting > 0 { (waiting) " waiting" }
+                                        @if waiting > 0 { (tf("{} waiting", &[&waiting])) }
                                     }
                                 }
                             }
                         }
                         section.keys.small.muted {
-                            "Press " kbd { "?" } " for keyboard shortcuts."
+                            (t("Press")) " " kbd { "?" } " " (t("for keyboard shortcuts."))
                         }
                     }
                     main {
-                        @if let Some(n) = f.notice { p.notice role="status" { (n) } }
-                        @if let Some(e) = f.error { p.errors role="alert" { (e) } }
+                        @if let Some(n) = f.notice { p.notice role="status" { (i18n::msg(n)) } }
+                        @if let Some(e) = f.error { p.errors role="alert" { (i18n::msg(e)) } }
                         (body)
                     }
                 }
                 (shortcuts_help())
-                footer.bottom { a href="/about" { "About this forum" } }
+                footer.bottom { a href="/about" { (t("About this forum")) } }
             }
         }
     }
@@ -134,21 +136,21 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
 fn shortcuts_help() -> Html {
     html! {
         dialog #shortcuts {
-            h2 { "Keyboard shortcuts" }
+            h2 { (t("Keyboard shortcuts")) }
             table {
-                tr { td { kbd { "/" } } td { "Search" } }
-                tr { td { kbd { "j" } " " kbd { "k" } } td { "Next / previous post or thread" } }
-                tr { td { kbd { "o" } " or " kbd { "Enter" } } td { "Open the selected thread" } }
-                tr { td { kbd { "r" } } td { "Reply (in a thread)" } }
-                tr { td { kbd { "q" } } td { "Quote the selected post" } }
-                tr { td { kbd { "g" } " " kbd { "n" } } td { "Go to New" } }
-                tr { td { kbd { "g" } " " kbd { "b" } } td { "Go to Boards" } }
-                tr { td { kbd { "g" } " " kbd { "y" } } td { "Go to Yours" } }
-                tr { td { kbd { "Ctrl" } " " kbd { "Enter" } } td { "Send, while writing" } }
-                tr { td { kbd { "Ctrl" } " " kbd { "S" } } td { "Save the draft, while writing" } }
-                tr { td { kbd { "Esc" } } td { "Leave the text box / close this" } }
+                tr { td { kbd { "/" } } td { (t("Search")) } }
+                tr { td { kbd { "j" } " " kbd { "k" } } td { (t("Next / previous post or thread")) } }
+                tr { td { kbd { "o" } " / " kbd { "Enter" } } td { (t("Open the selected thread")) } }
+                tr { td { kbd { "r" } } td { (t("Reply (in a thread)")) } }
+                tr { td { kbd { "q" } } td { (t("Quote the selected post")) } }
+                tr { td { kbd { "g" } " " kbd { "n" } } td { (t("Go to New")) } }
+                tr { td { kbd { "g" } " " kbd { "b" } } td { (t("Go to Boards")) } }
+                tr { td { kbd { "g" } " " kbd { "y" } } td { (t("Go to Yours")) } }
+                tr { td { kbd { "Ctrl" } " " kbd { "Enter" } } td { (t("Send, while writing")) } }
+                tr { td { kbd { "Ctrl" } " " kbd { "S" } } td { (t("Save the draft, while writing")) } }
+                tr { td { kbd { "Esc" } } td { (t("Leave the text box / close this")) } }
             }
-            form method="dialog" { button { "Close" } }
+            form method="dialog" { button { (t("Close")) } }
         }
     }
 }
@@ -156,38 +158,25 @@ fn shortcuts_help() -> Html {
 pub fn bare(title: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
-        html lang="en" { (head(title, "Slowpost")) body.bare { (body) } }
+        html lang=(i18n::current().code()) { (head(title, "Slowpost")) body.bare data-error-text=(t("Something went wrong.")) { (body) } }
     }
 }
 
 pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
-        html lang="en" { (head(title, site)) body.bare { (body) } }
+        html lang=(i18n::current().code()) { (head(title, site)) body.bare data-error-text=(t("Something went wrong.")) { (body) } }
     }
 }
 
-/// "Sat 19 Dec, 18:00", with the year when it isn't this year's.
+/// "Sat 19 Dec, 18:00" in the current language, with the year when it isn't this year's.
 pub fn when(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
-    let l = t.with_timezone(&tz);
-    if l.year() == now.with_timezone(&tz).year() {
-        l.format("%a %-d %b, %H:%M").to_string()
-    } else {
-        l.format("%a %-d %b %Y, %H:%M").to_string()
-    }
+    i18n::when(i18n::current(), t, now, tz)
 }
 
-/// A short form for "delivered at": "18:00 today", "07:00 tomorrow", or a date.
+/// When a post will be delivered: "18:00 today", "07:00 tomorrow", or a date.
 pub fn slot_label(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
-    let (l, n) = (t.with_timezone(&tz), now.with_timezone(&tz));
-    let hm = l.format("%H:%M");
-    if l.date_naive() == n.date_naive() {
-        format!("{hm} today")
-    } else if Some(l.date_naive()) == n.date_naive().succ_opt() {
-        format!("{hm} tomorrow")
-    } else {
-        l.format("%H:%M on %a %-d %b").to_string()
-    }
+    i18n::slot(i18n::current(), t, now, tz)
 }
 
 pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Html {
@@ -221,7 +210,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
     if p.status == "deleted" {
         return html! {
             article.post.deleted id={"p-" (p.id)} {
-                p.muted { "A post by " (v.author_name) " was deleted." }
+                p.muted { (tf("A post by {} was deleted.", &[&v.author_name])) }
             }
         };
     }
@@ -235,18 +224,18 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                     a.time href={"#p-" (p.id)} { time datetime=(crate::db::ts(d)) { (when(d, c.now, c.tz)) } }
                 }
                 @if let Some(e) = p.edited_at.as_deref() {
-                    span.edited title={"Edited " (when(crate::db::parse_ts(e), c.now, c.tz))} { "edited" }
+                    span.edited title=(tf("Edited {}", &[&when(crate::db::parse_ts(e), c.now, c.tz)])) { (t("edited")) }
                 }
             }
             div.body { (render_body(&p.body_md)) }
             footer.actions {
-                a.quote href={"/t/" (p.thread_id) "?quote=" (p.id) "#reply"} data-quote=(p.id) { "Quote" }
-                @if mine { a href={"/p/" (p.id) "/edit"} { "Edit" } }
+                a.quote href={"/t/" (p.thread_id) "?quote=" (p.id) "#reply"} data-quote=(p.id) { (t("Quote")) }
+                @if mine { a href={"/p/" (p.id) "/edit"} { (t("Edit")) } }
                 @if mine || c.me.is_admin() {
                     details.confirm {
-                        summary { "Delete" }
+                        summary { (t("Delete")) }
                         form method="post" action={"/p/" (p.id) "/delete"} {
-                            button.danger type="submit" { "Delete this post for good" }
+                            button.danger type="submit" { (t("Delete this post for good")) }
                         }
                     }
                 }
@@ -262,17 +251,17 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
             header {
                 (avatar(&v.author_name, v.author_avatar, "small"))
                 b.author { (v.author_name) }
-                span.badge { "Waiting · delivered at " (slot_label(eta, c.now, c.tz)) }
+                span.badge { (tf("Waiting · delivered at {}", &[&slot_label(eta, c.now, c.tz)])) }
             }
             div.body { (render_body(&p.body_md)) }
             footer.actions {
-                a href={"/p/" (p.id) "/edit"} { "Edit" }
+                a href={"/p/" (p.id) "/edit"} { (t("Edit")) }
                 form.inline method="post" action={"/p/" (p.id) "/withdraw"} {
-                    button.link type="submit" { "Withdraw to drafts" }
+                    button.link type="submit" { (t("Withdraw to drafts")) }
                 }
                 @if c.me.is_admin() {
                     form.inline method="post" action={"/p/" (p.id) "/deliver-now"} {
-                        button.link type="submit" title="For practical announcements only" { "Deliver now" }
+                        button.link type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) }
                     }
                 }
             }
@@ -296,32 +285,32 @@ pub fn composer(c: &Composer<'_>) -> Html {
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
             data-compose="" data-autosave=[c.autosave.then_some("on")] {
-            @if let Some(t) = c.title {
-                label { "Title" input type="text" name="title" value=(t) maxlength="150" required; }
+            @if let Some(title) = c.title {
+                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required; }
             }
             div.editor {
                 label {
-                    span { "Your post " span.hint { "Markdown: *italic*, **bold**, > quote, - list, [link](https://…)" } }
+                    span { (t("Your post")) " " span.hint { (t("Markdown: *italic*, **bold**, > quote, - list, [link](https://…)")) } }
                     textarea name="body" rows="16" { (c.body) }
                 }
-                div.preview aria-live="polite" {}
+                div.preview aria-live="polite" data-label=(t("Preview")) data-empty=(t("What you write shows up here as it will look.")) {}
             }
             fieldset.images {
-                legend { "Add an image " span.hint { "or drop or paste one into the text" } }
+                legend { (t("Add an image")) " " span.hint { (t("or drop or paste one into the text")) } }
                 input type="file" name="image" accept="image/jpeg,image/png,image/webp";
-                label.check { input type="checkbox" name="full_quality"; " Keep full quality (for art and photography; uses more space)" }
-                button type="submit" name="action" value="upload" { "Upload" }
+                label.check { input type="checkbox" name="full_quality"; " " (t("Keep full quality (for art and photography; uses more space)")) }
+                button type="submit" name="action" value="upload" { (t("Upload")) }
             }
             div.row {
                 @if sending {
-                    button.primary type="submit" name="action" value="send" { "Send" }
-                    button type="submit" name="action" value="draft" { "Save draft" }
-                    @if let Some(eta) = &c.eta { span.muted.small { "Sent now, it's delivered at " (eta) "." } }
+                    button.primary type="submit" name="action" value="send" { (t("Send")) }
+                    button type="submit" name="action" value="draft" { (t("Save draft")) }
+                    @if let Some(eta) = &c.eta { span.muted.small { (tf("Sent now, it's delivered at {}.", &[eta])) } }
                 } @else {
-                    button.primary type="submit" name="action" value="save" { "Save changes" }
-                    @if c.status == "delivered" { span.muted.small { "The post will be marked as edited." } }
+                    button.primary type="submit" name="action" value="save" { (t("Save changes")) }
+                    @if c.status == "delivered" { span.muted.small { (t("The post will be marked as edited.")) } }
                 }
-                span.saved.muted.small aria-live="polite" {}
+                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) {}
             }
         }
     }

@@ -232,7 +232,7 @@ async fn joining_through_the_pages() {
 
     let r = send(&h, get(path, None)).await;
     assert!(r.body.contains("You're invited"));
-    assert!(r.body.contains("<b>Admin</b> invited you"));
+    assert!(r.body.contains("Admin invited you."));
     let r = send(&h, form(path, None, "display_name=&email=x%40example.org")).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
@@ -669,4 +669,52 @@ async fn pages_render_for_members_and_admins() {
     )
     .await;
     assert!(r.location().contains("error="), "the last admin stays");
+}
+
+#[tokio::test]
+async fn a_member_can_read_the_forum_in_finnish() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&c),
+            "display_name=Admin&bio=&digest=daily&language=fi",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let r = send(&h, get(r.location(), Some(&c))).await;
+    assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
+    assert!(r.body.contains("Tallennettu."), "the notice is translated");
+    assert!(r.body.contains("Profiilisi"));
+    let r = send(&h, get("/about", Some(&c))).await;
+    assert!(r.body.contains("Miten foorumi toimii"));
+
+    // An unknown language is refused; the choice stays.
+    let r = send(
+        &h,
+        form(
+            "/profile",
+            Some(&c),
+            "display_name=Admin&bio=&digest=daily&language=xx",
+        ),
+    )
+    .await;
+    assert!(r.location().contains("error="));
+
+    // Back to the forum's language.
+    send(
+        &h,
+        form(
+            "/profile",
+            Some(&c),
+            "display_name=Admin&bio=&digest=daily&language=",
+        ),
+    )
+    .await;
+    let r = send(&h, get("/profile", Some(&c))).await;
+    assert!(r.body.contains("Your profile"));
 }

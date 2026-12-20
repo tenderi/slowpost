@@ -5,6 +5,7 @@
 //! would otherwise use up sign-in links before their owner could.
 
 use super::{COOKIE, WebError, WebResult, cookie_value, layout};
+use crate::i18n::{self, t, tf};
 use crate::service::{App, AppError, auth, members, settings};
 use axum::Router;
 use axum::extract::{Form, Path, State};
@@ -39,14 +40,14 @@ pub fn session_cookie(app: &App, raw_id: &str) -> String {
 
 fn login_form(email: &str, error: Option<&str>, passkeys: bool) -> maud::Html {
     html! {
-        @if let Some(e) = error { p.errors role="alert" { (e) } }
+        @if let Some(e) = error { p.errors role="alert" { (i18n::msg(e)) } }
         form.stack method="post" action="/login" {
-            label { "Your email address" input type="email" name="email" value=(email) required autocomplete="username webauthn" autofocus; }
-            button.primary type="submit" { "Email me a sign-in link" }
+            label { (t("Your email address")) input type="email" name="email" value=(email) required autocomplete="username webauthn" autofocus; }
+            button.primary type="submit" { (t("Email me a sign-in link")) }
         }
         @if passkeys { div.passkey-login hidden data-passkey-login="" {
-            p.or { span { "or" } }
-            button.big type="button" { "Sign in with a passkey" }
+            p.or { span { (t("or")) } }
+            button.big type="button" { (t("Sign in with a passkey")) }
             p.errors.passkey-error hidden role="alert" {}
         } }
     }
@@ -60,14 +61,14 @@ async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
     }
     let site = site(&app).await;
     Ok(layout::bare_site(
-        "Sign in",
+        t("Sign in"),
         &site,
         html! {
             main.narrow {
                 h1 { (site) }
-                p { "A private forum. Members sign in with a link sent to their email, or with a passkey; there are no passwords." }
+                p { (t("A private forum. Members sign in with a link sent to their email, or with a passkey; there are no passwords.")) }
                 (login_form("", None, app.cfg.passkeys_possible()))
-                p.muted.small { "New here? You need an invite link from a member." }
+                p.muted.small { (t("New here? You need an invite link from a member.")) }
             }
         },
     )
@@ -83,13 +84,13 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
     let site = site(&app).await;
     match auth::request_login(&app, &f.email, app.now()).await {
         Ok(()) => Ok(layout::bare_site(
-            "Check your email",
+            t("Check your email"),
             &site,
             html! {
                 main.narrow {
-                    h1 { "Check your email" }
-                    p { "If " b { (f.email.trim()) } " belongs to a member here, a sign-in link is on its way. It works once, within 20 minutes." }
-                    p.muted.small { "Nothing arriving? Check the spam folder, or " a href="/login" { "try again" } "." }
+                    h1 { (t("Check your email")) }
+                    p { (tf("If {} belongs to a member here, a sign-in link is on its way. It works once, within 20 minutes.", &[&f.email.trim()])) }
+                    p.muted.small { (t("Nothing arriving? Check the spam folder, or try again.")) " " a href="/login" { (t("Try again")) } }
                 }
             },
         )
@@ -97,7 +98,7 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
         Err(AppError::Invalid(msg)) => Ok((
             axum::http::StatusCode::BAD_REQUEST,
             layout::bare_site(
-                "Sign in",
+                t("Sign in"),
                 &site,
                 html! { main.narrow { h1 { (site) } (login_form(&f.email, Some(&msg), app.cfg.passkeys_possible())) } },
             ),
@@ -110,13 +111,13 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
 async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
     let site = site(&app).await;
     Ok(layout::bare_site(
-        "Sign in",
+        t("Sign in"),
         &site,
         html! {
             main.narrow {
                 h1 { (site) }
                 form method="post" action={"/login/" (token)} {
-                    button.primary.big type="submit" autofocus { "Sign in" }
+                    button.primary.big type="submit" autofocus { (t("Sign in")) }
                 }
             }
         },
@@ -128,9 +129,9 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
     let s = auth::redeem(&app, &token, app.now())
         .await
         .map_err(|e| match e {
-            AppError::Forbidden(m) | AppError::Invalid(m) => {
-                WebError(AppError::Forbidden(format!("{m} (Sign in at /login.)")))
-            }
+            AppError::Forbidden(m) | AppError::Invalid(m) => WebError(AppError::Forbidden(
+                format!("{} {}", i18n::msg(&m), t("(Sign in at /login.)")),
+            )),
             e => WebError(e),
         })?;
     let cookie = session_cookie(&app, &s.raw_id);
@@ -152,12 +153,12 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
 
 fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Html {
     html! {
-        @if let Some(e) = error { p.errors role="alert" { (e) } }
+        @if let Some(e) = error { p.errors role="alert" { (i18n::msg(e)) } }
         form.stack method="post" action={"/invite/" (token)} {
-            label { "Your name, as others will see it" input type="text" name="display_name" value=(name) maxlength="40" required autofocus; }
-            label { "Your email address " span.hint { "for sign-in links and the digest; never shown to others" }
+            label { (t("Your name, as others will see it")) input type="text" name="display_name" value=(name) maxlength="40" required autofocus; }
+            label { (t("Your email address")) " " span.hint { (t("for sign-in links and the digest; never shown to others")) }
                 input type="email" name="email" value=(email) required autocomplete="email"; }
-            button.primary type="submit" { "Join" }
+            button.primary type="submit" { (t("Join")) }
         }
     }
 }
@@ -170,14 +171,14 @@ async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebRe
         None => None,
     };
     Ok(layout::bare_site(
-        "You're invited",
+        t("You're invited"),
         &site,
         html! {
             main.narrow {
-                h1 { "You're invited to " (site) }
+                h1 { (tf("You're invited to {}", &[&site])) }
                 p {
-                    @if let Some(n) = &inviter { b { (n) } " invited you. " }
-                    "This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds."
+                    @if let Some(n) = &inviter { (tf("{} invited you.", &[n])) " " }
+                    (t("This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds."))
                 }
                 (join_form(&token, "", "", None))
             }
@@ -200,12 +201,12 @@ async fn invite_join(
     let site = site(&app).await;
     match auth::start_join(&app, &token, &f.email, &f.display_name, app.now()).await {
         Ok(()) => Ok(layout::bare_site(
-            "Check your email",
+            t("Check your email"),
             &site,
             html! {
                 main.narrow {
-                    h1 { "One more step" }
-                    p { "We sent a link to " b { (f.email.trim()) } ". Open it to confirm the address and you're in." }
+                    h1 { (t("One more step")) }
+                    p { (tf("We sent a link to {}. Open it to confirm the address and you're in.", &[&f.email.trim()])) }
                 }
             },
         )
@@ -213,9 +214,9 @@ async fn invite_join(
         Err(AppError::Invalid(msg)) => Ok((
             axum::http::StatusCode::BAD_REQUEST,
             layout::bare_site(
-                "You're invited",
+                t("You're invited"),
                 &site,
-                html! { main.narrow { h1 { "Join " (site) } (join_form(&token, &f.display_name, &f.email, Some(&msg))) } },
+                html! { main.narrow { h1 { (tf("Join {}", &[&site])) } (join_form(&token, &f.display_name, &f.email, Some(&msg))) } },
             ),
         )
             .into_response()),

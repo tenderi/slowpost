@@ -8,6 +8,7 @@ use super::{App, Email, Result, email_tokens};
 use crate::db::{parse_ts, ts};
 use crate::domain::markdown::{self, Target};
 use crate::domain::schedule;
+use crate::i18n::{Lang, tr, trf};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
@@ -32,8 +33,8 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn format_time(t: DateTime<Utc>, tz: chrono_tz::Tz) -> String {
-    t.with_timezone(&tz).format("%a %-d %b, %H:%M").to_string()
+pub fn format_time(lang: Lang, t: DateTime<Utc>, tz: chrono_tz::Tz) -> String {
+    crate::i18n::when(lang, t, t, tz)
 }
 
 fn url_encode(s: &str) -> String {
@@ -41,9 +42,10 @@ fn url_encode(s: &str) -> String {
 }
 
 /// What goes around the posts in an email.
-struct Frame<'a> {
+struct Frame {
+    lang: Lang,
     intro: String,
-    footer_reason: &'a str,
+    footer_reason: &'static str,
     more: usize,
 }
 
@@ -53,7 +55,7 @@ async fn render(
     app: &App,
     m: &Member,
     rows: &[Row],
-    frame: Frame<'_>,
+    frame: Frame,
 ) -> Result<(String, String, Vec<i64>)> {
     let mut threads: Vec<(i64, &str, &str, Vec<&Row>)> = Vec::new();
     for r in rows {
@@ -69,6 +71,7 @@ async fn render(
         }
     }
     let unsub = email_tokens::unsubscribe_url(app, m).await?;
+    let l = frame.lang;
     let tz = app.cfg.tz;
     let base = &app.cfg.base_url;
     let mut text = format!("{}\n\n", frame.intro);
@@ -89,7 +92,7 @@ async fn render(
             esc(board)
         ));
         for r in posts {
-            let when = format_time(parse_ts(&r.delivered_at), tz);
+            let when = format_time(l, parse_ts(&r.delivered_at), tz);
             text.push_str(&format!(
                 "{} · {}\n\n{}\n\n----\n\n",
                 r.author,
@@ -105,47 +108,54 @@ async fn render(
         }
         match reply.get(thread_id) {
             Some(addr) => {
-                text.push_str(&format!(
-                    "Reply by email: {addr}\nor on the forum: {link}\n\n"
+                text.push_str(&trf(
+                    l,
+                    "Reply by email: {}\nor on the forum: {}\n\n",
+                    &[addr, &link],
                 ));
                 let mailto = format!(
                     "mailto:{addr}?subject={}",
-                    url_encode(&format!("Re: {title}"))
+                    url_encode(&trf(l, "Re: {}", &[title]))
                 );
                 html.push_str(&format!(
-                    "<p style=\"font-size:14px\"><a href=\"{}\">Reply by email</a> · <a href=\"{}\">Open on the forum</a></p>",
+                    "<p style=\"font-size:14px\"><a href=\"{}\">{}</a> · <a href=\"{}\">{}</a></p>",
                     esc(&mailto),
-                    esc(&link)
+                    esc(tr(l, "Reply by email")),
+                    esc(&link),
+                    esc(tr(l, "Open on the forum"))
                 ));
             }
             None => {
                 html.push_str(&format!(
-                    "<p style=\"font-size:14px\"><a href=\"{}\">Reply on the forum</a></p>",
-                    esc(&link)
+                    "<p style=\"font-size:14px\"><a href=\"{}\">{}</a></p>",
+                    esc(&link),
+                    esc(tr(l, "Reply on the forum"))
                 ));
             }
         }
     }
     if frame.more > 0 {
-        text.push_str(&format!(
-            "…and {} more posts on the forum: {base}/\n\n",
-            frame.more
-        ));
+        let more = trf(l, "…and {} more posts on the forum", &[&frame.more]);
+        text.push_str(&format!("{more}: {base}/\n\n"));
         html.push_str(&format!(
-            "<p>…and {} more posts <a href=\"{}/\">on the forum</a>.</p>",
-            frame.more,
-            esc(base)
+            "<p><a href=\"{}/\">{}</a></p>",
+            esc(base),
+            esc(&more)
         ));
     }
-    text.push_str(&format!(
-        "You get this email {}. Change it at {base}/profile, or stop these emails: {unsub}\n",
-        frame.footer_reason
+    let reason = tr(l, frame.footer_reason);
+    text.push_str(&trf(
+        l,
+        "You get this email {}. Change it at {}/profile, or stop these emails: {}\n",
+        &[&reason, base, &unsub],
     ));
     html.push_str(&format!(
-        "<p style=\"color:#666;font-size:13px;border-top:1px solid #ddd;padding-top:10px\">You get this email {}. <a href=\"{}/profile\">Change it</a> or <a href=\"{}\">stop these emails</a>.</p></body></html>",
-        esc(frame.footer_reason),
+        "<p style=\"color:#666;font-size:13px;border-top:1px solid #ddd;padding-top:10px\">{} <a href=\"{}/profile\">{}</a> · <a href=\"{}\">{}</a></p></body></html>",
+        esc(&trf(l, "You get this email {}.", &[&reason])),
         esc(base),
-        esc(&unsub)
+        esc(tr(l, "Change it")),
+        esc(&unsub),
+        esc(tr(l, "Stop these emails"))
     ));
     Ok((text, html, threads.iter().map(|t| t.0).collect()))
 }
@@ -187,20 +197,29 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
         m,
         shown,
         Frame {
-            intro: format!("New on {} since your last digest.", s.instance_name),
+            lang: m.lang(s.language),
+            intro: trf(
+                m.lang(s.language),
+                "New on {} since your last digest.",
+                &[&s.instance_name],
+            ),
             footer_reason: "because of your digest setting",
             more: total - shown.len(),
         },
     )
     .await?;
-    let subject = format!(
-        "{}: {} new post{} in {} thread{}",
-        s.instance_name,
-        total,
-        if total == 1 { "" } else { "s" },
-        threads.len(),
-        if threads.len() == 1 { "" } else { "s" }
-    );
+    let l = m.lang(s.language);
+    let posts_part = if total == 1 {
+        tr(l, "1 new post").to_string()
+    } else {
+        trf(l, "{} new posts", &[&total])
+    };
+    let threads_part = if threads.len() == 1 {
+        tr(l, "in 1 thread").to_string()
+    } else {
+        trf(l, "in {} threads", &[&threads.len()])
+    };
+    let subject = format!("{}: {posts_part} {threads_part}", s.instance_name);
     // Seqs past the shown ones stay for the next digest.
     let upto = if total > shown.len() {
         shown.last().map_or(max_seq, |r| r.seq)
@@ -322,7 +341,8 @@ pub async fn send_followed(app: &App) -> Result<usize> {
             &m,
             &rows,
             Frame {
-                intro: "New in threads you follow.".into(),
+                lang: m.lang(s.language),
+                intro: tr(m.lang(s.language), "New in threads you follow.").into(),
                 footer_reason: "because you follow these threads",
                 more: 0,
             },
@@ -334,17 +354,18 @@ pub async fn send_followed(app: &App) -> Result<usize> {
             }
             v
         });
+        let l = m.lang(s.language);
         let subject = if threads.len() == 1 {
             format!(
-                "Re: {} ({})",
-                rows[0].title,
-                crate::domain::text::name_list(&authors)
+                "{} ({})",
+                trf(l, "Re: {}", &[&rows[0].title]),
+                crate::domain::text::name_list_in(l, &authors)
             )
         } else {
-            format!(
+            trf(
+                l,
                 "{}: new in {} threads you follow",
-                s.instance_name,
-                threads.len()
+                &[&s.instance_name, &threads.len()],
             )
         };
         let reply_to = if threads.len() == 1 {

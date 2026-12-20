@@ -10,6 +10,7 @@ CREATE TABLE members (
   role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
   invited_by INTEGER REFERENCES members(id),        -- the invite tree; NULL for the first admin
   digest TEXT NOT NULL DEFAULT 'daily' CHECK (digest IN ('daily', 'weekly', 'off')),
+  language TEXT NOT NULL DEFAULT '' CHECK (language IN ('', 'en', 'fi')),   -- '' = the forum's
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest
   joined_seq INTEGER NOT NULL DEFAULT 0,            -- posts up to this seq count as read

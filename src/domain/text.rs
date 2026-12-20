@@ -98,12 +98,19 @@ pub fn slugify(name: &str) -> String {
 
 /// "Anna", "Anna and Ville", "Anna, Ville and 3 others".
 pub fn name_list(names: &[String]) -> String {
+    name_list_in(crate::i18n::current(), names)
+}
+
+/// "Anna, Ben and 3 others" / "Anna, Ben ja 3 muuta".
+pub fn name_list_in(lang: crate::i18n::Lang, names: &[String]) -> String {
+    use crate::i18n::{tr, trf};
+    let and = tr(lang, "and");
     match names {
         [] => String::new(),
         [a] => a.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, c] => format!("{a}, {b} and {c}"),
-        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
+        [a, b] => format!("{a} {and} {b}"),
+        [a, b, c] => format!("{a}, {b} {and} {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} {and} {}", trf(lang, "{} others", &[&rest.len()])),
     }
 }
 

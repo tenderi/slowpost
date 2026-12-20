@@ -9,6 +9,7 @@ mod layout;
 mod passkeys;
 mod people;
 
+use crate::i18n::t;
 use crate::service::members::Member;
 use crate::service::{App, AppError, auth as auth_svc};
 use axum::Router;
@@ -38,6 +39,7 @@ pub fn router(app: App) -> Router {
         .merge(passkeys::routes())
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn(security_headers))
         .with_state(app)
@@ -97,6 +99,28 @@ impl FromRequestParts<App> for Admin {
 /// Refuses state-changing requests that a browser marks as coming from
 /// another site. Session cookies are also SameSite=Lax; this is the second
 /// lock, and it needs no token in every form.
+/// The language of everything the request renders: the member's choice,
+/// else the forum's.
+async fn language(
+    axum::extract::State(app): axum::extract::State<App>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let forum = crate::service::settings::load(&app)
+        .await
+        .map(|s| s.language)
+        .unwrap_or_default();
+    let mine = match cookie_value(req.headers(), COOKIE) {
+        Some(raw) => auth_svc::session(&app, &raw, app.now())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|m| crate::i18n::Lang::parse(&m.language)),
+        None => None,
+    };
+    crate::i18n::scope(mine.unwrap_or(forum), next.run(req)).await
+}
+
 async fn cross_origin(req: Request, next: Next) -> Response {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
         // One-click unsubscribe (RFC 8058) is POSTed by mail providers; the
@@ -217,24 +241,27 @@ impl From<AppError> for WebError {
 impl IntoResponse for WebError {
     fn into_response(self) -> Response {
         let (status, msg) = match &self.0 {
-            AppError::NotFound => (StatusCode::NOT_FOUND, "There's nothing here.".to_string()),
-            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),
-            AppError::Invalid(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::NotFound => (
+                StatusCode::NOT_FOUND,
+                t("There's nothing here.").to_string(),
+            ),
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, crate::i18n::msg(m)),
+            AppError::Invalid(m) => (StatusCode::BAD_REQUEST, crate::i18n::msg(m)),
             AppError::Db(_) | AppError::Other(_) => {
                 tracing::error!("request failed: {:#}", self.0);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong on our side. Try again in a moment.".to_string(),
+                    t("Something went wrong on our side. Try again in a moment.").to_string(),
                 )
             }
         };
         let page = layout::bare(
-            "Can't do that",
+            t("Can't do that"),
             html! {
                 main.narrow {
-                    h1 { "Can't do that" }
+                    h1 { (t("Can't do that")) }
                     p.error { (msg) }
-                    p { a href="/" { "← Back to the forum" } }
+                    p { a href="/" { (t("← Back to the forum")) } }
                 }
             },
         );

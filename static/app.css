@@ -124,7 +124,7 @@ form.compose .editor { display: grid; grid-template-columns: minmax(0, 1fr) minm
 form.compose .editor label { align-content: start; }
 form.compose .editor textarea { min-height: 380px; height: 100%; }
 form.compose .editor .preview { margin-top: 26px; min-height: 380px; max-height: 70vh; overflow-y: auto; }
-form.compose .editor .preview:empty::after { content: "What you write shows up here as it will look."; color: var(--muted); font-family: var(--sans); font-size: 15px; }
+form.compose .editor .preview:empty::after { content: attr(data-empty); color: var(--muted); font-family: var(--sans); font-size: 15px; }
 form.compose.dragging textarea { outline: 3px dashed var(--accent); }
 .title-row { align-items: flex-start; }
 form.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }
@@ -162,7 +162,7 @@ legend { font-size: 15px; font-weight: 600; padding: 0 4px; }
 fieldset.images { font-size: 15px; }
 fieldset.images button { justify-self: start; }
 .preview { background: var(--surface); border: 1px dashed var(--line); border-radius: var(--radius); padding: 12px 18px; }
-.preview::before { content: "Preview"; display: block; font-family: var(--sans); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+.preview::before { content: attr(data-label); display: block; font-family: var(--sans); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
 button, .button { font: inherit; font-size: 15px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 8px; padding: 8px 16px; cursor: pointer; text-decoration: none; display: inline-block; }
 button:hover, .button:hover { border-color: var(--muted); }
 button.primary, .button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }

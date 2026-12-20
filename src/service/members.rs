@@ -13,6 +13,8 @@ pub struct Member {
     pub role: String,
     pub invited_by: Option<i64>,
     pub digest: String,
+    /// "en", "fi", or "" for the forum's language.
+    pub language: String,
     pub status: String,
     pub last_digest_seq: i64,
     pub joined_seq: i64,
@@ -20,6 +22,11 @@ pub struct Member {
 }
 
 impl Member {
+    /// The language to write to this member in.
+    pub fn lang(&self, forum: crate::i18n::Lang) -> crate::i18n::Lang {
+        crate::i18n::Lang::parse(&self.language).unwrap_or(forum)
+    }
+
     pub fn is_admin(&self) -> bool {
         self.role == "admin"
     }
@@ -31,7 +38,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, status, last_digest_seq, joined_seq, created_at"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, status, last_digest_seq, joined_seq, created_at"
     };
 }
 
@@ -83,6 +90,19 @@ pub async fn update_profile(
         .execute(&app.db)
         .await?;
     get(app, me.id).await
+}
+
+/// "", "en" or "fi"; "" follows the forum's language.
+pub async fn set_language(app: &App, me: &Member, language: &str) -> Result<()> {
+    if !language.is_empty() && crate::i18n::Lang::parse(language).is_none() {
+        return invalid("Unknown language.");
+    }
+    sqlx::query("UPDATE members SET language = ? WHERE id = ?")
+        .bind(language)
+        .bind(me.id)
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }
 
 pub async fn set_avatar(app: &App, me: &Member, upload_id: Option<i64>) -> Result<()> {

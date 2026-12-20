@@ -9,6 +9,7 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
 - **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow, and replies by email if you configure a mailbox.
 - **Yours to take away.** Search everything delivered, and download all you wrote as Markdown whenever you like.
+- **English and Finnish.** The admin picks the forum's language; each member can choose their own, and emails follow it.
 - **Easy to run.** One binary, one SQLite file and one config file. Backups go to S3.
 
 Sized for 10–100 members on the smallest cloud server you can buy. `docs/DESIGN.md` explains why it works this way.
@@ -50,6 +51,7 @@ The code is in layers:
 
 - `src/domain/` is pure code: the delivery schedule, Markdown rendering and sanitising, image metadata stripping, and validation.
 - `src/service/` makes every state change, taking the time as a parameter.
+- `src/i18n/` holds the translations. Text in the source is English and is looked up in `fi.rs`; a test fails if any marked string has no Finnish entry.
 - `src/web/` holds the server-rendered pages (maud) and a little optional JavaScript (`static/app.js`). Every page works without the script.
 
 Schema changes go in a new `migrations/000N_*.sql`. Never edit a migration that has already been released.

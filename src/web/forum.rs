@@ -28,6 +28,7 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}/pref", post(thread_pref))
         .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
+        .route("/t/{id}/lock", post(thread_lock))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
         .route("/p/{id}/edit", get(edit_page).post(edit))
@@ -316,6 +317,7 @@ async fn board(
                         None => {
                             a.title data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) }
                             @if r.unread { " " span.badge.new { (t("new")) } }
+                            @if r.thread.is_locked() { " " span.badge { (t("closed")) } }
                             @match r.pref {
                                 prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
                                 prefs::Mode::Followed => { " " span.badge { (t("following")) } }
@@ -457,8 +459,17 @@ async fn thread(
         (note_box(tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
-                summary.small { (t("Admin: rename or move")) }
+                summary.small { (t("Admin: rename, move or close")) }
                 div {
+                    form.row method="post" action=(with_v(&format!("/t/{}/lock", tp.thread.id), round)) {
+                        @if tp.thread.is_locked() {
+                            input type="hidden" name="locked" value="0";
+                            button type="submit" { (t("Reopen for replies")) }
+                        } @else {
+                            input type="hidden" name="locked" value="1";
+                            button type="submit" { (t("Close to new replies")) }
+                        }
+                    }
                     form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
                         input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
                         select name="board_id" aria-label=(t("Board")) {
@@ -483,7 +494,10 @@ async fn thread(
             @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
         }
         @if let Some(next) = &next { (round_box(next, round)) }
-        @if tp.thread.is_delivered() {
+        @if tp.thread.is_locked() {
+            p.closed-note { (t("An admin closed this thread to new replies.")) }
+        }
+        @if tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin()) {
             section #reply {
                 h2 { (t("Reply")) }
                 (layout::composer(&Composer {
@@ -654,6 +668,28 @@ async fn thread_admin(
     let back = with_v(&format!("/t/{id}"), r.get());
     match posts::admin_update_thread(&app, &me, id, &f.title, f.board_id).await {
         Ok(()) => Ok(go(&back, Some("Thread updated."))),
+        Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct LockForm {
+    locked: u8,
+}
+
+async fn thread_lock(
+    State(app): State<App>,
+    super::Admin(me): super::Admin,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+    axum::Form(f): axum::Form<LockForm>,
+) -> WebResult {
+    let back = with_v(&format!("/t/{id}"), r.get());
+    let locked = f.locked == 1;
+    match crate::service::moderation::set_locked(&app, &me, id, locked).await {
+        Ok(()) if locked => Ok(go(&back, Some("Thread closed to new replies."))),
+        Ok(()) => Ok(go(&back, Some("Thread reopened."))),
         Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
         Err(e) => Err(e.into()),
     }

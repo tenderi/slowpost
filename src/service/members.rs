@@ -213,7 +213,15 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
     if target.is_admin() && status != "active" && active_admins(app).await? <= 1 {
         return invalid("The forum needs at least one active admin.");
     }
-    apply_status(app, target_id, status).await
+    if target.status == status {
+        return Ok(());
+    }
+    apply_status(app, target_id, status).await?;
+    let who = super::moderation::Target {
+        member: Some(target_id),
+        ..Default::default()
+    };
+    super::moderation::record(app, admin, super::moderation::action::STATUS, who, status).await
 }
 
 /// A member leaves on their own: signed out for good, optionally taking
@@ -278,10 +286,17 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
     if target.is_admin() && role == "member" && active_admins(app).await? <= 1 {
         return invalid("The forum needs at least one active admin.");
     }
+    if target.role == role {
+        return Ok(());
+    }
     sqlx::query("UPDATE members SET role = ? WHERE id = ?")
         .bind(role)
         .bind(target_id)
         .execute(&app.db)
         .await?;
-    Ok(())
+    let who = super::moderation::Target {
+        member: Some(target_id),
+        ..Default::default()
+    };
+    super::moderation::record(app, admin, super::moderation::action::ROLE, who, role).await
 }

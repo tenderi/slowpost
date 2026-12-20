@@ -10,7 +10,7 @@
 
 use super::boards::{self, Board};
 use super::members::Member;
-use super::{App, AppError, Result, forbidden, invalid, settings, uploads};
+use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
 use crate::db::{parse_ts, ts};
 use crate::domain::{schedule, text};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -38,9 +38,23 @@ pub struct Thread {
     pub created_at: String,
     pub last_delivered_at: Option<String>,
     pub last_seq: i64,
+    /// Set while an admin has closed the thread to new replies.
+    pub locked_at: Option<String>,
 }
 
 impl Thread {
+    pub fn is_locked(&self) -> bool {
+        self.locked_at.is_some()
+    }
+
+    /// Whether `m` may add a reply: delivered, and open unless `m` is an admin.
+    fn check_open_to(&self, m: &Member) -> Result<()> {
+        if self.is_locked() && !m.is_admin() {
+            return invalid("This thread is closed to new replies.");
+        }
+        Ok(())
+    }
+
     pub fn is_delivered(&self) -> bool {
         self.last_delivered_at.is_some()
     }
@@ -57,7 +71,7 @@ macro_rules! post_cols {
 }
 macro_rules! thread_cols {
     () => {
-        "id, board_id, title, created_by, created_at, last_delivered_at, last_seq"
+        "id, board_id, title, created_by, created_at, last_delivered_at, last_seq, locked_at"
     };
 }
 
@@ -217,6 +231,7 @@ pub async fn save_reply(
     if !thread.is_delivered() {
         return invalid("This thread hasn't been delivered yet, so it can't have replies.");
     }
+    thread.check_open_to(me)?;
     let body = text::body(body, false).map_err(AppError::Invalid)?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO posts (thread_id, author_id, body_md, status, created_at) VALUES (?, ?, ?, 'draft', ?)
@@ -244,6 +259,7 @@ pub async fn send(
     if p.status != "draft" {
         return invalid("That post was sent already.");
     }
+    get_thread(app, p.thread_id).await?.check_open_to(me)?;
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
     check_daily_cap(app, me, p.thread_id, &s, now).await?;
@@ -306,6 +322,7 @@ pub async fn reply_now(
     if !thread.is_delivered() {
         return invalid("That thread can't take replies yet.");
     }
+    thread.check_open_to(me)?;
     let body = text::body(body, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
     check_daily_cap(app, me, thread_id, &s, now).await?;
@@ -471,6 +488,14 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         .bind(p.id)
         .execute(&app.db)
         .await?;
+    if p.author_id != me.id {
+        let target = moderation::Target {
+            member: Some(p.author_id),
+            thread: Some(p.thread_id),
+            post: Some(p.id),
+        };
+        moderation::record(app, me, moderation::action::DELETE_POST, target, "").await?;
+    }
     Ok(())
 }
 
@@ -480,7 +505,14 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
     }
-    erase_posts_of(app, member_id).await
+    let n = erase_posts_of(app, member_id).await?;
+    let target = moderation::Target {
+        member: Some(member_id),
+        ..Default::default()
+    };
+    let what = moderation::action::DELETE_ALL_POSTS;
+    moderation::record(app, admin, what, target, &n.to_string()).await?;
+    Ok(n)
 }
 
 /// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
@@ -1033,13 +1065,25 @@ pub async fn admin_update_thread(
         return Err(AppError::Forbidden("Only admins can do that.".into()));
     }
     let title = text::title(title).map_err(AppError::Invalid)?;
-    get_thread(app, thread_id).await?;
+    let old = get_thread(app, thread_id).await?;
+    let old_board = super::boards::get(app, old.board_id).await?;
     super::boards::get(app, board_id).await?;
     sqlx::query("UPDATE threads SET title = ?, board_id = ? WHERE id = ?")
-        .bind(title)
+        .bind(&title)
         .bind(board_id)
         .bind(thread_id)
         .execute(&app.db)
         .await?;
+    let target = moderation::Target {
+        member: Some(old.created_by),
+        thread: Some(thread_id),
+        post: None,
+    };
+    if old.title != title {
+        moderation::record(app, me, moderation::action::RENAME, target, &old.title).await?;
+    }
+    if old.board_id != board_id {
+        moderation::record(app, me, moderation::action::MOVE, target, &old_board.name).await?;
+    }
     Ok(())
 }

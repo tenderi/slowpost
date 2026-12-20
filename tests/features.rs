@@ -7,7 +7,8 @@ use common::{H, h, h_instant, h_mail, hel};
 use slowpost::service::members::Member;
 use slowpost::service::prefs::{self, Mode};
 use slowpost::service::{
-    AppError, auth, digest, email_tokens, export, inbound, members, posts, search, uploads,
+    AppError, auth, digest, email_tokens, export, inbound, members, moderation, posts, search,
+    uploads,
 };
 
 /// A delivered thread by `by`; the clock ends just after its delivery.
@@ -1481,4 +1482,134 @@ async fn email_in_reads_envelope_headers_groups_and_attachments() {
         body.starts_with("A photo.") && body.contains("](/uploads/"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn admins_can_close_a_thread_and_every_admin_action_is_logged() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bertta = h.join(Some(&admin), "Bertta", "member").await;
+    let b = h.board(&admin, "General").await;
+    let other = h.board(&admin, "Other").await;
+    let t = thread(&h, &anna, b.id, "Trip", "Where to?").await;
+
+    // Only admins, and only delivered threads.
+    assert!(matches!(
+        moderation::set_locked(&h.app, &anna, t, true).await,
+        Err(AppError::Forbidden(_))
+    ));
+    let (hidden, _) = posts::new_thread(&h.app, &anna, b.id, "Draft", "x", false, h.now())
+        .await
+        .unwrap();
+    assert!(
+        moderation::set_locked(&h.app, &admin, hidden.id, true)
+            .await
+            .is_err()
+    );
+
+    // A reply sent before closing is still delivered.
+    let early = reply(&h, &bertta, t, "The coast!").await;
+    let drafted = posts::save_reply(&h.app, &anna, t, "Mountains?", h.now())
+        .await
+        .unwrap();
+    moderation::set_locked(&h.app, &admin, t, true)
+        .await
+        .unwrap();
+    assert!(posts::get_thread(&h.app, t).await.unwrap().is_locked());
+    next_delivery(&h).await;
+    assert_eq!(
+        posts::get_post(&h.app, early).await.unwrap().status,
+        "delivered"
+    );
+
+    // Closed: no new drafts, no sending a draft, no reply by email. Admins may.
+    let closed =
+        |r: Result<_, AppError>| matches!(r, Err(AppError::Invalid(m)) if m.contains("closed"));
+    assert!(closed(
+        posts::save_reply(&h.app, &bertta, t, "Hm", h.now())
+            .await
+            .map(|_| ())
+    ));
+    assert!(closed(
+        posts::send(&h.app, &anna, drafted.id, h.now())
+            .await
+            .map(|_| ())
+    ));
+    assert!(closed(
+        posts::reply_now(&h.app, &bertta, t, "Hm", h.now())
+            .await
+            .map(|_| ())
+    ));
+    posts::reply_now(&h.app, &admin, t, "Closing this one.", h.now())
+        .await
+        .unwrap();
+
+    // Reopened: replies work again.
+    moderation::set_locked(&h.app, &admin, t, false)
+        .await
+        .unwrap();
+    posts::send(&h.app, &anna, drafted.id, h.now())
+        .await
+        .unwrap();
+    // Same state again: no new entry.
+    moderation::set_locked(&h.app, &admin, t, false)
+        .await
+        .unwrap();
+
+    // Other admin actions.
+    next_delivery(&h).await;
+    posts::delete(&h.app, &admin, early).await.unwrap();
+    let own = reply(&h, &admin, t, "Mine").await;
+    next_delivery(&h).await;
+    posts::delete(&h.app, &admin, own).await.unwrap(); // not logged: their own
+    posts::admin_update_thread(&h.app, &admin, t, "Summer trip", other.id)
+        .await
+        .unwrap();
+    posts::admin_update_thread(&h.app, &admin, t, "Summer trip", other.id)
+        .await
+        .unwrap(); // nothing changed: not logged
+    members::set_status(&h.app, &admin, bertta.id, "suspended")
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, bertta.id, "suspended")
+        .await
+        .unwrap();
+    members::set_role(&h.app, &admin, anna.id, "admin")
+        .await
+        .unwrap();
+    posts::delete_all_by(&h.app, &admin, bertta.id)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        moderation::entries(&h.app, &bertta, 0).await,
+        Err(AppError::Forbidden(_))
+    ));
+    let (log, more) = moderation::entries(&h.app, &admin, 0).await.unwrap();
+    assert!(!more);
+    let got: Vec<(String, Option<String>, String)> = log
+        .iter()
+        .rev()
+        .map(|e| (e.action.clone(), e.member_name.clone(), e.detail.clone()))
+        .collect();
+    let row = |a: &str, m: &str, d: &str| (a.to_string(), Some(m.to_string()), d.to_string());
+    assert_eq!(
+        got,
+        [
+            row("lock", "Anna", ""),
+            row("unlock", "Anna", ""),
+            row("delete_post", "Bertta", ""),
+            row("rename", "Anna", "Trip"),
+            row("move", "Anna", "General"),
+            row("status", "Bertta", "suspended"),
+            row("role", "Anna", "admin"),
+            // Her one delivered post was already deleted above.
+            row("delete_all_posts", "Bertta", "0"),
+        ]
+    );
+    let deleted = log.iter().find(|e| e.action == "delete_post").unwrap();
+    assert_eq!((deleted.thread_id, deleted.post_id), (Some(t), Some(early)));
+    assert_eq!(deleted.thread_title.as_deref(), Some("Summer trip"));
+    assert!(log.iter().all(|e| e.admin_name.as_deref() == Some("Admin")));
 }

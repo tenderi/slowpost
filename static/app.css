@@ -89,9 +89,7 @@ nav.tabs a { text-decoration: none; color: var(--muted); padding: 6px 0; }
 nav.tabs a.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 
 /* Threads and posts */
-.post { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px 8px; margin: 14px 0; scroll-margin-top: 16px; }
-/* The resume fragment targets the post immediately below the unread divider. */
-.divider + .post { scroll-margin-top: 3.25rem; }
+.post { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px 8px; margin: var(--post-gap, 14px) 0; scroll-margin-top: 16px; }
 .post:target { border-color: var(--accent); }
 .post > header { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-bottom: 6px; }
 .post .author { font-weight: 600; }
@@ -114,7 +112,12 @@ nav.tabs a.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 footer.actions { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 14px; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; }
 footer.actions a { color: var(--muted); text-decoration: none; }
 footer.actions a:hover { color: var(--text); }
-.divider { display: flex; align-items: center; gap: 12px; color: var(--accent); font-size: 14px; font-weight: 600; margin: 22px 0 8px; }
+/* The resume fragment targets the post below the divider. Allow for the
+   line, the collapsed gap before the post and a little breathing room.
+   This assumes block flow and a divider bottom margin no larger than --post-gap. */
+.thread { --divider-line: 22px; --post-gap: 14px; }
+.divider + .post { scroll-margin-top: calc(var(--divider-line) + var(--post-gap) + 16px); }
+.divider { line-height: var(--divider-line); display: flex; align-items: center; gap: 12px; color: var(--accent); font-size: 14px; font-weight: 600; margin: 22px 0 8px; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
 
 /* Avatars */

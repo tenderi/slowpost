@@ -363,7 +363,8 @@ allow metadata to wrap before truncating a title. Test long Finnish words.
 3. **Compare layouts.** Prepare repeatable Finnish examples with three and
    forty unread threads, long titles and a batch. First compare cards and
    rows for scanning and resuming, holding sidebar, width and editor fixed.
-   Then compare board access with and without the sidebar. Record unaided
+   Before comparing board access with and without the sidebar, add breadcrumbs
+   above and below threads and board pages in both variants. Record unaided
    completion, wrong destinations and hesitation separately for each task.
    A successful sidebar route tells us nothing about the standalone index.
 4. **Integrate.** Update `src/web/layout.rs`, `src/web/forum.rs` and
@@ -405,16 +406,16 @@ Then ask a test reader to complete these tasks.
 ### Regression check for post links
 
 Open a long thread at the first unread reply in the middle of the page.
-Run this in the browser console after the page settles. Repeat for an
-ordinary permalink and one near the end. Use the viewport sizes above with
-site scripting enabled and disabled.
+Run this in the browser console after the page settles. Repeat for a
+normal permalink, a deleted post and one near the end. Use the viewport
+sizes above with site scripting enabled and disabled.
 
 ```js
 const post = document.querySelector(".post:target")
 const divider = post.previousElementSibling
 const start = divider?.matches(".divider") ? divider : post
 const header = document.querySelector("header.top")
-const body = post.querySelector(".body")
+const body = post.querySelector(".body") ?? post
 const line = document.createRange()
 line.selectNodeContents(body)
 console.assert(start.getBoundingClientRect().top >= Math.max(0, header.getBoundingClientRect().bottom))

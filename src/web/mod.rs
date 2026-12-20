@@ -46,7 +46,10 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(cross_origin))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            security_headers,
+        ))
         .with_state(app)
 }
 
@@ -101,9 +104,6 @@ impl FromRequestParts<App> for Admin {
     }
 }
 
-/// Refuses state-changing requests that a browser marks as coming from
-/// another site. Session cookies are also SameSite=Lax; this is the second
-/// lock, and it needs no token in every form.
 /// The language of everything the request renders (the member's choice,
 /// else the forum's) and the theme its pages link.
 async fn language(
@@ -192,6 +192,9 @@ fn back_path(headers: &HeaderMap) -> String {
     }
 }
 
+/// Refuses state-changing requests that a browser marks as coming from
+/// another site. Session cookies are also SameSite=Lax; this is the second
+/// lock, and it needs no token in every form.
 async fn cross_origin(req: Request, next: Next) -> Response {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
         // One-click unsubscribe (RFC 8058) is POSTed by mail providers; the
@@ -225,9 +228,21 @@ async fn cross_origin(req: Request, next: Next) -> Response {
     }
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(
+    axum::extract::State(app): axum::extract::State<App>,
+    req: Request,
+    next: Next,
+) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    // Over HTTPS, browsers that have visited once refuse plain HTTP for a
+    // year, so a network can't strip TLS from a sign-in link or a session.
+    if app.cfg.https() {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(

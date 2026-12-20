@@ -2217,3 +2217,16 @@ fn away_since_in_form(body: &str) -> String {
     let i = form.find("name=\"since\" value=\"").unwrap() + 20;
     format!("since={}", &form[i..i + form[i..].find('"').unwrap()])
 }
+
+#[tokio::test]
+async fn hsts_is_sent_only_over_https() {
+    let h = h().await;
+    let r = send(&h, get("/login", None)).await;
+    assert!(r.headers.get("strict-transport-security").is_none());
+    let h = common::h_with(|c| c.base_url = "https://forum.example.org".into()).await;
+    let r = send(&h, get("/login", None)).await;
+    assert_eq!(
+        r.headers.get("strict-transport-security").unwrap(),
+        "max-age=31536000"
+    );
+}

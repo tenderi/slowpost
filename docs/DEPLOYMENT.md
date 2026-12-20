@@ -167,14 +167,14 @@ Download the new release and run `./deploy/install.sh ./slowpost forum.example.o
 
 ### Deploy on merge (optional)
 
-If you run the forum from your own fork, GitHub Actions can deploy every change merged to `main` once CI passes on it (`.github/workflows/deploy.yml`). The workflow builds the static binary and pipes it over SSH to `deploy/receive.sh` on the server. The receiver:
+If you run the forum from your own fork, GitHub Actions can deploy every change merged to `main` once CI passes on it (`.github/workflows/deploy.yml`). The workflow builds the static binary. If it is still `main`'s newest commit, `deploy/send.sh` pipes it over SSH to `deploy/receive.sh` on the server (an older CI run finishing late is skipped). The receiver:
 
-1. Checks the binary.
+1. Checks the upload: a static x86-64 ELF of a plausible size. It never runs it: only the service does, as its own user.
 2. Snapshots the database into `/var/backups/slowpost`, keeping the newest 5.
 3. Swaps the binary, keeping the old one as `slowpost.prev`, and restarts.
-4. Watches the service for 30 seconds. If it doesn't stay up and answer `/healthz`, it puts the snapshot and the old binary back and fails the workflow.
+4. Watches the service for 30 seconds. If the restart fails, or the service doesn't stay up and answer `/healthz`, it puts the snapshot and the old binary back and fails the workflow.
 
-The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. The log is `/var/log/slowpost-deploy.log`.
+The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. The log is `/var/log/slowpost-deploy.log`. `deploy/test-deploy.sh` (run by CI) checks both scripts with stubs.
 
 On the server, as root:
 

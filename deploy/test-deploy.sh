@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Tests deploy/receive.sh and deploy/send.sh without a server or GitHub:
+# systemctl, curl, journalctl, git and ssh are stubs, and the "binaries" are static fixtures that record their UID if
+# anything runs them (nothing in the receiver may). Needs gcc with static
+# libc, sqlite3, flock and file. Run: bash deploy/test-deploy.sh
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/stubs" "$T/bin" "$T/snaps"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# The service's state lives in files the stubs read and write.
+echo active > "$T/state"
+echo ok > "$T/health"
+cat > "$T/stubs/systemctl" <<'EOF'
+#!/usr/bin/env bash
+T=$(dirname "$(dirname "$0")")
+echo "$*" >> "$T/calls"
+case "$1" in
+  restart|start)
+    if [ -e "$T/fail-next-$1" ]; then rm "$T/fail-next-$1"; echo failed > "$T/state"; exit 1; fi
+    # A start "migrates": the new binary writes to the database.
+    if [ -e "$T/migrate" ]; then sqlite3 "$T/forum.db" "INSERT INTO t VALUES ('migrated')"; rm "$T/migrate"; fi
+    echo active > "$T/state" ;;
+  stop) echo inactive > "$T/state" ;;
+  is-active) cat "$T/state" ;;
+  show) echo 4242 ;;
+esac
+EOF
+cat > "$T/stubs/curl" <<'EOF'
+#!/usr/bin/env bash
+T=$(dirname "$(dirname "$0")")
+h=$(cat "$T/health")
+[ "$h" = ok ] && { echo ok; exit 0; }
+exit 22
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$T/stubs/journalctl"
+chmod +x "$T/stubs/"*
+
+# Static fixtures, distinct by content. Running one appends its UID to $T/ran.
+cat > "$T/fx.c" <<EOF
+#include <stdio.h>
+#include <unistd.h>
+static char pad[1 << 20] = {VARIANT};
+int main(void) {
+    FILE *f = fopen("$T/ran", "a");
+    if (f) { fprintf(f, "%d\n", (int)getuid()); fclose(f); }
+    return pad[0] == 0;
+}
+EOF
+for v in 1 2 3 4; do gcc -static -O0 -DVARIANT=$v -o "$T/fx$v" "$T/fx.c"; done
+head -c 2000000 /dev/urandom > "$T/junk"
+
+sqlite3 "$T/forum.db" "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('before')"
+
+receive() {
+    PATH="$T/stubs:$PATH" \
+    SLOWPOST_BIN="$T/bin/slowpost" SLOWPOST_DB="$T/forum.db" \
+    SLOWPOST_DB_OWNER="$(id -u):$(id -g)" SLOWPOST_SNAP_DIR="$T/snaps" \
+    SLOWPOST_DEPLOY_LOG="$T/log" SLOWPOST_DEPLOY_LOCK="$T/lock" \
+    SLOWPOST_STABLE_WAIT=0 bash "$here/receive.sh" < "$1" > /dev/null
+}
+installed() { cmp -s "$T/bin/slowpost" "$1"; }
+rows() { sqlite3 "$T/forum.db" "SELECT group_concat(v) FROM t"; }
+
+# 1. A first install.
+receive "$T/fx1" || fail "first install"
+installed "$T/fx1" || fail "fx1 not installed"
+
+# 2. The same binary again, healthy: nothing happens.
+: > "$T/calls"
+receive "$T/fx1" || fail "identical, healthy"
+grep -q restart "$T/calls" && fail "identical binary restarted a healthy service"
+
+# 3. The restart itself fails: roll back, start the old binary, fail.
+touch "$T/fail-next-restart"
+if receive "$T/fx2"; then fail "a failed restart reported success"; fi
+installed "$T/fx1" || fail "previous binary not put back after a failed restart"
+[ "$(cat "$T/state")" = active ] || fail "old binary not started again"
+grep -q "^start slowpost" "$T/calls" || fail "no start after rollback"
+
+# 4. The same binary as installed, but the service is down: restart it, and
+#    fail if it stays unhealthy.
+echo down > "$T/health"
+if receive "$T/fx1"; then fail "identical but unhealthy reported success"; fi
+echo ok > "$T/health"
+receive "$T/fx1" || fail "identical and healthy again"
+
+# 5. A new binary migrates the database, then fails its health check: both
+#    the database and the binary go back.
+touch "$T/migrate"
+echo down > "$T/health"
+( sleep 0.5; echo ok > "$T/health" ) &   # healthy again by the rollback's check
+if receive "$T/fx3"; then fail "unhealthy deploy reported success"; fi
+wait
+installed "$T/fx1" || fail "previous binary not restored"
+[ "$(rows)" = before ] || fail "database not restored: $(rows)"
+
+# 6. Not an ELF: refused, nothing changes.
+if receive "$T/junk"; then fail "junk accepted"; fi
+installed "$T/fx1" || fail "junk replaced the binary"
+
+# 7. A healthy new binary deploys.
+receive "$T/fx4" || fail "healthy deploy"
+installed "$T/fx4" || fail "fx4 not installed"
+installed "$T/bin/slowpost.prev" && fail "prev is the new binary"
+cmp -s "$T/bin/slowpost.prev" "$T/fx1" || fail "prev is not the old binary"
+
+# Through all of it, the receiver never ran an uploaded binary.
+[ ! -e "$T/ran" ] || fail "the receiver executed an upload (UIDs: $(tr '\n' ' ' < "$T/ran"))"
+echo "receive.sh: all checks passed"
+
+# send.sh: only main's current tip is sent. Pushes A then B; B's CI finishes
+# first and deploys, then A's finishes and must not replace it.
+A=$(printf a%.0s {1..40}); B=$(printf b%.0s {1..40})
+cat > "$T/stubs/git" <<'STUB'
+#!/usr/bin/env bash
+T=$(dirname "$(dirname "$0")")
+[ -e "$T/tip" ] || exit 2
+printf '%s\trefs/heads/main\n' "$(cat "$T/tip")"
+STUB
+cat > "$T/stubs/ssh" <<'STUB'
+#!/usr/bin/env bash
+T=$(dirname "$(dirname "$0")")
+cat > "$T/sent"
+STUB
+chmod +x "$T/stubs/git" "$T/stubs/ssh"
+send() { PATH="$T/stubs:$PATH" DEPLOY_HOST=root@forum.example.org bash "$here/send.sh" "$1" "$2" > /dev/null; }
+echo "$B" > "$T/tip"
+send "$T/fx2" "$B" || fail "send of main's tip"
+cmp -s "$T/sent" "$T/fx2" || fail "B was not sent"
+rm "$T/sent"
+send "$T/fx1" "$A" || fail "a stale build should be skipped, not fail"
+[ ! -e "$T/sent" ] || fail "stale build A was sent after B"
+rm "$T/tip"
+if send "$T/fx2" "$B" 2>/dev/null; then fail "an unreadable tip should fail closed"; fi
+[ ! -e "$T/sent" ] || fail "sent without knowing main's tip"
+echo "send.sh: all checks passed"

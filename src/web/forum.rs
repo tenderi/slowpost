@@ -345,6 +345,22 @@ async fn thread(
         notice: q.notice,
         error: q.error,
     };
+    // A long run of posts read before folds away, still in the page.
+    let first_unread_at = tp
+        .first_unread_id
+        .and_then(|f| tp.posts.iter().position(|v| v.post.id == f));
+    let fold = crate::domain::reading::fold(tp.posts.len(), first_unread_at)
+        .unwrap_or(tp.posts.len()..tp.posts.len());
+    let show = |posts: &[posts::PostView]| {
+        html! {
+            @for v in posts {
+                @if read_before && Some(v.post.id) == tp.first_unread_id {
+                    div.divider id="new" { span { (t("New since your last visit")) } }
+                }
+                (layout::post(v, &pc))
+            }
+        }
+    };
     let body = html! {
         p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
         div.row.title-row {
@@ -368,12 +384,14 @@ async fn thread(
             }
         }
         div.thread {
-            @for v in &tp.posts {
-                @if read_before && Some(v.post.id) == tp.first_unread_id {
-                    div.divider id="new" { span { (t("New since your last visit")) } }
+            (show(&tp.posts[..fold.start]))
+            @if !fold.is_empty() {
+                details.fold {
+                    summary { (tf("Show {} earlier posts", &[&fold.len()])) }
+                    (show(&tp.posts[fold.clone()]))
                 }
-                (layout::post(v, &pc))
             }
+            (show(&tp.posts[fold.end..]))
             @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
         }
         @if tp.thread.is_delivered() {

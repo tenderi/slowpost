@@ -208,3 +208,8 @@ ul.passkeys input[type=text] { width: 240px; padding: 5px 9px; }
 /* Short values don't need the whole width. */
 input[type=number], input[name=digest_time], input[name=delivery_slots] { max-width: 320px; }
 fieldset:has(input[name=delivery][value=instant]:checked) .batch-settings { opacity: 0.55; }
+
+/* Read posts folded away in a long thread */
+details.fold { margin: 14px 0; }
+details.fold > summary { cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; padding: 8px 0; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); text-align: center; }
+details.fold[open] > summary { margin-bottom: 14px; }

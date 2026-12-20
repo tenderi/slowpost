@@ -945,4 +945,5 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No posts to show", "Ei näytettäviä viestejä"),
     ("Skip to boards", "Siirry keskustelualueisiin"),
     ("unread", "lukematta"),
+    ("Show {} earlier posts", "Näytä {} aiempaa viestiä"),
 ];

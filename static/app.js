@@ -137,7 +137,9 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
 // ---------------------------------------------------------------- keyboard
 
 (() => {
-  const items = () => Array.from(document.querySelectorAll("main [data-nav-item]"));
+  // Posts inside a closed fold aren't drawn, so they're skipped.
+  const items = () => Array.from(document.querySelectorAll("main [data-nav-item]"))
+    .filter((el) => el.getClientRects().length > 0);
   let current = -1;
   const select = (i) => {
     const list = items();
@@ -281,4 +283,19 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       }
     });
   }
+})();
+
+// A link to a post inside a fold of read posts opens the fold.
+(() => {
+  function reveal() {
+    const id = decodeURIComponent(location.hash.slice(1));
+    const el = id && document.getElementById(id);
+    const fold = el && el.closest("details.fold");
+    if (fold && !fold.open) {
+      fold.open = true;
+      el.scrollIntoView();
+    }
+  }
+  reveal();
+  window.addEventListener("hashchange", reveal);
 })();

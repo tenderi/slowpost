@@ -19,7 +19,7 @@
 body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--accent); }
 body { min-width: 960px; }
-header.top { display: flex; gap: 6px 24px; align-items: center; padding: 10px clamp(20px, 2vw, 40px); background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+header.top { display: flex; gap: 6px 24px; align-items: center; padding: 10px clamp(20px, 2vw, 40px); background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 header.top .brand { font-family: var(--serif); font-weight: 700; font-size: 20px; text-decoration: none; color: var(--text); }
 header.top nav { display: flex; gap: 4px 20px; flex: 1; }
 header.top form.search { width: clamp(260px, 22vw, 440px); }
@@ -32,7 +32,7 @@ header.top nav a.on, header.top nav a:hover, header.top .me a.on { color: var(--
 header.top .me { display: flex; gap: 12px; align-items: center; font-size: 15px; }
 /* The whole window: the sidebar scales a little, the main column takes the rest. */
 div.shell { display: grid; grid-template-columns: clamp(210px, 15vw, 300px) minmax(0, 1fr); gap: clamp(24px, 2.4vw, 48px); padding: 0 clamp(20px, 2vw, 40px); }
-aside.side { position: sticky; top: 62px; align-self: start; padding: 28px 0; max-height: calc(100vh - 62px); overflow-y: auto; overflow-x: hidden; font-size: 15px; }
+aside.side { position: sticky; top: 0; align-self: start; padding: 28px 0; max-height: 100vh; overflow-y: auto; overflow-x: hidden; font-size: 15px; }
 aside.side section { margin-bottom: 26px; }
 aside.side h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 8px; }
 ul.side-boards { list-style: none; margin: 0; padding: 0; }
@@ -90,6 +90,8 @@ nav.tabs a.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 
 /* Threads and posts */
 .post { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px 8px; margin: 14px 0; scroll-margin-top: 16px; }
+/* The resume fragment targets the post immediately below the unread divider. */
+.divider + .post { scroll-margin-top: 3.25rem; }
 .post:target { border-color: var(--accent); }
 .post > header { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-bottom: 6px; }
 .post .author { font-weight: 600; }

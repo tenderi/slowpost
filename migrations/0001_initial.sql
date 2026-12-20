@@ -11,6 +11,7 @@ CREATE TABLE members (
   invited_by INTEGER REFERENCES members(id),        -- the invite tree; NULL for the first admin
   digest TEXT NOT NULL DEFAULT 'daily' CHECK (digest IN ('daily', 'weekly', 'off')),
   language TEXT NOT NULL DEFAULT '' CHECK (language IN ('', 'en', 'fi')),   -- '' = the forum's
+  theme TEXT NOT NULL DEFAULT '',                   -- '' = the forum's; a preset name; or 't<id>' of a theme
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'removed')),
   last_digest_seq INTEGER NOT NULL DEFAULT 0,       -- newest post seq already sent in a digest
   joined_seq INTEGER NOT NULL DEFAULT 0,            -- posts up to this seq count as read
@@ -132,6 +133,20 @@ END;
 
 -- Per-member thread preferences: muted threads stay out of "New" and the
 -- digest; followed threads are emailed after each delivery instead.
+-- Themes members write (see src/domain/theme.rs). The source is the theme
+-- text itself; the CSS is generated from it on request. Shared themes can be
+-- used by everyone, the others only by their owner.
+CREATE TABLE themes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  source TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX themes_owner ON themes (owner_id);
+
 CREATE TABLE thread_prefs (
   member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

@@ -1,0 +1,24 @@
+# Sepia: an old book. Light only, an old-style serif for posts and slightly
+# larger text.
+scheme = light
+post-font = oldstyle
+text-size = 18
+radius = 6
+buttons = filled
+
+bg = #f4ecd8
+surface = #fbf6e9
+text = #3b2f22
+muted = #6b5a45
+line = #dccfb2
+accent = #7a4a1f
+accent-text = #fbf6e9
+ok = #3f6b33
+ok-bg = #e5eed8
+bad = #9c3324
+bad-bg = #f6e0d6
+waiting = #efe2bf
+chip = #ebe0c6
+bar = #5a4632
+bar-text = #fbf6e9
+stripe = #efe6d0

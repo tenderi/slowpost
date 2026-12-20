@@ -1,0 +1,18 @@
+# Forest: the classic forum look from docs/FORUM-UX.md. Forest-green section
+# bars, alternating rows and small corners on the built-in colours.
+scheme = both
+headings = bars
+rows = stripes
+nav = underline
+radius = 4
+ui-font = sans
+
+bar = #394b46
+bar-text = #fffdf8
+stripe = #f8f6f0
+
+[dark]
+line = #514a40
+bar = #394b46
+bar-text = #fffdf8
+stripe = #26231f

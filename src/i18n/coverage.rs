@@ -34,6 +34,7 @@ const NOT_TEXT: &[&str] = &[
 
 /// Markers whose string may come after a line break (rustfmt's doing).
 const LOOSE: &[&str] = &[
+    "tf(",
     "Some(",
     "Some(&format!(",
     "invalid(",

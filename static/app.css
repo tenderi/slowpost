@@ -1,6 +1,6 @@
 /* Slowpost: one small stylesheet, light and dark. Calm on purpose. */
 :root {
-  --bg: #f6f3ec; --surface: #fffdf8; --text: #26231e; --muted: #77705f; --line: #e4ddcd;
+  --bg: #f6f3ec; --surface: #fffdf8; --text: #26231e; --muted: #6a6352; --line: #e4ddcd;
   --accent: #8a4b2a; --accent-text: #fffdf8; --ok: #2f6b3f; --ok-bg: #e7f0e4; --bad: #a23a2a; --bad-bg: #f8e3dd;
   --waiting: #f3ead2; --chip: #ece5d5; --radius: 10px;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;

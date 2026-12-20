@@ -67,6 +67,8 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 p.big { (t("You're all caught up.")) }
                 @if let Some(next) = &next { p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[next])) } }
             }
+        } @else if cx.me.classic() {
+            (unread_table(&cx, &unread, round))
         } @else {
             div.cards { @for u in &unread {
                 article.card.unread data-nav-item {
@@ -100,6 +102,104 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         (index)
     };
     Ok(cx.page(t("New"), "new", &flash, body))
+}
+
+/// The classic layout's unread list: one row per thread, titles aligned
+/// in one column, the newest post on the right. Same links, order and
+/// navigation hooks as the cards.
+fn unread_table(cx: &Ctx, unread: &[posts::Unread], round: Option<i64>) -> Html {
+    html! {
+        table.forum-index.unread-list {
+            caption.visually-hidden { (t("Unread threads")) }
+            colgroup { col; col.board; col.latest; }
+            thead { tr {
+                th scope="col" { (t("Thread")) }
+                th scope="col" { (t("Board")) }
+                th scope="col" { (t("Latest post")) }
+            } }
+            tbody { @for u in unread {
+                tr data-nav-item {
+                    td {
+                        span.mark aria-hidden="true" { "●" }
+                        a.name data-nav-open href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) }
+                        @if u.is_new_thread { " " span.badge.new { (t("new thread")) } }
+                        div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160)) }
+                    }
+                    td { a href={"/b/" (u.board.slug)} { (u.board.name) } }
+                    td.small {
+                        (u.latest.author_name)
+                        @if let Some(at) = u.latest.post.delivered_at.as_deref() {
+                            " · " (layout::when(crate::db::parse_ts(at), cx.now, cx.tz()))
+                        }
+                        br;
+                        span.muted {
+                            @if u.new_posts == 1 { (t("1 new post")) } @else { (tf("{} new posts", &[&u.new_posts])) }
+                        }
+                    }
+                }
+            } }
+        }
+    }
+}
+
+/// The classic layout's thread list on a board: who started each thread
+/// and when, and the latest post, in aligned columns. The reader's own
+/// drafts and waiting threads come first, labelled.
+fn thread_table(
+    cx: &Ctx,
+    rows: &[posts::ThreadRow],
+    drafts: &std::collections::HashMap<i64, posts::Post>,
+) -> Html {
+    let when = |at: &str| {
+        let t = crate::db::parse_ts(at);
+        html! { time datetime=(crate::db::ts(t)) { (layout::when(t, cx.now, cx.tz())) } }
+    };
+    html! {
+        table.forum-index.thread-list {
+            caption.visually-hidden { (t("Threads")) }
+            colgroup { col; col.who; col.latest; }
+            thead { tr {
+                th scope="col" { (t("Thread")) }
+                th scope="col" { (t("Started by")) }
+                th scope="col" { (t("Latest post")) }
+            } }
+            tbody { @for r in rows {
+                tr data-nav-item class=[r.unread.then_some("unread")] {
+                    td {
+                        @match drafts.get(&r.thread.id) {
+                            Some(p) if p.status == "draft" => {
+                                a.name data-nav-open href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { (t("draft")) }
+                            }
+                            Some(_) => { a.name data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
+                            None => {
+                                @if r.unread { span.mark aria-hidden="true" { "●" } }
+                                a.name data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) }
+                                @if r.unread { " " span.visually-hidden { (t("unread")) } }
+                                @if r.thread.is_locked() { " " span.badge { (t("closed")) } }
+                                @match r.pref {
+                                    prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
+                                    prefs::Mode::Followed => { " " span.badge { (t("following")) } }
+                                    prefs::Mode::Normal => {}
+                                }
+                            }
+                        }
+                    }
+                    td.small {
+                        (r.started_by) br;
+                        // The author's own unpublished thread shows when they started it.
+                        span.muted { (when(r.started_at.as_deref().unwrap_or(&r.thread.created_at))) }
+                    }
+                    td.small {
+                        @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
+                            (a) br; span.muted { (when(at)) }
+                        } @else {
+                            span.muted { (t("Not delivered yet")) }
+                        }
+                    }
+                }
+            } }
+        }
+    }
 }
 
 /// While away: a reminder with a way back. Back again: what happened
@@ -306,7 +406,10 @@ async fn board(
         }
         @if !b.description.is_empty() { p.muted { (b.description) } }
         @if rows.is_empty() { p.muted { (t("No threads yet. Start the first one?")) } }
-        ul.threads {
+        @if cx.me.classic() && !rows.is_empty() {
+            (thread_table(&cx, &rows, &drafts))
+        }
+        @if !cx.me.classic() { ul.threads {
             @for r in &rows {
                 li data-nav-item class=[r.unread.then_some("unread")] {
                     @match drafts.get(&r.thread.id) {
@@ -334,7 +437,7 @@ async fn board(
                     }
                 }
             }
-        }
+        } }
         nav.pager {
             @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { (t("← Newer")) } }
             @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { (t("Older →")) } }
@@ -756,11 +859,25 @@ enum Act {
 
 fn act(f: &MultiForm) -> Act {
     match f.get("action") {
-        "send" => Act::Send,
         "upload" => Act::Upload,
         "autosave" => Act::Autosave,
+        // Without JavaScript, a chosen image arrives with whichever button
+        // was pressed. Add it and keep the post as a draft to check, rather
+        // than send without it or drop it.
+        _ if f.file.is_some() => Act::Upload,
+        "send" => Act::Send,
         "save" => Act::Save,
         _ => Act::Draft,
+    }
+}
+
+/// The notice after adding an image: a member who pressed Send learns
+/// that the post still waits for them.
+fn image_notice(f: &MultiForm, usual: &'static str) -> &'static str {
+    if f.get("action") == "send" {
+        "Image added. Check your post, then press Send."
+    } else {
+        usual
     }
 }
 
@@ -896,7 +1013,7 @@ async fn new_thread(
                 posts::edit(&app, &cx.me, post.id, None, &new_body, cx.now).await?;
                 go(
                     &format!("{edit_url}#compose"),
-                    Some("Image added. Your draft is saved."),
+                    Some(image_notice(&f, "Image added. Your draft is saved.")),
                 )
             }
             Err(AppError::Invalid(m)) => go_error(&edit_url, &format!("{m} Your draft is saved.")),
@@ -958,7 +1075,7 @@ async fn reply(
                 posts::edit(&app, &cx.me, draft.id, None, &new_body, cx.now).await?;
                 go(
                     &back_to("#reply"),
-                    Some("Image added. Your draft is saved."),
+                    Some(image_notice(&f, "Image added. Your draft is saved.")),
                 )
             }
             Err(AppError::Invalid(m)) => {
@@ -1104,7 +1221,7 @@ async fn edit(
                 posts::edit(&app, &cx.me, p.id, None, &new_body, cx.now).await?;
                 go(
                     &with_v(&format!("/p/{id}/edit#compose"), round),
-                    Some("Image added."),
+                    Some(image_notice(&f, "Image added.")),
                 )
             }
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),

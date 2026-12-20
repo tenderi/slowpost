@@ -1051,6 +1051,7 @@ async fn a_failed_profile_save_leaves_the_hold_alone() {
         digest: "hourly",
         language: "",
         hold_minutes: 0,
+        layout: "",
     };
     assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
     assert_eq!(h.reload(&anna).await.hold_minutes, 30);

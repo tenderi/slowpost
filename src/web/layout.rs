@@ -60,6 +60,9 @@ pub struct Frame<'a> {
 }
 
 pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
+    if f.me.classic() {
+        return classic_page(title, f, body);
+    }
     let link = |href: &str, label: &str, key: &str| {
         html! { a href=(href) class=[(f.active == key).then_some("on")] { (label) } }
     };
@@ -152,6 +155,79 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                 }
                 (shortcuts_help())
                 footer.bottom { a href="/about" { (t("About this forum")) } }
+            }
+        }
+    }
+}
+
+/// The classic layout (issue #3): a masthead that scrolls away, one row of
+/// navigation with the account menu, and the page below it, with no
+/// sidebar. The boards live on the front page and at /boards.
+fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
+    let link = |href: &str, label: &str, key: &str| {
+        html! { a href=(href) class=[(f.active == key).then_some("on")] { (label) } }
+    };
+    let (drafts, waiting) = f.queue;
+    let total_unread: i64 = f.overview.unread_by_board.values().sum();
+    html! {
+        (DOCTYPE)
+        html lang=(i18n::current().code()) {
+            (head(title, f.site, f.theme))
+            body.classic data-error-text=(t("Something went wrong.")) {
+                header.masthead {
+                    div.mast {
+                        a.brand href="/" { (f.site) }
+                        form.search method="get" action="/search" role="search" {
+                            input type="search" name="q" value=(f.search) placeholder=(t("Search posts  ( / )")) aria-label=(t("Search posts")) data-search;
+                        }
+                    }
+                    nav.main aria-label=(t("Main")) {
+                        a href="/" class=[(f.active == "new").then_some("on")] {
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
+                        }
+                        (link("/boards", t("Boards"), "boards"))
+                        a href="/mine" class=[(f.active == "mine").then_some("on")] {
+                            (t("Yours"))
+                            @if drafts + waiting > 0 { " " span.count.quiet title=(tf("{} draft(s), {} waiting", &[&drafts, &waiting])) { (drafts + waiting) } }
+                        }
+                        (link("/members", t("Members"), "members"))
+                        (link("/invites", t("Invite"), "invites"))
+                        @if f.me.is_admin() { (link("/admin/settings", t("Admin"), "admin")) }
+                        span.grow {}
+                        details.menu.account {
+                            summary { (avatar(&f.me.display_name, f.me.avatar_upload_id, "tiny")) " " (f.me.display_name) " ▾" }
+                            div {
+                                a href="/profile" { (t("Profile and settings")) }
+                                a href="/themes" { (t("Themes")) }
+                                form.inline method="post" action="/logout" { button.link type="submit" { (t("Sign out")) } }
+                            }
+                        }
+                        (language_switch())
+                    }
+                    @if let Some(next) = &f.next_delivery {
+                        p.delivery-line.small.muted {
+                            (tf("Next delivery {}.", &[next])) " "
+                            @match f.overview.waiting_total {
+                                0 => (t("Nothing waiting yet.")),
+                                1 => (t("1 post waiting.")),
+                                n => (tf("{} posts waiting.", &[&n]))
+                            }
+                        }
+                    }
+                }
+                @if f.active == "new" {
+                    a.skip-boards href="#alueet" { (t("Skip to boards")) }
+                }
+                main.classic-main {
+                    @if let Some(n) = f.notice { p.notice role="status" { (i18n::msg(n)) } }
+                    @if let Some(e) = f.error { p.errors role="alert" { (i18n::msg(e)) } }
+                    (body)
+                }
+                (shortcuts_help())
+                footer.bottom {
+                    a href="/about" { (t("About this forum")) } " · "
+                    span.muted.small { (t("Press")) " " kbd { "?" } " " (t("for keyboard shortcuts.")) }
+                }
             }
         }
     }

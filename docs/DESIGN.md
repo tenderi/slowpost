@@ -2,6 +2,8 @@
 
 Dec 19, 2026 · @Helge
 
+See also [the proposed desktop forum redesign](FORUM-UX.md). The layout decisions below describe the current implementation.
+
 ## Purpose and principles
 
 A small, self-hosted, open-source forum for a closed circle of friends, built for slow conversation instead of instant messaging. Target size is 10–100 members; it should feel as good with 10 as with 100. Anyone may deploy their own instance.
@@ -289,6 +291,18 @@ All of these were answered while building v0.1. See “Decisions” below.
 - **HEIC support.** Decoding iPhone photos needs libheif, which complicates a single static binary. Convert in the browser instead?
 - **Leaving members.** When someone leaves, do their posts stay, become anonymous, or get deleted by default?
 - **Federation.** Should two friend groups ever be able to link instances, or is each instance an island for good?
+
+## Proposed reading changes
+
+The [forum redesign](FORUM-UX.md) records the design agreed for prototyping.
+The following changes are pending implementation.
+
+- Carry a delivery cutoff through a reading session so readers can finish
+  while new posts arrive. Always show the whole conversation.
+- Bound bulk marking to listed threads and the page's delivery cutoff so
+  unseen arrivals stay unread.
+- Defer a single private bookmark for interruptions. Keep it independent
+  of read marks and email eligibility.
 
 ## Decisions
 

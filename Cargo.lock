@@ -2350,7 +2350,7 @@ dependencies = [
  "async-imap",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "ed25519-dalek",

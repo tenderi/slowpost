@@ -108,9 +108,9 @@ async fn board_list(cx: &Ctx) -> WebResult<Html> {
             } }
             tbody {
                 @for board in &cx.boards {
-                    tr {
+                    tr data-nav-item {
                         th scope="row" {
-                            a.name href={"/b/" (board.slug)} { (board.name) }
+                            a.name data-nav-open href={"/b/" (board.slug)} { (board.name) }
                             @if let Some(n) = cx.overview.unread_by_board.get(&board.id) {
                                 " " span.count {
                                     (n)
@@ -129,11 +129,11 @@ async fn board_list(cx: &Ctx) -> WebResult<Html> {
                                 div.small.muted {
                                     (last.author) " · "
                                     time datetime=(last.delivered_at) {
-                                        (layout::when(crate::db::parse_ts(&last.delivered_at),cx.now,cx.tz()))
+                                        (layout::when(crate::db::parse_ts(&last.delivered_at), cx.now, cx.tz()))
                                     }
                                 }
                             } @else {
-                                span.small.muted { (t("No posts yet")) }
+                                span.small.muted { (t("No posts to show")) }
                             }
                         }
                     }

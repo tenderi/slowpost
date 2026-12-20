@@ -746,6 +746,31 @@ async fn new_since_last_visit() {
 }
 
 #[tokio::test]
+async fn deleted_last_post_still_bounds_the_listed_thread() {
+    let h = common::h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (thread, _) = posts::new_thread(&h.app, &anna, board.id, "T", "First", true, h.now())
+        .await
+        .unwrap();
+    let reply = posts::save_reply(&h.app, &anna, thread.id, "Last", h.now())
+        .await
+        .unwrap();
+    posts::send(&h.app, &anna, reply.id, h.now()).await.unwrap();
+    let list = posts::unread(&h.app, &admin).await.unwrap();
+    assert_eq!(list[0].new_posts, 2);
+
+    posts::delete(&h.app, &anna, reply.id).await.unwrap();
+    assert!(
+        posts::mark_listed_read(&h.app, &admin, &[list[0].last_unread_seq])
+            .await
+            .unwrap()
+    );
+    assert!(posts::unread(&h.app, &admin).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn deleting_posts() {
     let h = h().await;
     let admin = h.admin().await;

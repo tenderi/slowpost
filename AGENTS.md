@@ -28,13 +28,13 @@ The tests use in-memory SQLite, a fake mailer and a fake clock. There is no Dock
 - `src/i18n/`: translations (see below).
 - `src/scheduler.rs`: the 20-second background tick (delivery, follow emails, digests, link cleanup). `service/inbound.rs` has its own one-minute IMAP loop.
 - `static/`: `app.css` and `app.js`, embedded in the binary and served with a content hash.
-- `migrations/0001_initial.sql`: the whole schema.
+- `migrations/`: the schema. `0001_initial.sql` is the schema as first deployed; later changes are numbered files after it.
 
 ## Rules that bite
 
 - **One database connection.** The pool has `max_connections(1)`. Never use `app.db` while a transaction is open: it waits on itself forever. Run any reads you need before `begin()`.
 - **Static SQL only** (sqlx 0.9). Build queries with `concat!` and macros. A dynamic string needs `sqlx::AssertSqlSafe(...)`, and must never contain user input; bind values instead.
-- **The schema is edited in place** in `migrations/0001_initial.sql` until the first release. Nothing is deployed, so there is no legacy to migrate. After a release, add new migration files instead.
+- **The schema is frozen; add migrations.** An instance has run on real data since December 2026, so never edit a migration that is on `main`. sqlx checks the checksum of every applied migration and refuses to start if one changed, and deploy-on-merge would then roll the change back. Put each schema change in a new `migrations/000N_description.sql`, written so it can run on a database that has data in it.
 - **CSRF protection is the `cross_origin` middleware** (Sec-Fetch-Site / Origin), not tokens. Plain HTML forms must keep working without JavaScript.
 - **Desktop only.** The layout fills the browser window and has a 960 px minimum width. There is no phone layout, and none is wanted.
 - **maud 0.28:** `Html` is the markup type, and escaped-already text goes through `Html::from_already_escaped`.
@@ -80,6 +80,6 @@ Keep the docs true as you change things. Update them in the same commit:
 ## Working alongside other agents
 
 - **Branches.** Work on a branch (or a `git worktree`), keep each change to one topic, and rebase on `main` before merging.
-- **Likely merge conflicts.** Expect them in `src/i18n/fi.rs` (keep both sides' entries), `migrations/0001_initial.sql`, `static/app.css` and `docs/DESIGN.md`'s Decisions list.
+- **Likely merge conflicts.** Expect them in `src/i18n/fi.rs` (keep both sides' entries), new migration file numbers (renumber yours if `main` took the number), `static/app.css` and `docs/DESIGN.md`'s Decisions list.
 - **Before pushing:** run the full checks after the rebase, not before it.
 - **Commit messages:** a short summary line, then why. Say what was verified and what wasn't.

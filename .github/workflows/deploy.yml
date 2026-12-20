@@ -1,0 +1,54 @@
+name: Deploy
+
+# Deploys main to your server after CI passes on it. Off unless the
+# repository variable DEPLOY_ENABLED is "true". It needs three secrets:
+# DEPLOY_SSH_KEY (a private key pinned to deploy/receive.sh on the server),
+# DEPLOY_HOST (user@host) and DEPLOY_KNOWN_HOSTS (the server's host key line).
+# See docs/DEPLOYMENT.md, "Deploy on merge".
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Only CI runs for pushes to this repository's main: a fork's pull request
+    # from a branch named main must never deploy.
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build a static binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Send it to the server
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o BatchMode=yes -o StrictHostKeyChecking=yes "$HOST" \
+            < target/x86_64-unknown-linux-musl/release/slowpost

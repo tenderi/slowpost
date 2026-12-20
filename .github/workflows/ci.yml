@@ -24,4 +24,4 @@ jobs:
       - name: Tests
         run: cargo test
       - name: Shell scripts parse
-        run: bash -n deploy/install.sh && bash -n deploy/restore.sh
+        run: bash -n deploy/install.sh && bash -n deploy/restore.sh && bash -n deploy/receive.sh

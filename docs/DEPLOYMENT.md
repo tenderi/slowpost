@@ -165,6 +165,35 @@ The same steps rebuild the real forum if its server is ever lost. Afterwards, mo
 
 Download the new release and run `./deploy/install.sh ./slowpost forum.example.org` again. It replaces the binary and restarts the service, and keeps the config. Database migrations run on start. Back up first if you're cautious: `litestream` already has the database, and `systemctl start slowpost-backup` covers the rest.
 
+### Deploy on merge (optional)
+
+If you run the forum from your own fork, GitHub Actions can deploy every change merged to `main` once CI passes on it (`.github/workflows/deploy.yml`). The workflow builds the static binary and pipes it over SSH to `deploy/receive.sh` on the server. The receiver:
+
+1. Checks the binary.
+2. Snapshots the database into `/var/backups/slowpost`, keeping the newest 5.
+3. Swaps the binary, keeping the old one as `slowpost.prev`, and restarts.
+4. Watches the service for 30 seconds. If it doesn't stay up and answer `/healthz`, it puts the snapshot and the old binary back and fails the workflow.
+
+The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. The log is `/var/log/slowpost-deploy.log`.
+
+On the server, as root:
+
+```sh
+apt install sqlite3
+install -D -m 755 deploy/receive.sh /usr/local/lib/slowpost/receive
+ssh-keygen -t ed25519 -N '' -C slowpost-deploy -f /root/slowpost-deploy
+echo "restrict,command=\"/usr/local/lib/slowpost/receive\" $(cat /root/slowpost-deploy.pub)" >> /root/.ssh/authorized_keys
+```
+
+The key can then only hand the server a Slowpost binary. In the repository's **Settings → Secrets and variables → Actions**:
+
+- Secret `DEPLOY_SSH_KEY`: the contents of `/root/slowpost-deploy`. Then delete that file from the server.
+- Secret `DEPLOY_HOST`: `root@forum.example.org`.
+- Secret `DEPLOY_KNOWN_HOSTS`: the output of `ssh-keyscan -t ed25519 forum.example.org`, checked against the server's own key.
+- Variable `DEPLOY_ENABLED`: `true`.
+
+A deploy for a pull request from a fork never runs: the workflow only deploys CI runs for pushes to the repository's own `main`.
+
 ## Operations
 
 - **Logs:** `journalctl -u slowpost`. Without a `[mail]` section, sign-in links show up here.

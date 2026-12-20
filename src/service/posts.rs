@@ -484,9 +484,10 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         _ => return invalid("Withdraw or discard it instead; it hasn't been delivered."),
     }
     uploads::delete_for_post(app, p.id).await?;
+    let mut tx = app.db.begin().await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")
         .bind(p.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
     if p.author_id != me.id {
         let target = moderation::Target {
@@ -494,8 +495,10 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
             thread: Some(p.thread_id),
             post: Some(p.id),
         };
-        moderation::record(app, me, moderation::action::DELETE_POST, target, "").await?;
+        let what = moderation::action::DELETE_POST;
+        moderation::record(&mut tx, app.now(), me, what, target, "").await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -505,19 +508,32 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
     }
-    let n = erase_posts_of(app, member_id).await?;
+    let n = erase_files_of(app, member_id).await?;
+    let mut tx = app.db.begin().await?;
+    erase_rows_of(&mut tx, member_id).await?;
     let target = moderation::Target {
         member: Some(member_id),
         ..Default::default()
     };
     let what = moderation::action::DELETE_ALL_POSTS;
-    moderation::record(app, admin, what, target, &n.to_string()).await?;
+    moderation::record(&mut tx, app.now(), admin, what, target, &n.to_string()).await?;
+    tx.commit().await?;
     Ok(n)
 }
 
 /// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
 /// and the notes on threads they started.
 pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
+    let n = erase_files_of(app, member_id).await?;
+    let mut tx = app.db.begin().await?;
+    erase_rows_of(&mut tx, member_id).await?;
+    tx.commit().await?;
+    Ok(n)
+}
+
+/// The first part of erasing a member's posts: their notes, and the images
+/// of every post they wrote. Returns how many posts.
+async fn erase_files_of(app: &App, member_id: i64) -> Result<usize> {
     super::notes::erase_of(app, member_id).await?;
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
@@ -528,19 +544,24 @@ pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
     for id in &ids {
         uploads::delete_for_post(app, *id).await?;
     }
+    Ok(ids.len())
+}
+
+/// The rest: the posts themselves, on the caller's transaction.
+async fn erase_rows_of(conn: &mut sqlx::SqliteConnection, member_id: i64) -> Result<()> {
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE author_id = ? AND status = 'delivered'")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     // Undelivered posts were never seen; they simply go, with any empty thread.
     sqlx::query("DELETE FROM posts WHERE author_id = ? AND status IN ('waiting', 'draft')")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     sqlx::query("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM posts WHERE posts.thread_id = threads.id)")
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
-    Ok(ids.len())
+    Ok(())
 }
 
 // ---------------------------------------------------------------- delivery
@@ -1066,13 +1087,20 @@ pub async fn admin_update_thread(
     }
     let title = text::title(title).map_err(AppError::Invalid)?;
     let old = get_thread(app, thread_id).await?;
+    // An unpublished thread is its author's alone: its title mustn't reach
+    // the log, and admins can't see it to rename it anyway.
+    if !old.is_delivered() {
+        return invalid("That thread isn't there.");
+    }
     let old_board = super::boards::get(app, old.board_id).await?;
     super::boards::get(app, board_id).await?;
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
     sqlx::query("UPDATE threads SET title = ?, board_id = ? WHERE id = ?")
         .bind(&title)
         .bind(board_id)
         .bind(thread_id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
     let target = moderation::Target {
         member: Some(old.created_by),
@@ -1080,10 +1108,13 @@ pub async fn admin_update_thread(
         post: None,
     };
     if old.title != title {
-        moderation::record(app, me, moderation::action::RENAME, target, &old.title).await?;
+        let what = moderation::action::RENAME;
+        moderation::record(&mut tx, now, me, what, target, &old.title).await?;
     }
     if old.board_id != board_id {
-        moderation::record(app, me, moderation::action::MOVE, target, &old_board.name).await?;
+        let what = moderation::action::MOVE;
+        moderation::record(&mut tx, now, me, what, target, &old_board.name).await?;
     }
+    tx.commit().await?;
     Ok(())
 }

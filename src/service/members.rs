@@ -216,12 +216,17 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
     if target.status == status {
         return Ok(());
     }
-    apply_status(app, target_id, status).await?;
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
+    apply_status(&mut tx, now, target_id, status).await?;
     let who = super::moderation::Target {
         member: Some(target_id),
         ..Default::default()
     };
-    super::moderation::record(app, admin, super::moderation::action::STATUS, who, status).await
+    let what = super::moderation::action::STATUS;
+    super::moderation::record(&mut tx, now, admin, what, who, status).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A member leaves on their own: signed out for good, optionally taking
@@ -249,27 +254,35 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         .bind(me.id)
         .execute(&app.db)
         .await?;
-    apply_status(app, me.id, "removed").await
+    let mut tx = app.db.begin().await?;
+    apply_status(&mut tx, app.now(), me.id, "removed").await?;
+    tx.commit().await?;
+    Ok(())
 }
 
-async fn apply_status(app: &App, target_id: i64, status: &str) -> Result<()> {
+async fn apply_status(
+    conn: &mut sqlx::SqliteConnection,
+    now: chrono::DateTime<chrono::Utc>,
+    target_id: i64,
+    status: &str,
+) -> Result<()> {
     sqlx::query("UPDATE members SET status = ? WHERE id = ?")
         .bind(status)
         .bind(target_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     if status != "active" {
         sqlx::query("DELETE FROM sessions WHERE member_id = ?")
             .bind(target_id)
-            .execute(&app.db)
+            .execute(&mut *conn)
             .await?;
         // Their open invites die with their access.
         sqlx::query(
             "UPDATE invites SET revoked_at = ? WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL",
         )
-        .bind(crate::db::ts(app.now()))
+        .bind(crate::db::ts(now))
         .bind(target_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())
@@ -289,14 +302,19 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
     if target.role == role {
         return Ok(());
     }
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
     sqlx::query("UPDATE members SET role = ? WHERE id = ?")
         .bind(role)
         .bind(target_id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
     let who = super::moderation::Target {
         member: Some(target_id),
         ..Default::default()
     };
-    super::moderation::record(app, admin, super::moderation::action::ROLE, who, role).await
+    let what = super::moderation::action::ROLE;
+    super::moderation::record(&mut tx, now, admin, what, who, role).await?;
+    tx.commit().await?;
+    Ok(())
 }

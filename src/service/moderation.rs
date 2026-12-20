@@ -4,6 +4,8 @@
 use super::members::Member;
 use super::{App, Result, forbidden, invalid};
 use crate::db::ts;
+use chrono::{DateTime, Utc};
+use sqlx::SqliteConnection;
 
 pub const PAGE: i64 = 50;
 
@@ -42,8 +44,11 @@ pub struct Entry {
     pub detail: String,
 }
 
+/// Writes an entry. Pass the transaction that makes the change, so the
+/// change and its entry are saved together or not at all.
 pub async fn record(
-    app: &App,
+    conn: &mut SqliteConnection,
+    at: DateTime<Utc>,
     admin: &Member,
     what: &str,
     target: Target,
@@ -53,14 +58,14 @@ pub async fn record(
         "INSERT INTO mod_log (at, admin_id, action, member_id, thread_id, post_id, detail)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(ts(app.now()))
+    .bind(ts(at))
     .bind(admin.id)
     .bind(what)
     .bind(target.member)
     .bind(target.thread)
     .bind(target.post)
     .bind(detail)
-    .execute(&app.db)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -102,10 +107,12 @@ pub async fn set_locked(app: &App, admin: &Member, thread_id: i64, locked: bool)
     if t.is_locked() == locked {
         return Ok(());
     }
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
     sqlx::query("UPDATE threads SET locked_at = ? WHERE id = ?")
-        .bind(locked.then(|| ts(app.now())))
+        .bind(locked.then(|| ts(now)))
         .bind(thread_id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
     let what = if locked { action::LOCK } else { action::UNLOCK };
     let target = Target {
@@ -113,5 +120,7 @@ pub async fn set_locked(app: &App, admin: &Member, thread_id: i64, locked: bool)
         thread: Some(thread_id),
         post: None,
     };
-    record(app, admin, what, target, "").await
+    record(&mut tx, now, admin, what, target, "").await?;
+    tx.commit().await?;
+    Ok(())
 }

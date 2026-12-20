@@ -1613,3 +1613,92 @@ async fn admins_can_close_a_thread_and_every_admin_action_is_logged() {
     assert_eq!(deleted.thread_title.as_deref(), Some("Summer trip"));
     assert!(log.iter().all(|e| e.admin_name.as_deref() == Some("Admin")));
 }
+
+#[tokio::test]
+async fn admin_changes_and_their_log_entries_are_saved_together() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bertta = h.join(Some(&admin), "Bertta", "member").await;
+    let b = h.board(&admin, "General").await;
+    let other = h.board(&admin, "Other").await;
+
+    // Unpublished threads (a draft, and one waiting for its batch) can't
+    // be renamed or moved, and their titles never reach the log.
+    let (draft, _) = posts::new_thread(&h.app, &anna, b.id, "Secret plan", "x", false, h.now())
+        .await
+        .unwrap();
+    let (waiting, _) = posts::new_thread(&h.app, &anna, b.id, "Surprise", "y", true, h.now())
+        .await
+        .unwrap();
+    for t in [&draft, &waiting] {
+        assert!(
+            posts::admin_update_thread(&h.app, &admin, t.id, "Renamed", other.id)
+                .await
+                .is_err()
+        );
+        let now = posts::get_thread(&h.app, t.id).await.unwrap();
+        assert_eq!((now.title.as_str(), now.board_id), (t.title.as_str(), b.id));
+    }
+    assert!(
+        moderation::entries(&h.app, &admin, 0)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
+
+    // When the log can't be written, the change isn't made either.
+    let t = thread(&h, &anna, b.id, "Trip", "Where?").await;
+    let p = reply(&h, &bertta, t, "Coast").await;
+    next_delivery(&h).await;
+    sqlx::query(
+        "CREATE TRIGGER no_log BEFORE INSERT ON mod_log BEGIN SELECT RAISE(ABORT, 'log down'); END",
+    )
+    .execute(&h.app.db)
+    .await
+    .unwrap();
+    assert!(
+        moderation::set_locked(&h.app, &admin, t, true)
+            .await
+            .is_err()
+    );
+    assert!(!posts::get_thread(&h.app, t).await.unwrap().is_locked());
+    assert!(
+        posts::admin_update_thread(&h.app, &admin, t, "Summer", other.id)
+            .await
+            .is_err()
+    );
+    assert_eq!(posts::get_thread(&h.app, t).await.unwrap().title, "Trip");
+    assert!(posts::delete(&h.app, &admin, p).await.is_err());
+    assert_eq!(
+        posts::get_post(&h.app, p).await.unwrap().status,
+        "delivered"
+    );
+    assert!(
+        members::set_status(&h.app, &admin, bertta.id, "suspended")
+            .await
+            .is_err()
+    );
+    assert_eq!(h.reload(&bertta).await.status, "active");
+    assert!(
+        members::set_role(&h.app, &admin, anna.id, "admin")
+            .await
+            .is_err()
+    );
+    assert_eq!(h.reload(&anna).await.role, "member");
+    assert!(posts::delete_all_by(&h.app, &admin, anna.id).await.is_err());
+    assert_eq!(posts::get_thread(&h.app, t).await.unwrap().title, "Trip");
+
+    // Back up: a retry does it, and logs it.
+    sqlx::query("DROP TRIGGER no_log")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    moderation::set_locked(&h.app, &admin, t, true)
+        .await
+        .unwrap();
+    let (log, _) = moderation::entries(&h.app, &admin, 0).await.unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].action, "lock");
+}

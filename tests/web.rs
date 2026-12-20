@@ -1117,7 +1117,7 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
     let anna = h.join(Some(&admin), "Anna", "member").await;
     let pekka = h.join(Some(&admin), "Pekka", "member").await;
     let board = h.board(&admin, "Trips").await;
-    let (thread, _) = posts::new_thread(
+    let (thread, opening) = posts::new_thread(
         &h.app,
         &anna,
         board.id,
@@ -1143,6 +1143,9 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
     );
     let other = send(&h, get(&path, Some(&p))).await.body;
     assert!(!other.contains("thread-note") && !other.contains("Add a thread note"));
+    // A new note starts hidden: the box to show it isn't ticked.
+    let fresh = send(&h, get(&path, Some(&a))).await.body;
+    assert!(fresh.contains("name=\"visible\">"), "unticked");
     // Pekka can't write one, and an admin can't start one for the starter.
     let r = send(&h, form(&note_path, Some(&p), "note=Mine&visible=on")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
@@ -1185,11 +1188,22 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
     );
     let hidden = send(&h, get(&path, Some(&a))).await.body;
     assert!(hidden.contains("Dates moved"));
-    send(
+    // Once hidden it is the starter's alone: the admin neither sees nor
+    // changes it.
+    let admin_view = send(&h, get(&path, Some(&boss))).await.body;
+    assert!(!admin_view.contains("Dates moved") && !admin_view.contains("Edit the thread note"));
+    let r = send(
         &h,
-        form(&note_path, Some(&boss), "note=Dates+moved&visible=on"),
+        form(&note_path, Some(&boss), "note=Overwritten&visible=on"),
     )
     .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(
+        send(&h, get(&path, Some(&a)))
+            .await
+            .body
+            .contains("Dates moved")
+    );
     assert!(
         !send(&h, get(&path, Some(&p)))
             .await
@@ -1208,9 +1222,15 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
     send(&h, form(&note_path, Some(&a), "note=&visible=on")).await;
     let gone = send(&h, get(&path, Some(&a))).await.body;
     assert!(!gone.contains("thread-note") && gone.contains("Add a thread note"));
+    assert!(gone.contains("name=\"visible\">"), "unticked again");
 
-    // Her export includes the note on her thread.
+    // Her export includes the note on her thread, even with her opening
+    // post deleted and only Pekka's reply left.
     send(&h, form(&note_path, Some(&a), "note=Bring+boots")).await;
+    posts::reply_now(&h.app, &pekka, thread.id, "Pekka was here", h.now())
+        .await
+        .unwrap();
+    posts::delete(&h.app, &anna, opening.id).await.unwrap();
     let zip = slowpost::service::export::build(
         &h.app,
         &anna,
@@ -1229,6 +1249,14 @@ async fn the_thread_starter_writes_the_note_and_decides_who_sees_it() {
     assert!(
         md.contains("> **Thread note (visible only to you)**\n>\n> Bring boots\n"),
         "{md}"
+    );
+    assert_eq!(md.matches("Bring boots").count(), 1);
+    assert!(!md.contains("Pekka was here"));
+    assert_eq!(
+        z.file_names()
+            .filter(|n| n.as_ref().unwrap().contains("threads/"))
+            .count(),
+        1
     );
 
     // Leaving and taking her posts takes her notes along.

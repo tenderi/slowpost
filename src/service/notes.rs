@@ -1,9 +1,9 @@
 //! Thread notes: a short "where we are" text at the top of a thread.
 //!
 //! A thread has no note until its starter writes one. The starter decides
-//! whether others see it; until then only they (and admins, who moderate)
-//! do. Admins may edit or hide a note but not reveal one the starter keeps
-//! to themselves.
+//! whether others see it; until then only they do, admins included. Admins
+//! may edit or hide a visible note, for moderation, but never see, reveal
+//! or start one the starter keeps to themselves.
 
 use super::members::Member;
 use super::posts::{Thread, get_thread};
@@ -31,11 +31,10 @@ pub struct Rights {
 
 pub fn rights(thread: &Thread, note: &Note, me: &Member) -> Rights {
     let starter = thread.created_by == me.id;
-    let admin = me.is_admin();
-    let exists = !note.body_md.is_empty();
+    let shown = !note.body_md.is_empty() && note.visible;
     Rights {
-        see: exists && (note.visible || starter || admin),
-        edit: starter || (admin && exists),
+        see: shown || (starter && !note.body_md.is_empty()),
+        edit: starter || (me.is_admin() && shown),
         reveal: starter,
     }
 }
@@ -74,16 +73,23 @@ pub async fn save(
     let body = text::note(body).map_err(AppError::Invalid)?;
     // Others may hide a note, never reveal it.
     let visible = !body.is_empty() && visible && (may.reveal || old.visible);
-    sqlx::query(
-        "UPDATE threads SET note_md = ?, note_visible = ?, note_edited_at = ?, note_edited_by = ? WHERE id = ?",
+    // An admin's change applies only while the note is still visible, so
+    // the starter hiding it meanwhile wins.
+    let done = sqlx::query(
+        "UPDATE threads SET note_md = ?, note_visible = ?, note_edited_at = ?, note_edited_by = ?
+         WHERE id = ? AND (created_by = ? OR note_visible = 1)",
     )
     .bind(&body)
     .bind(visible)
     .bind(ts(now))
     .bind(me.id)
     .bind(thread_id)
+    .bind(me.id)
     .execute(&app.db)
     .await?;
+    if done.rows_affected() == 0 {
+        return forbidden("Only the thread's starter can write its note.");
+    }
     Ok(())
 }
 

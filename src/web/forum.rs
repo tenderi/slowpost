@@ -434,7 +434,7 @@ fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights) -> Html {
                     textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
                     p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
                     @if may.reveal {
-                        label.check { input type="checkbox" name="visible" checked[note.visible || note.body_md.is_empty()]; " " (t("Show the note to everyone")) }
+                        label.check { input type="checkbox" name="visible" checked[note.visible]; " " (t("Show the note to everyone")) }
                     } @else if note.visible {
                         label.check { input type="checkbox" name="visible" checked; " " (t("Keep the note visible")) }
                     }

@@ -299,10 +299,11 @@ The following changes are pending implementation.
 
 - Carry a delivery cutoff through a reading session so readers can finish
   while new posts arrive. Always show the whole conversation.
-- Bound bulk marking to listed threads and the page's delivery cutoff so
-  unseen arrivals stay unread.
-- Defer a single private bookmark for interruptions. Keep it independent
-  of read marks and email eligibility.
+- Bound bulk marking to the last unread delivery shown for each listed
+  thread so unseen arrivals stay unread.
+
+**Deferred.** A single private bookmark for interruptions will be a separate
+change, independent of read marks and email eligibility.
 
 ## Decisions
 

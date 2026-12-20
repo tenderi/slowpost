@@ -118,19 +118,23 @@ In the AWS console (or with the CLI), region `eu-north-1` (Stockholm):
 
 ### Litestream (database)
 
+Install Litestream 0.5 from its [releases page](https://github.com/benbjohnson/litestream/releases) (the `linux-x86_64.deb`), then:
+
 ```sh
-# install: https://litestream.io/install/debian/
+dpkg -i litestream-*-linux-x86_64.deb
 cp deploy/litestream.yml /etc/litestream.yml          # set the bucket name
-cat > /etc/default/litestream <<'EOF'
+cat > /etc/default/litestream <<'END'
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
-EOF
+END
 chmod 600 /etc/default/litestream
+install -D -m 644 deploy/litestream-env.conf /etc/systemd/system/litestream.service.d/env.conf
+systemctl daemon-reload
 systemctl enable --now litestream
-journalctl -u litestream -n 20                         # look for "replicating to"
+journalctl -u litestream -n 20                         # look for "replicating to" and no warnings
 ```
 
-The config in `deploy/` uses the classic Litestream YAML (`replicas:` with `retention`). If you install a newer major version, check its docs for renamed keys.
+The package's service reads no environment file of its own, so the drop-in (`litestream-env.conf`) is what hands it the credentials. Without it, Litestream starts but can't write to S3. The config is in Litestream 0.5's format. A 0.3-style file (`replicas:` with a `retention` per replica) still loads in 0.5, but the retention is ignored with only a warning, and snapshots are then kept for a day instead of 30.
 
 ### restic (images and config)
 
@@ -146,7 +150,7 @@ systemctl enable --now slowpost-backup.timer
 systemctl start slowpost-backup.service && journalctl -u slowpost-backup -n 20
 ```
 
-**Store a copy of `restic.password`, `restic.env`, `/etc/default/litestream` and `litestream.yml` somewhere off the server** (a password manager is fine). Without the restic password the image backups can't be decrypted.
+**Store a copy of `restic.password`, `restic.env`, `/etc/default/litestream` and `litestream.yml` somewhere off the server** (the drop-in comes with the release) (a password manager is fine). Without the restic password the image backups can't be decrypted.
 
 Retention: database snapshots for 30 days (Litestream), and images and config as 7 daily, 4 weekly and 6 monthly snapshots (restic).
 
@@ -155,7 +159,7 @@ Retention: database snapshots for 30 days (Litestream), and images and config as
 Do this on a second, throwaway server, and again a couple of times a year:
 
 1. Run `deploy/install.sh` there (any domain will do).
-2. Install litestream and restic, and copy in the four files you saved above.
+2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above.
 3. Run `./deploy/restore.sh --force`.
 4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuilds an instance from S3 on a fresh server, as root. Before running it:
 #   - deploy/install.sh has been run (binary, user, systemd unit);
-#   - litestream and restic are installed;
+#   - litestream (with deploy/litestream-env.conf) and restic are installed;
 #   - /etc/litestream.yml, /etc/default/litestream, /etc/slowpost/restic.env
 #     and /etc/slowpost/restic.password are in place (copies of the old ones).
 # Usage: ./restore.sh [--force]   (--force replaces an existing database)

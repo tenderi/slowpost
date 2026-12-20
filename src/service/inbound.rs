@@ -14,7 +14,7 @@ use super::{App, AppError, Email, Result, posts};
 use crate::domain::reply;
 use crate::i18n::trf;
 use chrono::{DateTime, Utc};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -41,15 +41,16 @@ fn tokens(msg: &mail_parser::Message<'_>, base_local: &str) -> Vec<String> {
         }
     };
     for list in [msg.to(), msg.cc()].into_iter().flatten() {
-        for a in list.iter() {
+        // Every mailbox, members of groups included.
+        for a in list.mailboxes() {
             if let Some(addr) = a.address() {
                 take(addr);
             }
         }
     }
     for name in ["Delivered-To", "X-Original-To", "Envelope-To"] {
-        for h in msg.header_values(name) {
-            if let Some(t) = h.as_text() {
+        for h in msg.headers().all(name) {
+            if let Some(t) = h.value().as_text() {
                 take(t);
             }
         }
@@ -59,7 +60,8 @@ fn tokens(msg: &mail_parser::Message<'_>, base_local: &str) -> Vec<String> {
 
 fn is_automatic(msg: &mail_parser::Message<'_>) -> bool {
     let header = |n: &str| {
-        msg.header(n)
+        msg.headers()
+            .value(n)
             .and_then(|h| h.as_text())
             .map(|s| s.trim().to_lowercase())
     };
@@ -253,7 +255,8 @@ where
             a.content_type()
                 .is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("image"))
         })
-        .map(|a| a.contents().to_vec())
+        // Transfer-decoded (base64 or quoted-printable) bytes.
+        .map(|a| a.decoded().into_owned())
         .take(10)
         .collect();
     if body.trim().is_empty() && images.is_empty() {

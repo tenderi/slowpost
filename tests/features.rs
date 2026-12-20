@@ -562,7 +562,7 @@ mod soft_key {
         }
 
         fn cose(&self) -> Vec<u8> {
-            let p = self.sk.verifying_key().to_encoded_point(false);
+            let p = self.sk.verifying_key().to_sec1_point(false);
             let mut v = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21];
             v.extend(bytes(p.x().unwrap()));
             v.push(0x22);
@@ -1405,4 +1405,80 @@ async fn a_second_time_away_keeps_the_first_out_of_a_weekly_digest() {
         .await
         .unwrap();
     assert_eq!(spans, 0);
+}
+
+#[tokio::test]
+async fn email_in_reads_envelope_headers_groups_and_attachments() {
+    use base64::Engine;
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, b.id, "Trip", "Where to?").await;
+    let addr = email_tokens::reply_address(&h.app, &anna, t)
+        .await
+        .unwrap()
+        .unwrap();
+    let posted = |out: inbound::Outcome| match out {
+        inbound::Outcome::Posted { post_id } => post_id,
+        other => panic!("{other:?}"),
+    };
+    // Only the envelope header names the reply address.
+    let via_envelope = format!(
+        "From: anna@example.org\r\nTo: Friends <friends@example.org>\r\nDelivered-To: {addr}\r\nSubject: Re: Trip\r\n\r\nBy the envelope."
+    );
+    let p = posted(
+        inbound::process(&h.app, via_envelope.as_bytes(), h.now())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        posts::get_post(&h.app, p).await.unwrap().body_md,
+        "By the envelope."
+    );
+    // The reply address inside a group.
+    let in_group = format!(
+        "From: anna@example.org\r\nTo: Trip people: Admin <admin@example.org>, <{addr}>;\r\nSubject: Re: Trip\r\n\r\nFrom a group."
+    );
+    let p = posted(
+        inbound::process(&h.app, in_group.as_bytes(), h.now())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        posts::get_post(&h.app, p).await.unwrap().body_md,
+        "From a group."
+    );
+    // Bulk mail is ignored.
+    let bulk = format!(
+        "From: anna@example.org\r\nTo: {addr}\r\nSubject: News\r\nPrecedence: bulk\r\n\r\nNewsletter."
+    );
+    assert!(matches!(
+        inbound::process(&h.app, bulk.as_bytes(), h.now())
+            .await
+            .unwrap(),
+        inbound::Outcome::Ignored(_)
+    ));
+    // A base64 image attachment arrives decoded, as a picture in the post.
+    let image = jpeg(40, 30);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&image);
+    let lines: Vec<&str> = b64
+        .as_bytes()
+        .chunks(76)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    let with_image = format!(
+        "From: anna@example.org\r\nTo: {addr}\r\nSubject: Re: Trip\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nA photo.\r\n--b\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename=\"p.jpg\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n--b--\r\n",
+        lines.join("\r\n")
+    );
+    let p = posted(
+        inbound::process(&h.app, with_image.as_bytes(), h.now())
+            .await
+            .unwrap(),
+    );
+    let body = posts::get_post(&h.app, p).await.unwrap().body_md;
+    assert!(
+        body.starts_with("A photo.") && body.contains("](/uploads/"),
+        "{body}"
+    );
 }

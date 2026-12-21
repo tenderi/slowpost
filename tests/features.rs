@@ -445,6 +445,103 @@ async fn confirmation_emails_are_limited() {
 }
 
 #[tokio::test]
+async fn address_changes_and_sign_in_links_do_not_race() {
+    let token = |text: &str| {
+        let line = text.lines().find(|l| l.contains("http")).unwrap();
+        line.trim().rsplit('/').next().unwrap().to_string()
+    };
+    // Start the sign-in request at different points of the change.
+    for delay in 0..10 {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        h.mail.take();
+        for to in ["one@example.org", "two@example.org"] {
+            auth::request_email_change(&h.app, &anna, to, h.now())
+                .await
+                .unwrap();
+        }
+        let changes: Vec<String> = h.mail.take().iter().map(|m| token(&m.text)).collect();
+        let login = async {
+            for _ in 0..delay {
+                slowpost::service::settings::load(&h.app).await.unwrap();
+            }
+            auth::request_login(&h.app, &anna.email, h.now()).await
+        };
+        let (a, b, l) = tokio::join!(
+            auth::confirm_email_change(&h.app, &changes[0], h.now()),
+            auth::confirm_email_change(&h.app, &changes[1], h.now()),
+            login,
+        );
+        l.unwrap();
+        assert!(a.is_ok() != b.is_ok(), "exactly one change wins");
+        for m in h.mail.take() {
+            if m.to == anna.email && m.text.contains("/login/") {
+                let r = auth::redeem(&h.app, &token(&m.text), h.now()).await;
+                assert!(r.is_err(), "a link to the old mailbox works");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_last_place_in_an_hour_goes_to_one_request() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (_, invite) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::minutes(61));
+    h.mail.take();
+    for i in 0..auth::LOGIN_RATE_MAX - 1 {
+        let to = format!("p{i}@example.org");
+        auth::start_join(&h.app, &invite, &to, "P", h.now())
+            .await
+            .unwrap();
+        auth::request_email_change(&h.app, &admin, &to, h.now())
+            .await
+            .unwrap();
+        auth::request_login(&h.app, &admin.email, h.now())
+            .await
+            .unwrap();
+    }
+    h.mail.take();
+    let now = h.now();
+    let (a, b) = tokio::join!(
+        auth::start_join(&h.app, &invite, "a@example.org", "A", now),
+        auth::start_join(&h.app, &invite, "b@example.org", "B", now),
+    );
+    assert!(a.is_ok() != b.is_ok());
+    let (a, b) = tokio::join!(
+        auth::request_email_change(&h.app, &admin, "a@example.org", now),
+        auth::request_email_change(&h.app, &admin, "b@example.org", now),
+    );
+    assert!(a.is_ok() != b.is_ok());
+    h.mail.take();
+    let (a, b) = tokio::join!(
+        auth::request_login(&h.app, &admin.email, now),
+        auth::request_login(&h.app, &admin.email, now),
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(h.mail.take().len(), 1);
+
+    // The links expire after 20 minutes, but still count for the hour.
+    h.advance(Duration::minutes(21));
+    auth::cleanup(&h.app, h.now()).await.unwrap();
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take().len(), 0);
+    h.advance(Duration::minutes(40));
+    auth::cleanup(&h.app, h.now()).await.unwrap();
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take().len(), 1);
+}
+
+#[tokio::test]
 async fn sign_out_everywhere_and_leaving() {
     let h = h().await;
     let admin = h.admin().await;

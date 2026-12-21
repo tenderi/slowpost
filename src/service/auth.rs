@@ -149,21 +149,14 @@ pub async fn start_join(
     if members::by_email(app, &email).await?.is_some() {
         return invalid("That address already belongs to a member here. Sign in instead.");
     }
-    // The address is the visitor's to choose, so an invite must not become a
-    // way to mail strangers.
-    let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM login_tokens WHERE invite_id = ? AND purpose = 'join' AND created_at > ?",
-    )
-    .bind(inv.id)
-    .bind(ts(now - LOGIN_RATE_WINDOW))
-    .fetch_one(&app.db)
-    .await?;
-    if recent >= LOGIN_RATE_MAX {
-        return invalid("Too many confirmation emails. Try again in an hour.");
-    }
     let raw = random_token();
-    sqlx::query(
-        "INSERT INTO login_tokens (token_hash, purpose, invite_id, email, display_name, created_at, expires_at) VALUES (?, 'join', ?, ?, ?, ?, ?)",
+    // The address is the visitor's to choose, so an invite must not become a
+    // way to mail strangers. Counting and inserting is one statement, so two
+    // requests at once can't both take the last place.
+    let added = sqlx::query(
+        "INSERT INTO login_tokens (token_hash, purpose, invite_id, email, display_name, created_at, expires_at)
+         SELECT ?1, 'join', ?2, ?3, ?4, ?5, ?6
+         WHERE (SELECT count(*) FROM login_tokens WHERE invite_id = ?2 AND purpose = 'join' AND created_at > ?7) < ?8",
     )
     .bind(sha256_hex(&raw))
     .bind(inv.id)
@@ -171,8 +164,13 @@ pub async fn start_join(
     .bind(&name)
     .bind(ts(now))
     .bind(ts(now + JOIN_TTL))
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .bind(LOGIN_RATE_MAX)
     .execute(&app.db)
     .await?;
+    if added.rows_affected() == 0 {
+        return invalid("Too many confirmation emails. Try again in an hour.");
+    }
     let s = settings::load(app).await?;
     let lang = s.language;
     let url = login_url(app, &raw);
@@ -209,28 +207,33 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
         tracing::info!("sign-in requested for an address that isn't an active member");
         return Ok(());
     };
-    // Someone typing a member's address over and over must not flood them.
-    let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM login_tokens WHERE member_id = ? AND purpose = 'login' AND created_at > ?",
-    )
-    .bind(m.id)
-    .bind(ts(now - LOGIN_RATE_WINDOW))
-    .fetch_one(&app.db)
-    .await?;
-    if recent >= LOGIN_RATE_MAX {
-        tracing::warn!("sign-in emails for member {} are rate limited", m.id);
-        return Ok(());
-    }
     let raw = random_token();
-    sqlx::query(
-        "INSERT INTO login_tokens (token_hash, purpose, member_id, created_at, expires_at) VALUES (?, 'login', ?, ?, ?)",
+    // Someone typing a member's address over and over must not flood them.
+    // One statement, which also checks that the address is still theirs: a
+    // change of address can land after the lookup above, and it cancels only
+    // the links that exist by then.
+    let added = sqlx::query(
+        "INSERT INTO login_tokens (token_hash, purpose, member_id, created_at, expires_at)
+         SELECT ?1, 'login', id, ?2, ?3 FROM members
+         WHERE id = ?4 AND email = ?5 AND status = 'active'
+           AND (SELECT count(*) FROM login_tokens WHERE member_id = ?4 AND purpose = 'login' AND created_at > ?6) < ?7",
     )
     .bind(sha256_hex(&raw))
-    .bind(m.id)
     .bind(ts(now))
     .bind(ts(now + LOGIN_TTL))
+    .bind(m.id)
+    .bind(&m.email)
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .bind(LOGIN_RATE_MAX)
     .execute(&app.db)
     .await?;
+    if added.rows_affected() == 0 {
+        tracing::warn!(
+            "no sign-in email for member {}: too many this hour, or their address just changed",
+            m.id
+        );
+        return Ok(());
+    }
     let s = settings::load(app).await?;
     let lang = m.lang(s.language);
     let url = login_url(app, &raw);
@@ -408,11 +411,13 @@ pub async fn logout(app: &App, raw_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Forgets expired links and sessions.
+/// Forgets expired links and sessions. An expired link stays until it no
+/// longer counts towards the hourly limits.
 pub async fn cleanup(app: &App, now: DateTime<Utc>) -> Result<()> {
     let n = ts(now);
-    sqlx::query("DELETE FROM login_tokens WHERE expires_at < ?")
+    sqlx::query("DELETE FROM login_tokens WHERE expires_at < ? AND created_at < ?")
         .bind(&n)
+        .bind(ts(now - LOGIN_RATE_WINDOW))
         .execute(&app.db)
         .await?;
     sqlx::query("DELETE FROM sessions WHERE expires_at < ?")
@@ -469,27 +474,24 @@ pub async fn request_email_change(
     if members::by_email(app, &email).await?.is_some() {
         return invalid("That address belongs to another member.");
     }
-    let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM login_tokens WHERE member_id = ? AND purpose = 'email' AND created_at > ?",
-    )
-    .bind(me.id)
-    .bind(ts(now - LOGIN_RATE_WINDOW))
-    .fetch_one(&app.db)
-    .await?;
-    if recent >= LOGIN_RATE_MAX {
-        return invalid("Too many confirmation emails. Try again in an hour.");
-    }
     let raw = random_token();
-    sqlx::query(
-        "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at) VALUES (?, 'email', ?, ?, ?, ?)",
+    let added = sqlx::query(
+        "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at)
+         SELECT ?1, 'email', ?2, ?3, ?4, ?5
+         WHERE (SELECT count(*) FROM login_tokens WHERE member_id = ?2 AND purpose = 'email' AND created_at > ?6) < ?7",
     )
     .bind(sha256_hex(&raw))
     .bind(me.id)
     .bind(&email)
     .bind(ts(now))
     .bind(ts(now + JOIN_TTL))
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .bind(LOGIN_RATE_MAX)
     .execute(&app.db)
     .await?;
+    if added.rows_affected() == 0 {
+        return invalid("Too many confirmation emails. Try again in an hour.");
+    }
     let s = settings::load(app).await?;
     let lang = me.lang(s.language);
     let url = app.cfg.url(&format!("/email/{raw}"));
@@ -527,27 +529,49 @@ pub async fn check_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> Res
 
 pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> Result<Member> {
     let (id, email) = check_email_change(app, raw, now).await?;
-    if members::by_email(app, &email).await?.is_some() {
-        return invalid("That address belongs to another member now.");
-    }
     let old = members::get(app, id).await?;
     if !old.is_active() {
         return forbidden("This account isn't active.");
     }
-    // Every open link of theirs goes with this one: whoever can read the old
-    // mailbox must not sign in with a link sent there earlier, or change the
-    // address again.
     let mut tx = app.db.begin().await?;
+    // Claim this link first: another one may have been confirmed since the
+    // check above, and it cancelled this one.
+    let claimed = sqlx::query(
+        "UPDATE login_tokens SET used_at = ?1
+         WHERE token_hash = ?2 AND purpose = 'email' AND used_at IS NULL AND expires_at > ?1",
+    )
+    .bind(ts(now))
+    .bind(sha256_hex(raw))
+    .execute(&mut *tx)
+    .await?;
+    if claimed.rows_affected() == 0 {
+        return forbidden(
+            "That link has expired or was used already. Change your address again from your profile.",
+        );
+    }
+    let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if taken.is_some() {
+        return invalid("That address belongs to another member now.");
+    }
+    // Every open link of theirs goes too: whoever can read the old mailbox
+    // must not sign in with a link sent there earlier, or change the address
+    // again.
     sqlx::query("UPDATE login_tokens SET used_at = ? WHERE member_id = ? AND used_at IS NULL")
         .bind(ts(now))
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+    let changed = sqlx::query("UPDATE members SET email = ? WHERE id = ? AND status = 'active'")
         .bind(&email)
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    if changed.rows_affected() == 0 {
+        return forbidden("This account isn't active.");
+    }
     tx.commit().await?;
     // Tell the old address, in case this wasn't them.
     let s = settings::load(app).await?;

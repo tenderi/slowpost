@@ -1,7 +1,7 @@
 //! Admin pages: community settings, boards, members.
 
 use super::layout;
-use super::{Admin, Ctx, Flash, WebResult, go, go_error};
+use super::{Admin, Ctx, Flash, TEXT_LIMIT, WebResult, allow_body, go, go_error};
 use crate::db::parse_ts;
 use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
@@ -20,7 +20,12 @@ pub fn routes() -> Router<App> {
             "/admin",
             get(|| async { axum::response::Redirect::to("/admin/settings") }),
         )
-        .route("/admin/settings", get(settings_page).post(settings_save))
+        .route(
+            "/admin/settings",
+            get(settings_page)
+                .post(settings_save)
+                .layer(allow_body(TEXT_LIMIT)),
+        )
         .route("/admin/boards", get(boards_page).post(board_create))
         .route("/admin/boards/{id}", post(board_update))
         .route("/admin/boards/{id}/up", post(board_up))

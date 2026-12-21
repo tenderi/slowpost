@@ -2,7 +2,10 @@
 //! the member's own queue, and images.
 
 use super::layout::{self, Composer};
-use super::{Ctx, Flash, MultiForm, Round, Viewer, WebError, WebResult, go, go_error, with_v};
+use super::{
+    Ctx, Flash, MultiForm, Round, TEXT_LIMIT, UPLOAD_LIMIT, Viewer, WebError, WebResult,
+    allow_body, go, go_error, with_v,
+};
 use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
@@ -22,22 +25,30 @@ pub fn routes() -> Router<App> {
         .route("/read-all", post(read_all))
         .route("/boards", get(boards_index))
         .route("/b/{slug}", get(board))
-        .route("/b/{slug}/new", get(new_thread_page).post(new_thread))
+        .route(
+            "/b/{slug}/new",
+            get(new_thread_page)
+                .post(new_thread)
+                .layer(allow_body(UPLOAD_LIMIT)),
+        )
         .route("/t/{id}", get(thread))
-        .route("/t/{id}/reply", post(reply))
+        .route("/t/{id}/reply", post(reply).layer(allow_body(UPLOAD_LIMIT)))
         .route("/t/{id}/pref", post(thread_pref))
         .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
         .route("/t/{id}/lock", post(thread_lock))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
-        .route("/p/{id}/edit", get(edit_page).post(edit))
+        .route(
+            "/p/{id}/edit",
+            get(edit_page).post(edit).layer(allow_body(UPLOAD_LIMIT)),
+        )
         .route("/p/{id}/withdraw", post(withdraw))
         .route("/p/{id}/discard", post(discard))
         .route("/p/{id}/delete", post(delete))
         .route("/p/{id}/deliver-now", post(deliver_now))
         .route("/mine", get(mine))
-        .route("/preview", post(preview))
+        .route("/preview", post(preview).layer(allow_body(TEXT_LIMIT)))
         .route("/uploads/{id}", get(upload_full))
         .route("/uploads/{id}/thumb", get(upload_thumb))
 }

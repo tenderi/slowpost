@@ -2,6 +2,14 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
+## Unreleased
+
+### Security
+
+- Visitors who aren't signed in can no longer use up the server's memory by sending very large forms. Only signed-in members can send large requests, and only where a form takes a long text or an image.
+- A post made of thousands of nested quotes or lists no longer keeps the server busy for minutes each time someone opens it. Quotes and lists nested more than 20 deep are shown at the 20th level.
+- Passkeys with an oversized RSA exponent are refused.
+
 ## 0.1.0 (2026-12-21)
 
 The first release.

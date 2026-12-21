@@ -2678,3 +2678,39 @@ async fn a_closed_thread_shows_why_and_only_admins_see_the_log() {
     let log = send(&h, get("/admin/log", Some(&ca))).await.body;
     assert!(log.contains("Closed a thread") && log.contains(&format!("href=\"/t/{}\"", t.id)));
 }
+
+#[tokio::test]
+async fn visitors_cannot_send_large_bodies() {
+    let h = h_instant().await;
+    let big = "a".repeat(100 * 1024);
+    for path in ["/login", "/invite/x", "/language", "/passkeys/login"] {
+        let mut req = form(path, None, &format!("email={big}"));
+        if path.starts_with("/passkeys") {
+            req.headers_mut()
+                .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        }
+        let r = send(&h, req).await;
+        assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+    // The large limits are only for members: without a session the request
+    // is turned away before its body is read.
+    for path in ["/preview", "/profile/avatar", "/t/1/reply", "/p/1/edit"] {
+        let r = send(&h, multipart(path, "nobody", &[("body", &big)], None)).await;
+        assert_eq!(r.location(), "/login", "{path}");
+    }
+
+    // The longest post still previews, saves and sends.
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let longest = "ä€𝄞 ".repeat(25_000);
+    let r = send(&h, multipart("/preview", &c, &[("body", &longest)], None)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let b = h.board(&admin, "Long").await;
+    let fields = [("title", "Long"), ("body", &longest), ("action", "send")];
+    let r = send(
+        &h,
+        multipart(&format!("/b/{}/new", b.slug), &c, &fields, None),
+    )
+    .await;
+    assert!(r.location().starts_with("/t/"), "{}", r.location());
+}

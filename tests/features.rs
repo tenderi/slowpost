@@ -850,6 +850,60 @@ async fn passkeys_register_and_sign_in() {
         .unwrap();
     assert_eq!(pk.name, "Laptop");
     assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 1);
+    // Anna is told, in case it wasn't her.
+    let mail = h.mail.take();
+    let notice = mail.last().unwrap();
+    assert_eq!(notice.to, anna.email);
+    assert!(
+        notice.subject.contains("passkey was added"),
+        "{}",
+        notice.subject
+    );
+    assert!(notice.text.contains("\"Laptop\""));
+    assert!(notice.text.contains("http://forum.test/profile"));
+    // In her language, with every part in its place.
+    members::set_language(&h.app, &anna, "fi").await.unwrap();
+    let anna_fi = members::get(&h.app, anna.id).await.unwrap();
+    let ch = passkeys::register_options(&h.app, &anna_fi, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let phone = soft_key::Key::new(6);
+    let (cd, ao) = phone.create(&ch, origin, rp);
+    passkeys::register(&h.app, &anna_fi, &cd, &ao, "Puhelin", h.now())
+        .await
+        .unwrap();
+    let fi = h.mail.take().pop().unwrap();
+    assert!(
+        fi.subject.starts_with("Tiliisi lisättiin pääsyavain"),
+        "{}",
+        fi.subject
+    );
+    assert!(fi.text.starts_with("Hei Anna,"), "{}", fi.text);
+    assert!(fi.text.contains("nimeltä ”Puhelin”"), "{}", fi.text);
+    assert!(
+        fi.text.trim_end().ends_with("http://forum.test/profile"),
+        "{}",
+        fi.text
+    );
+    assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 2);
+    // A failed send doesn't undo the passkey.
+    *h.mail.fail.lock().unwrap() = true;
+    let ch = passkeys::register_options(&h.app, &anna_fi, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tablet = soft_key::Key::new(7);
+    let (cd, ao) = tablet.create(&ch, origin, rp);
+    passkeys::register(&h.app, &anna_fi, &cd, &ao, "Tablet", h.now())
+        .await
+        .unwrap();
+    *h.mail.fail.lock().unwrap() = false;
+    assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 3);
 
     // Sign in.
     let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]

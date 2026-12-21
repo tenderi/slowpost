@@ -7,6 +7,7 @@ use super::members::{self, Member};
 use super::{App, AppError, Result, forbidden, invalid, random_token};
 use crate::db::{parse_ts, ts};
 use crate::domain::webauthn::{self, Expect};
+use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 
@@ -178,11 +179,48 @@ pub async fn register(
         }
         e => e.into(),
     })?;
+    notify_added(app, me, &name).await;
     Ok(list(app, me)
         .await?
         .into_iter()
         .find(|p| p.id == id)
         .expect("just inserted"))
+}
+
+/// Tells the member a passkey was added: someone with a stolen session
+/// could otherwise add one and keep signing in after it ends. Best effort:
+/// the passkey is already saved.
+async fn notify_added(app: &App, me: &Member, name: &str) {
+    let s = match super::settings::load(app).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("couldn't tell member {} about a new passkey: {e:#}", me.id);
+            return;
+        }
+    };
+    let lang = me.lang(s.language);
+    let email = super::Email {
+        to: me.email.clone(),
+        subject: trf(
+            lang,
+            "A passkey was added to your account on {}",
+            &[&s.instance_name],
+        ),
+        text: trf(
+            lang,
+            "Hello {},\n\nA passkey called \"{}\" was added to your account on {}. From now on it can sign in to your account.\n\nIf you didn't add it, remove it at once in your profile, choose \"Sign out everywhere\", and tell an admin:\n{}\n",
+            &[
+                &me.display_name,
+                &name,
+                &s.instance_name,
+                &app.cfg.url("/profile"),
+            ],
+        ),
+        ..Default::default()
+    };
+    if let Err(e) = app.mailer.send(email).await {
+        tracing::warn!("couldn't tell member {} about a new passkey: {e:#}", me.id);
+    }
 }
 
 /// Options for `navigator.credentials.get()`: any passkey for this site.

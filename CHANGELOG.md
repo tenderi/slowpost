@@ -6,6 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Security
 
+- Adding a passkey sends the member an email naming it, with how to remove it. Someone who got hold of a signed-in browser could otherwise add their own passkey and keep access after being signed out.
 - Asking for a sign-in link takes the same time and shows the same page whether or not the address belongs to a member, even when the mail server is slow or down. A failure to send is in the server log.
 - Changing your email address cancels every sign-in and address-change link you had open, so a link sent to the old mailbox no longer works.
 - An invite link sends at most 5 confirmation emails an hour, and so does a member changing their address.

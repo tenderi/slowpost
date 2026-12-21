@@ -21,7 +21,7 @@ The first release.
 
 - Markdown with a side-by-side preview, quoting and drafts that save themselves.
 - Images are resized and stripped of location and other metadata, or kept at full quality per image. An image chosen without JavaScript is kept, not dropped.
-- Posts are delivered at once by default. An admin can switch to batches at fixed times of day, and each member can hold their own posts for a few minutes first, to fix or withdraw them.
+- Posts are delivered at once by default. An admin can switch to batches at fixed times of day; until its batch goes out, a post can still be edited or withdrawn. Without batches, each member can hold their own posts for 5, 10 or 30 minutes to get the same window.
 - Thread notes: the starter can pin a short "where we are" note and choose who sees it.
 - Reply to a post, or start a thread, by email.
 
@@ -35,7 +35,8 @@ The first release.
 
 - Invite-only, with invite links, optional quotas and the tree of who invited whom.
 - Members can export their posts as Markdown, change their address, sign out everywhere, and leave, optionally taking their posts with them.
-- Admins manage boards and settings, suspend or remove members, delete posts, and rename, move or close threads. Each of those actions is written to a log that admins can read.
+- Admins manage boards and settings.
+- Admins can suspend or remove members, change their role, delete other members' posts, and rename, move or close threads. These actions are written to a log that admins can read; changes to boards and settings are not.
 - Admins can export the whole forum and delete unused images.
 
 ### Running it

@@ -9,6 +9,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Asking for a sign-in link takes the same time and shows the same page whether or not the address belongs to a member, even when the mail server is slow or down. A failure to send is in the server log.
 - Changing your email address cancels every sign-in and address-change link you had open, so a link sent to the old mailbox no longer works.
 - An invite link sends at most 5 confirmation emails an hour, and so does a member changing their address.
+- The systemd unit filters system calls and hides other processes, and the files Slowpost writes are readable only by its own user and group. Upgrading the binary doesn't change the unit: run `deploy/install.sh` again, or copy `deploy/slowpost.service` to `/etc/systemd/system/`, then `systemctl daemon-reload && systemctl restart slowpost`.
+- The deployment guide recommends Caddy's own package repository on Ubuntu, whose packaged Caddy is years old.
 
 ## 0.1.0 (2026-12-21)
 

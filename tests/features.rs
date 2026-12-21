@@ -55,14 +55,16 @@ async fn search_finds_delivered_posts_only() {
     // Waiting and draft text isn't searchable yet.
     reply(&h, &anna, t, "Secret lentil trick").await;
 
-    let (hits, more) = search::posts(&h.app, &anna, "lentil", 0).await.unwrap();
+    let (hits, more) = search::posts(&h.app, &anna, "lentil", Default::default(), 0)
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert!(!more);
     assert_eq!(hits[0].thread_title, "Soup night");
     assert!(hits[0].snippet.contains("\u{2}lentil\u{3}"));
     // Prefixes and diacritics.
     assert_eq!(
-        search::posts(&h.app, &anna, "kahv", 0)
+        search::posts(&h.app, &anna, "kahv", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -70,7 +72,7 @@ async fn search_finds_delivered_posts_only() {
         1
     );
     assert_eq!(
-        search::posts(&h.app, &anna, "\"'*", 0)
+        search::posts(&h.app, &anna, "\"'*", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -80,7 +82,7 @@ async fn search_finds_delivered_posts_only() {
 
     next_delivery(&h).await;
     assert_eq!(
-        search::posts(&h.app, &anna, "lentil", 0)
+        search::posts(&h.app, &anna, "lentil", Default::default(), 0)
             .await
             .unwrap()
             .0
@@ -93,15 +95,27 @@ async fn search_finds_delivered_posts_only() {
         .await
         .unwrap();
     assert_eq!(
-        search::posts(&h.app, &anna, "lentil", 0)
+        search::posts(&h.app, &anna, "lentil", Default::default(), 0)
             .await
             .unwrap()
             .0
             .len(),
         1
     );
-    assert_eq!(search::titles(&h.app, "soup").await.unwrap().len(), 1);
-    assert_eq!(search::titles(&h.app, "%").await.unwrap().len(), 0);
+    assert_eq!(
+        search::titles(&h.app, "soup", Default::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        search::titles(&h.app, "%", Default::default())
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 // ---------------------------------------------------------------- mute and follow
@@ -918,7 +932,7 @@ async fn search_keeps_finnish_letters_apart() {
         let h = &h;
         let admin = &admin;
         async move {
-            search::posts(&h.app, admin, q, 0)
+            search::posts(&h.app, admin, q, Default::default(), 0)
                 .await
                 .unwrap()
                 .0
@@ -1051,6 +1065,7 @@ async fn a_failed_profile_save_leaves_the_hold_alone() {
         digest: "hourly",
         language: "",
         hold_minutes: 0,
+        auto_follow: "",
         layout: "",
     };
     assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
@@ -1483,6 +1498,212 @@ async fn email_in_reads_envelope_headers_groups_and_attachments() {
         body.starts_with("A photo.") && body.contains("](/uploads/"),
         "{body}"
     );
+}
+
+async fn set_auto_follow(h: &H, m: &Member, rule: &str) -> Member {
+    let form = members::ProfileForm {
+        display_name: &m.display_name,
+        bio: "",
+        digest: &m.digest,
+        language: "",
+        hold_minutes: 0,
+        auto_follow: rule,
+        layout: "",
+    };
+    members::save_profile(&h.app, m, &form).await.unwrap()
+}
+
+#[tokio::test]
+async fn auto_follow_follows_once_and_respects_what_you_chose_after() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let mode = |t: i64| {
+        let (h, anna) = (&h, &anna);
+        async move { prefs::get(&h.app, &h.reload(anna).await, t).await.unwrap() }
+    };
+    // Off (the default): nothing is followed.
+    assert_eq!(anna.auto_follow, "off");
+    let t0 = thread(&h, &anna, b.id, "Mine, before", "Hi").await;
+    assert_eq!(mode(t0).await, Mode::Normal);
+    // A bad value is refused; "" keeps the setting.
+    let form = members::ProfileForm {
+        display_name: "Anna",
+        bio: "",
+        digest: "daily",
+        language: "",
+        hold_minutes: 0,
+        auto_follow: "everything",
+        layout: "",
+    };
+    assert!(members::save_profile(&h.app, &anna, &form).await.is_err());
+
+    // "started": her own threads, not ones she replies in.
+    let anna = set_auto_follow(&h, &anna, "started").await;
+    assert_eq!(set_auto_follow(&h, &anna, "").await.auto_follow, "started");
+    let mine = thread(&h, &anna, b.id, "Mine", "Hello").await;
+    let theirs = thread(&h, &admin, b.id, "Theirs", "Hi all").await;
+    assert_eq!(mode(mine).await, Mode::Followed);
+    reply(&h, &anna, theirs, "Hi!").await;
+    assert_eq!(mode(theirs).await, Mode::Normal);
+    // A draft is not a post.
+    let drafted = posts::new_thread(&h.app, &anna, b.id, "Draft", "x", false, h.now())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(mode(drafted.id).await, Mode::Normal);
+
+    // The follow emails the admin's reply in her thread.
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.mail.take();
+    reply(&h, &admin, mine, "Welcome").await;
+    next_delivery(&h).await;
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+    assert!(h.mail.take()[0].text.contains("Welcome"));
+
+    // Unfollowing sticks when she posts there again.
+    let anna = h.reload(&anna).await;
+    prefs::set(&h.app, &anna, mine, Mode::Normal).await.unwrap();
+    reply(&h, &anna, mine, "Thanks").await;
+    assert_eq!(mode(mine).await, Mode::Normal);
+
+    // "joined": replies follow too, but a mute set first wins.
+    let anna = set_auto_follow(&h, &anna, "joined").await;
+    let other = thread(&h, &admin, b.id, "Other", "Hey").await;
+    let noisy = thread(&h, &admin, b.id, "Noisy", "Bla").await;
+    prefs::set(&h.app, &anna, noisy, Mode::Muted).await.unwrap();
+    reply(&h, &anna, other, "Me too").await;
+    reply(&h, &anna, noisy, "Hm").await;
+    assert_eq!(mode(other).await, Mode::Followed);
+    assert_eq!(mode(noisy).await, Mode::Muted);
+    // Where the old rule didn't apply, nothing was recorded, so the new
+    // rule follows the thread the next time she posts there.
+    reply(&h, &anna, theirs, "Again").await;
+    assert_eq!(mode(theirs).await, Mode::Followed);
+    // Follow, then Normal, before ever posting: that choice sticks too.
+    let chosen = thread(&h, &admin, b.id, "Chosen", "Hm").await;
+    let anna = h.reload(&anna).await;
+    prefs::set(&h.app, &anna, chosen, Mode::Followed)
+        .await
+        .unwrap();
+    prefs::set(&h.app, &anna, chosen, Mode::Normal)
+        .await
+        .unwrap();
+    reply(&h, &anna, chosen, "First reply").await;
+    assert_eq!(mode(chosen).await, Mode::Normal);
+
+    // One-click unsubscribe also turns automatic following off.
+    let url = email_tokens::unsubscribe_url(&h.app, &anna).await.unwrap();
+    let token = url.rsplit('/').next().unwrap();
+    digest::unsubscribe(&h.app, token).await.unwrap().unwrap();
+    let anna = h.reload(&anna).await;
+    assert_eq!(anna.auto_follow, "off");
+    let fresh = thread(&h, &admin, b.id, "Fresh", "New").await;
+    reply(&h, &anna, fresh, "Hello").await;
+    assert_eq!(mode(fresh).await, Mode::Normal);
+}
+
+#[tokio::test]
+async fn search_narrows_by_board_and_author_and_can_browse_without_words() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let kitchen = h.board(&admin, "Kitchen").await;
+    let garden = h.board(&admin, "Garden").await;
+    thread(&h, &admin, kitchen.id, "Soup", "Tomato soup for winter").await;
+    thread(&h, &anna, kitchen.id, "Bread", "Rye bread and tomato").await;
+    thread(&h, &anna, garden.id, "Beds", "Tomato plants in May").await;
+    let found = |q: &'static str, f: search::Filters| {
+        let (h, anna) = (&h, &anna);
+        async move {
+            search::posts(&h.app, anna, q, f, 0)
+                .await
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|x| x.thread_title)
+                .collect::<Vec<_>>()
+        }
+    };
+    let any = search::Filters::default();
+    assert_eq!(found("tomato", any).await.len(), 3);
+    let in_kitchen = search::Filters {
+        board_id: kitchen.id,
+        ..any
+    };
+    let mut k = found("tomato", in_kitchen).await;
+    k.sort();
+    assert_eq!(k, ["Bread", "Soup"]);
+    let by_anna = search::Filters {
+        author_id: anna.id,
+        ..any
+    };
+    let mut a = found("tomato", by_anna).await;
+    a.sort();
+    assert_eq!(a, ["Beds", "Bread"]);
+    let both = search::Filters {
+        board_id: kitchen.id,
+        author_id: anna.id,
+        ..any
+    };
+    assert_eq!(found("tomato", both).await, ["Bread"]);
+    // Newest first, with or without words.
+    let newest = search::Filters {
+        newest: true,
+        ..by_anna
+    };
+    assert_eq!(found("tomato", newest).await, ["Beds", "Bread"]);
+    assert_eq!(
+        found("", by_anna).await,
+        ["Beds", "Bread"],
+        "everything Anna wrote"
+    );
+    // Something typed with nothing searchable in it is a search that finds
+    // nothing, not a request to browse; blank space is.
+    assert!(found("!!! 🍅", by_anna).await.is_empty());
+    assert_eq!(found("   ", by_anna).await.len(), 2);
+    // No words and no filter: nothing, as before.
+    assert!(found("", any).await.is_empty());
+    // An unknown board or author matches nothing, never everything.
+    assert!(
+        found(
+            "tomato",
+            search::Filters {
+                board_id: -1,
+                ..any
+            }
+        )
+        .await
+        .is_empty()
+    );
+    // Titles follow the board; an author filter leaves them out.
+    assert_eq!(search::titles(&h.app, "b", any).await.unwrap().len(), 2);
+    assert_eq!(
+        search::titles(&h.app, "b", in_kitchen).await.unwrap().len(),
+        1
+    );
+    assert!(
+        search::titles(&h.app, "b", by_anna)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Browsing never shows what isn't delivered yet.
+    members::set_hold(&h.app, &anna, 30).await.unwrap();
+    let anna_held = h.reload(&anna).await;
+    posts::new_thread(
+        &h.app,
+        &anna_held,
+        garden.id,
+        "Held",
+        "Not yet",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    assert!(!found("", by_anna).await.contains(&"Held".to_string()));
 }
 
 #[tokio::test]

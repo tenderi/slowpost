@@ -238,6 +238,8 @@ nav.round a { font-weight: 600; }
 .closed-note { margin: 24px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius, 6px); color: var(--muted); }
 table.mod-log { width: 100%; border-collapse: collapse; }
 table.mod-log th, table.mod-log td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.search-big .filters { margin-top: 10px; gap: 8px 24px; color: var(--muted); }
+.search-big .filters select { width: auto; padding: 4px 8px; font-size: 14px; margin-left: 4px; }
 
 /* Classic layout (issue #3): a masthead that scrolls away, rows and tables,
    no sidebar. Same colours and theme variables as the cards. */

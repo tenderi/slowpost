@@ -2562,6 +2562,51 @@ async fn classic_boards_date_a_thread_by_its_delivery_not_its_draft() {
 }
 
 #[tokio::test]
+async fn search_filters_carry_through_pages_and_unknown_ones_match_nothing() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let board = h.board(&admin, "Kitchen").await;
+    for i in 0..25 {
+        posts::new_thread(
+            &h.app,
+            &anna,
+            board.id,
+            &format!("Soup {i}"),
+            "Tomato",
+            true,
+            h.now(),
+        )
+        .await
+        .unwrap();
+    }
+    let url = format!(
+        "/search?q=tomato&board=kitchen&author={}&order=new",
+        anna.id
+    );
+    let page = send(&h, get(&url, Some(&ca))).await.body;
+    assert!(page.contains("Soup 24"), "newest first");
+    let next = format!(
+        "/search?q=tomato&amp;board=kitchen&amp;author={}&amp;order=new&amp;page=1",
+        anna.id
+    );
+    assert!(page.contains(&next), "the next page keeps the filters");
+    assert!(page.contains("<option value=\"kitchen\" selected"));
+    let page = send(&h, get("/search?q=tomato&board=nowhere", Some(&ca)))
+        .await
+        .body;
+    assert!(!page.contains("Soup 1"), "an unknown board matches nothing");
+    let page = send(&h, get("/search?q=tomato&author=999", Some(&ca)))
+        .await
+        .body;
+    assert!(
+        !page.contains("Soup 1"),
+        "an unknown author matches nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_closed_thread_shows_why_and_only_admins_see_the_log() {
     let h = h_instant().await;
     let admin = h.admin().await;

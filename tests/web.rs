@@ -195,8 +195,23 @@ async fn sign_in_flow_and_link_scanners() {
     assert!(r.body.contains("Check your email"));
     let r = send(&h, form("/login", None, "email=bogus")).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    h.mail.take();
+    // Nor does the page change when sending fails.
+    *h.mail.fail.lock().unwrap() = true;
+    let r = send(&h, form("/login", None, "email=admin%40example.org")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Check your email"));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    *h.mail.fail.lock().unwrap() = false;
     let r = send(&h, form("/login", None, "email=admin%40example.org")).await;
     assert!(r.body.contains("Check your email"));
+    // The link is sent in the background.
+    for _ in 0..200 {
+        if !h.mail.sent.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let token = h.last_link_token();
     // A mail scanner opening the link doesn't use it up.
     let r = send(&h, get(&format!("/login/{token}"), None)).await;

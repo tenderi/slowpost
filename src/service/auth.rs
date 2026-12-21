@@ -149,6 +149,18 @@ pub async fn start_join(
     if members::by_email(app, &email).await?.is_some() {
         return invalid("That address already belongs to a member here. Sign in instead.");
     }
+    // The address is the visitor's to choose, so an invite must not become a
+    // way to mail strangers.
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM login_tokens WHERE invite_id = ? AND purpose = 'join' AND created_at > ?",
+    )
+    .bind(inv.id)
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .fetch_one(&app.db)
+    .await?;
+    if recent >= LOGIN_RATE_MAX {
+        return invalid("Too many confirmation emails. Try again in an hour.");
+    }
     let raw = random_token();
     sqlx::query(
         "INSERT INTO login_tokens (token_hash, purpose, invite_id, email, display_name, created_at, expires_at) VALUES (?, 'join', ?, ?, ?, ?, ?)",
@@ -457,6 +469,16 @@ pub async fn request_email_change(
     if members::by_email(app, &email).await?.is_some() {
         return invalid("That address belongs to another member.");
     }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM login_tokens WHERE member_id = ? AND purpose = 'email' AND created_at > ?",
+    )
+    .bind(me.id)
+    .bind(ts(now - LOGIN_RATE_WINDOW))
+    .fetch_one(&app.db)
+    .await?;
+    if recent >= LOGIN_RATE_MAX {
+        return invalid("Too many confirmation emails. Try again in an hour.");
+    }
     let raw = random_token();
     sqlx::query(
         "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at) VALUES (?, 'email', ?, ?, ?, ?)",
@@ -512,16 +534,21 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
     if !old.is_active() {
         return forbidden("This account isn't active.");
     }
-    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE token_hash = ?")
+    // Every open link of theirs goes with this one: whoever can read the old
+    // mailbox must not sign in with a link sent there earlier, or change the
+    // address again.
+    let mut tx = app.db.begin().await?;
+    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE member_id = ? AND used_at IS NULL")
         .bind(ts(now))
-        .bind(sha256_hex(raw))
-        .execute(&app.db)
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE members SET email = ? WHERE id = ?")
         .bind(&email)
         .bind(id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     // Tell the old address, in case this wasn't them.
     let s = settings::load(app).await?;
     let lang = old.lang(s.language);

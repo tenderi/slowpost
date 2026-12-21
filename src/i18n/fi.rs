@@ -1275,4 +1275,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Thread reopened.", "Ketju avattu uudelleen."),
     ("closed", "suljettu"),
+    (
+        "Too many confirmation emails. Try again in an hour.",
+        "Liian monta vahvistusviestiä. Yritä uudelleen tunnin kuluttua.",
+    ),
 ];

@@ -380,6 +380,71 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
 }
 
 #[tokio::test]
+async fn a_new_address_cancels_links_sent_to_the_old_one() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let link = |h: &common::H| {
+        let text = h.mail.take().pop().unwrap().text;
+        let line = text.lines().find(|l| l.contains("http")).unwrap();
+        line.trim().rsplit('/').next().unwrap().to_string()
+    };
+    h.mail.take();
+    auth::request_login(&h.app, &anna.email, h.now())
+        .await
+        .unwrap();
+    let old_login = link(&h);
+    auth::request_email_change(&h.app, &anna, "other@example.org", h.now())
+        .await
+        .unwrap();
+    let other_change = link(&h);
+    auth::request_email_change(&h.app, &anna, "new@example.org", h.now())
+        .await
+        .unwrap();
+    let change = link(&h);
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    let admins = link(&h);
+
+    auth::confirm_email_change(&h.app, &change, h.now())
+        .await
+        .unwrap();
+    assert!(auth::redeem(&h.app, &old_login, h.now()).await.is_err());
+    assert!(
+        auth::confirm_email_change(&h.app, &other_change, h.now())
+            .await
+            .is_err()
+    );
+    let m = members::get(&h.app, anna.id).await.unwrap();
+    assert_eq!(m.email, "new@example.org");
+    // Someone else's link still works.
+    assert!(auth::redeem(&h.app, &admins, h.now()).await.is_ok());
+}
+
+#[tokio::test]
+async fn confirmation_emails_are_limited() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (_, invite) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    for i in 0..auth::LOGIN_RATE_MAX + 2 {
+        let to = format!("p{i}@example.org");
+        let join = auth::start_join(&h.app, &invite, &to, "P", h.now()).await;
+        let change = auth::request_email_change(&h.app, &admin, &to, h.now()).await;
+        assert_eq!(join.is_ok(), i < auth::LOGIN_RATE_MAX);
+        assert_eq!(change.is_ok(), i < auth::LOGIN_RATE_MAX);
+    }
+    assert_eq!(h.mail.take().len() as i64, 2 * auth::LOGIN_RATE_MAX);
+    h.advance(Duration::minutes(61));
+    auth::start_join(&h.app, &invite, "p@example.org", "P", h.now())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sign_out_everywhere_and_leaving() {
     let h = h().await;
     let admin = h.admin().await;

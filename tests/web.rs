@@ -2714,3 +2714,53 @@ async fn visitors_cannot_send_large_bodies() {
     .await;
     assert!(r.location().starts_with("/t/"), "{}", r.location());
 }
+
+#[tokio::test]
+async fn bulk_read_takes_a_list_longer_than_an_ordinary_form() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let reader = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let cookie = sign_in(&h, &reader).await;
+    // Ten thousand delivered threads, straight into the database.
+    let n = 10_000;
+    let mut tx = h.app.db.begin().await.unwrap();
+    for i in 1..=n {
+        sqlx::query("INSERT INTO threads (id, board_id, title, created_by, created_at, last_delivered_at, last_seq) VALUES (?1, ?2, 'T', ?3, ?4, ?4, ?1)")
+            .bind(i)
+            .bind(board.id)
+            .bind(admin.id)
+            .bind(slowpost::db::ts(h.now()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO posts (thread_id, author_id, body_md, status, created_at, sent_at, delivered_at, seq) VALUES (?1, ?2, 'x', 'delivered', ?3, ?3, ?3, ?1)")
+            .bind(i)
+            .bind(admin.id)
+            .bind(slowpost::db::ts(h.now()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let marks = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM read_marks WHERE member_id = ?")
+            .bind(reader.id)
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap()
+    };
+    let list: Vec<String> = (1..=n).map(|i: i64| i.to_string()).collect();
+    let body = format!("listed={}", list.join("%2C"));
+    assert!(body.len() > 64 * 1024);
+
+    // Longer than the threads there are could need: refused, nothing marked.
+    let padded = format!("{body}&x={}", "a".repeat(n as usize * 22));
+    let r = send(&h, form("/read-all", Some(&cookie), &padded)).await;
+    assert!(r.location().starts_with("/?error="), "{}", r.location());
+    assert_eq!(marks().await, 0);
+
+    let r = send(&h, form("/read-all", Some(&cookie), &body)).await;
+    assert!(r.location().starts_with("/?notice="), "{}", r.location());
+    assert_eq!(marks().await, n);
+}

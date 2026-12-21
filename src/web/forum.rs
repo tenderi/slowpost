@@ -22,7 +22,11 @@ use serde::Deserialize;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/", get(home))
-        .route("/read-all", post(read_all))
+        // Its handler sets its own limit, from the number of threads.
+        .route(
+            "/read-all",
+            post(read_all).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/boards", get(boards_index))
         .route("/b/{slug}", get(board))
         .route(

@@ -2605,3 +2605,76 @@ async fn search_filters_carry_through_pages_and_unknown_ones_match_nothing() {
         "an unknown author matches nothing"
     );
 }
+
+#[tokio::test]
+async fn a_closed_thread_shows_why_and_only_admins_see_the_log() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let cn = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "Kitchen").await;
+    let (t, _) = posts::new_thread(&h.app, &anna, board.id, "Soup", "Tomato?", true, h.now())
+        .await
+        .unwrap();
+    let url = format!("/t/{}", t.id);
+    let reply_form = format!("action=\"/t/{}/reply\"", t.id);
+    assert!(
+        send(&h, get(&url, Some(&cn)))
+            .await
+            .body
+            .contains(&reply_form)
+    );
+
+    // A member can't close it; an admin can.
+    let r = send(
+        &h,
+        form(&format!("/t/{}/lock", t.id), Some(&cn), "locked=1"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(
+        &h,
+        form(&format!("/t/{}/lock", t.id), Some(&ca), "locked=1"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let page = send(&h, get(&url, Some(&cn))).await.body;
+    assert!(!page.contains(&reply_form), "no reply box for members");
+    assert!(page.contains("closed this thread"));
+    let page = send(&h, get(&url, Some(&ca))).await.body;
+    assert!(page.contains(&reply_form), "admins can still reply");
+    assert!(page.contains("Reopen for replies"));
+    let board_page = send(&h, get("/b/kitchen", Some(&cn))).await.body;
+    assert!(board_page.contains(">closed<"));
+    sqlx::query("UPDATE members SET layout = 'classic' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let board_page = send(&h, get("/b/kitchen", Some(&cn))).await.body;
+    assert!(board_page.contains("thread-list") && board_page.contains(">closed<"));
+    let page = send(&h, get(&url, Some(&cn))).await.body;
+    assert!(
+        !page.contains(&reply_form),
+        "no reply box in classic either"
+    );
+    // Posting the form anyway is refused, and the text comes back.
+    let path = format!("/t/{}/reply", t.id);
+    let fields = [("body", "Hi there"), ("action", "send")];
+    let r = send(&h, multipart(&path, &cn, &fields, None)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("closed to new replies") && r.body.contains("Hi there"));
+    assert!(
+        posts::reply_draft(&h.app, &anna, t.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The log: admins only.
+    let r = send(&h, get("/admin/log", Some(&cn))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let log = send(&h, get("/admin/log", Some(&ca))).await.body;
+    assert!(log.contains("Closed a thread") && log.contains(&format!("href=\"/t/{}\"", t.id)));
+}

@@ -6,7 +6,7 @@ use crate::db::parse_ts;
 use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
-use crate::service::{App, AppError, auth, boards, members, posts, uploads};
+use crate::service::{App, AppError, auth, boards, members, moderation, posts, uploads};
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
 use axum::routing::{get, post};
@@ -29,6 +29,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/members", get(members_page))
         .route("/admin/data", get(data_page))
         .route("/admin/data/prune", post(data_prune))
+        .route("/admin/log", get(log_page))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
         .route(
@@ -49,6 +50,7 @@ fn tabs(active: &str) -> Html {
             (tab("/admin/boards", t("Boards"), "boards"))
             (tab("/admin/members", t("Members"), "members"))
             (tab("/admin/data", t("Data"), "data"))
+            (tab("/admin/log", t("Log"), "log"))
         }
     }
 }
@@ -403,4 +405,82 @@ async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
         n => tf("Deleted {} unused images.", &[&n]),
     };
     Ok(go("/admin/data", Some(&msg)))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    page: i64,
+}
+
+/// What admins did to others' posts, threads and members, newest first.
+async fn log_page(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Query(q): Query<LogQuery>,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    use moderation::action as a;
+    let cx = Ctx::new(&app, me).await?;
+    let page = q.page.max(0);
+    let (rows, more) = moderation::entries(&app, &cx.me, page).await?;
+    let label = |what: &str| match what {
+        a::DELETE_POST => t("Deleted a post"),
+        a::DELETE_ALL_POSTS => t("Deleted all posts"),
+        a::RENAME => t("Renamed a thread"),
+        a::MOVE => t("Moved a thread"),
+        a::LOCK => t("Closed a thread"),
+        a::UNLOCK => t("Reopened a thread"),
+        a::STATUS => t("Changed a member's status"),
+        a::ROLE => t("Changed a member's role"),
+        _ => t("Other"),
+    };
+    let detail = |e: &moderation::Entry| -> String {
+        match e.action.as_str() {
+            a::RENAME => tf("was “{}”", &[&e.detail]),
+            a::MOVE => tf("from {}", &[&e.detail]),
+            a::STATUS => status_label(&e.detail).to_string(),
+            a::ROLE if e.detail == "admin" => t("admin").to_string(),
+            a::ROLE => t("member").to_string(),
+            a::DELETE_ALL_POSTS => tf("{} posts", &[&e.detail]),
+            _ => String::new(),
+        }
+    };
+    let body = html! {
+        h1 { (t("Admin")) }
+        (tabs("log"))
+        p.small.muted { (t("What admins have done to others' posts, threads and members. Only admins see this. The text of deleted posts isn't kept.")) }
+        @if rows.is_empty() { p.muted { (t("Nothing yet.")) } }
+        @else {
+            table.mod-log {
+                thead { tr { th { (t("When")) } th { (t("Admin")) } th { (t("Action")) } th { (t("About")) } } }
+                tbody {
+                    @for e in &rows {
+                        tr {
+                            td.small { (layout::when(parse_ts(&e.at), cx.now, cx.tz())) }
+                            td { (e.admin_name.as_deref().unwrap_or("?")) }
+                            td { (label(&e.action)) }
+                            td {
+                                @if let Some(n) = &e.member_name { (n) }
+                                @if let (Some(id), Some(title)) = (e.thread_id, &e.thread_title) {
+                                    @if e.member_name.is_some() { " · " }
+                                    @match e.post_id {
+                                        Some(p) => { a href={"/t/" (id) "#p-" (p)} { (title) } }
+                                        None => { a href={"/t/" (id)} { (title) } }
+                                    }
+                                }
+                                @let d = detail(e);
+                                @if !d.is_empty() { " " span.small.muted { "(" (d) ")" } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        nav.pager {
+            @if page > 0 { a href={"/admin/log?page=" (page - 1)} { (t("← Newer")) } }
+            @if more { a href={"/admin/log?page=" (page + 1)} { (t("Older →")) } }
+        }
+    };
+    Ok(cx.page(t("Admin: log"), "admin", &flash, body))
 }

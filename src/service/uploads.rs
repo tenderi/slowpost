@@ -385,6 +385,48 @@ pub async fn prune(app: &App, post_id: Option<i64>) -> Result<usize> {
     Ok(n)
 }
 
+/// The uploads of these posts, read before a transaction that deletes them
+/// with `delete_rows`.
+pub async fn of_posts(app: &App, post_ids: &[i64]) -> Result<Vec<Upload>> {
+    let mut out = Vec::new();
+    for id in post_ids {
+        let mut ups: Vec<Upload> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM uploads WHERE post_id = ? ORDER BY id"
+        ))
+        .bind(id)
+        .fetch_all(&app.db)
+        .await?;
+        out.append(&mut ups);
+    }
+    Ok(out)
+}
+
+/// Deletes these uploads' rows on the caller's transaction. Their files stay
+/// until `remove_all_files`, called after the commit: a rolled-back
+/// transaction must not leave posts pointing at missing images.
+pub async fn delete_rows(conn: &mut sqlx::SqliteConnection, ups: &[Upload]) -> Result<()> {
+    for u in ups {
+        sqlx::query("UPDATE members SET avatar_upload_id = NULL WHERE avatar_upload_id = ?")
+            .bind(u.id)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM uploads WHERE id = ?")
+            .bind(u.id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The files of uploads whose rows `delete_rows` removed and committed.
+pub async fn remove_all_files(app: &App, ups: &[Upload]) {
+    for u in ups {
+        remove_files(app, u).await;
+    }
+}
+
 pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads WHERE post_id = ?")
         .bind(post_id)

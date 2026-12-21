@@ -10,7 +10,7 @@
 
 use super::boards::{self, Board};
 use super::members::Member;
-use super::{App, AppError, Result, forbidden, invalid, settings, uploads};
+use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
 use crate::db::{parse_ts, ts};
 use crate::domain::{schedule, text};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -38,9 +38,23 @@ pub struct Thread {
     pub created_at: String,
     pub last_delivered_at: Option<String>,
     pub last_seq: i64,
+    /// Set while an admin has closed the thread to new replies.
+    pub locked_at: Option<String>,
 }
 
 impl Thread {
+    pub fn is_locked(&self) -> bool {
+        self.locked_at.is_some()
+    }
+
+    /// Whether `m` may add a reply: delivered, and open unless `m` is an admin.
+    fn check_open_to(&self, m: &Member) -> Result<()> {
+        if self.is_locked() && !m.is_admin() {
+            return invalid("This thread is closed to new replies.");
+        }
+        Ok(())
+    }
+
     pub fn is_delivered(&self) -> bool {
         self.last_delivered_at.is_some()
     }
@@ -57,7 +71,7 @@ macro_rules! post_cols {
 }
 macro_rules! thread_cols {
     () => {
-        "id, board_id, title, created_by, created_at, last_delivered_at, last_seq"
+        "id, board_id, title, created_by, created_at, last_delivered_at, last_seq, locked_at"
     };
 }
 
@@ -219,6 +233,7 @@ pub async fn save_reply(
     if !thread.is_delivered() {
         return invalid("This thread hasn't been delivered yet, so it can't have replies.");
     }
+    thread.check_open_to(me)?;
     let body = text::body(body, false).map_err(AppError::Invalid)?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO posts (thread_id, author_id, body_md, status, created_at) VALUES (?, ?, ?, 'draft', ?)
@@ -246,6 +261,7 @@ pub async fn send(
     if p.status != "draft" {
         return invalid("That post was sent already.");
     }
+    get_thread(app, p.thread_id).await?.check_open_to(me)?;
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
     check_daily_cap(app, me, p.thread_id, &s, now).await?;
@@ -308,6 +324,7 @@ pub async fn reply_now(
     if !thread.is_delivered() {
         return invalid("That thread can't take replies yet.");
     }
+    thread.check_open_to(me)?;
     let body = text::body(body, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
     check_daily_cap(app, me, thread_id, &s, now).await?;
@@ -468,11 +485,24 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         "deleted" => return Ok(()),
         _ => return invalid("Withdraw or discard it instead; it hasn't been delivered."),
     }
-    uploads::delete_for_post(app, p.id).await?;
+    let ups = uploads::of_posts(app, &[p.id]).await?;
+    let mut tx = app.db.begin().await?;
+    uploads::delete_rows(&mut tx, &ups).await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")
         .bind(p.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    if p.author_id != me.id {
+        let target = moderation::Target {
+            member: Some(p.author_id),
+            thread: Some(p.thread_id),
+            post: Some(p.id),
+        };
+        let what = moderation::action::DELETE_POST;
+        moderation::record(&mut tx, app.now(), me, what, target, "").await?;
+    }
+    tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
     Ok(())
 }
 
@@ -482,35 +512,65 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
     }
-    erase_posts_of(app, member_id).await
+    let (n, ups) = erase_plan(app, member_id).await?;
+    let mut tx = app.db.begin().await?;
+    erase_rows_of(&mut tx, member_id, &ups).await?;
+    let target = moderation::Target {
+        member: Some(member_id),
+        ..Default::default()
+    };
+    let what = moderation::action::DELETE_ALL_POSTS;
+    moderation::record(&mut tx, app.now(), admin, what, target, &n.to_string()).await?;
+    tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
+    Ok(n)
 }
 
 /// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
 /// and the notes on threads they started.
 pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
-    super::notes::erase_of(app, member_id).await?;
+    let (n, ups) = erase_plan(app, member_id).await?;
+    let mut tx = app.db.begin().await?;
+    erase_rows_of(&mut tx, member_id, &ups).await?;
+    tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
+    Ok(n)
+}
+
+/// What erasing a member's posts will remove, read before the transaction:
+/// how many posts, and their images.
+async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )
     .bind(member_id)
     .fetch_all(&app.db)
     .await?;
-    for id in &ids {
-        uploads::delete_for_post(app, *id).await?;
-    }
+    Ok((ids.len(), uploads::of_posts(app, &ids).await?))
+}
+
+/// Erases a member's notes, post images (rows only; files after commit)
+/// and posts, on the caller's transaction.
+async fn erase_rows_of(
+    conn: &mut sqlx::SqliteConnection,
+    member_id: i64,
+    ups: &[uploads::Upload],
+) -> Result<()> {
+    super::notes::erase_of(&mut *conn, member_id).await?;
+    uploads::delete_rows(&mut *conn, ups).await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE author_id = ? AND status = 'delivered'")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     // Undelivered posts were never seen; they simply go, with any empty thread.
     sqlx::query("DELETE FROM posts WHERE author_id = ? AND status IN ('waiting', 'draft')")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
     sqlx::query("DELETE FROM threads WHERE NOT EXISTS (SELECT 1 FROM posts WHERE posts.thread_id = threads.id)")
-        .execute(&app.db)
+        .execute(&mut *conn)
         .await?;
-    Ok(ids.len())
+    Ok(())
 }
 
 // ---------------------------------------------------------------- delivery
@@ -1050,13 +1110,35 @@ pub async fn admin_update_thread(
         return Err(AppError::Forbidden("Only admins can do that.".into()));
     }
     let title = text::title(title).map_err(AppError::Invalid)?;
-    get_thread(app, thread_id).await?;
+    let old = get_thread(app, thread_id).await?;
+    // An unpublished thread is its author's alone: its title mustn't reach
+    // the log, and admins can't see it to rename it anyway.
+    if !old.is_delivered() {
+        return invalid("That thread isn't there.");
+    }
+    let old_board = super::boards::get(app, old.board_id).await?;
     super::boards::get(app, board_id).await?;
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
     sqlx::query("UPDATE threads SET title = ?, board_id = ? WHERE id = ?")
-        .bind(title)
+        .bind(&title)
         .bind(board_id)
         .bind(thread_id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    let target = moderation::Target {
+        member: Some(old.created_by),
+        thread: Some(thread_id),
+        post: None,
+    };
+    if old.title != title {
+        let what = moderation::action::RENAME;
+        moderation::record(&mut tx, now, me, what, target, &old.title).await?;
+    }
+    if old.board_id != board_id {
+        let what = moderation::action::MOVE;
+        moderation::record(&mut tx, now, me, what, target, &old_board.name).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

@@ -81,6 +81,8 @@ cp deploy/Caddyfile /etc/caddy/Caddyfile      # change forum.example.org to your
 systemctl reload caddy
 ```
 
+Caddy is the only part strangers reach, so keep it current. On Ubuntu it comes from the community-maintained "universe" section, which can lag years behind (24.04 has 2.6.2, from 2022). There, install it from [Caddy's own repository](https://caddyserver.com/docs/install#debian-ubuntu-raspbian) instead, and add that repository to `Unattended-Upgrade::Origins-Pattern` in `/etc/apt/apt.conf.d/` so it updates by itself.
+
 Caddy gets and renews the certificate by itself. Open `https://forum.example.org`: you should see the sign-in page.
 
 HTTPS on a real domain name is also what makes passkeys work: browsers don't offer them on a plain IP address or over http (except on localhost), so the forum hides the option there.

@@ -295,6 +295,10 @@ fn rsa_pkcs1_sha256(n: &[u8], e: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), St
     if !(256..=512).contains(&k) {
         return Err("RSA key size not accepted".into());
     }
+    // Real keys use 65537. A huge exponent would make every check slow.
+    if e.len() > 8 {
+        return Err("RSA exponent not accepted".into());
+    }
     if sig.len() != k {
         return Err("bad RSA signature length".into());
     }

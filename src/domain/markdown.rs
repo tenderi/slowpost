@@ -65,10 +65,17 @@ fn escape(s: &str) -> String {
     o
 }
 
+/// Quotes and lists nested deeper than this are flattened. The sanitiser's
+/// work grows with the square of the depth, so a post of nothing but `>`
+/// would otherwise take minutes to show, for every reader.
+const MAX_NESTING: usize = 20;
+
 /// Rewrites the event stream: raw HTML becomes text, images become our own
-/// markup (or text, if they point anywhere but an upload).
+/// markup (or text, if they point anywhere but an upload), and nesting stops
+/// at `MAX_NESTING`.
 fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
     let mut out = Vec::new();
+    let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     for ev in Parser::new_ext(md, options()) {
         if let Some((_, alt)) = image.as_mut() {
@@ -80,6 +87,22 @@ fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
                 Event::Text(t) | Event::Code(t) => alt.push_str(&t),
                 _ => {}
             }
+            continue;
+        }
+        // An item is as deep as its list, so both go or both stay.
+        let too_deep = match &ev {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
+                depth += 1;
+                depth > MAX_NESTING
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
+                depth -= 1;
+                depth >= MAX_NESTING
+            }
+            Event::Start(Tag::Item) | Event::End(TagEnd::Item) => depth > MAX_NESTING,
+            _ => false,
+        };
+        if too_deep {
             continue;
         }
         match ev {
@@ -208,6 +231,32 @@ mod tests {
 
     fn web(md: &str) -> String {
         render(md, Target::Web)
+    }
+
+    #[test]
+    fn deep_nesting_is_flattened() {
+        let max = crate::domain::text::MAX_BODY;
+        for md in [
+            format!("{}deep", ">".repeat(max - 4)),
+            format!("{}deep", "- ".repeat(max / 2 - 2)),
+            format!("{}deep", "1. ".repeat(max / 3 - 2)),
+            format!("{}deep", "> - ".repeat(max / 4 - 1)),
+        ] {
+            let t = std::time::Instant::now();
+            let h = web(&md);
+            // Seconds are generous here; unflattened, these take minutes.
+            assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+            assert!(h.contains("deep"));
+            let opened = h.matches("<blockquote>").count()
+                + h.matches("<ul>").count()
+                + h.matches("<ol>").count();
+            assert_eq!(opened, MAX_NESTING);
+            assert_eq!(h.matches("<li>").count(), h.matches("</li>").count());
+        }
+        // Up to the limit nothing changes, and what follows is unaffected.
+        let h = web(&format!("{}in\n\nout", ">".repeat(MAX_NESTING)));
+        assert_eq!(h.matches("<blockquote>").count(), MAX_NESTING);
+        assert!(h.trim_end().ends_with("<p>out</p>"), "{h}");
     }
 
     #[test]

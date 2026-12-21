@@ -1,7 +1,7 @@
 //! Members, your profile, invites and the About page.
 
 use super::layout;
-use super::{Ctx, Flash, MultiForm, Viewer, WebResult, go, go_error};
+use super::{Ctx, Flash, MultiForm, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go, go_error};
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
@@ -21,7 +21,10 @@ pub fn routes() -> Router<App> {
         .route("/away", post(away_set))
         .route("/away/back", post(away_back))
         .route("/away/dismiss", post(away_dismiss))
-        .route("/profile/avatar", post(avatar_upload))
+        .route(
+            "/profile/avatar",
+            post(avatar_upload).layer(allow_body(UPLOAD_LIMIT)),
+        )
         .route("/profile/avatar/remove", post(avatar_remove))
         .route("/profile/email", post(email_change))
         .route("/profile/sessions", post(sign_out_everywhere))

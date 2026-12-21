@@ -26,8 +26,20 @@ pub const COOKIE: &str = "slowpost_session";
 /// A visitor's language choice, for pages seen before signing in.
 pub const LANG_COOKIE: &str = "slowpost_lang";
 
-/// Big enough for a full-quality photo plus the form around it.
-const BODY_LIMIT: usize = 100 * 1024 * 1024;
+/// Ordinary forms. Some are open to visitors, and a body is held in memory
+/// while it arrives, so a stranger must not be able to send large ones.
+const FORM_LIMIT: usize = 64 * 1024;
+/// Signed-in forms with long texts: a post's preview, the settings.
+const TEXT_LIMIT: usize = 2 * 1024 * 1024;
+/// Signed-in forms that take an image: a full-quality photo plus the form
+/// around it.
+const UPLOAD_LIMIT: usize = 100 * 1024 * 1024;
+
+/// For routes whose handlers read the body only after `Viewer` or `Admin`
+/// has checked the session.
+fn allow_body(limit: usize) -> DefaultBodyLimit {
+    DefaultBodyLimit::max(limit)
+}
 
 pub fn router(app: App) -> Router {
     Router::new()
@@ -43,7 +55,7 @@ pub fn router(app: App) -> Router {
         .merge(passkeys::routes())
         .merge(themes::routes())
         .fallback(not_found)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(DefaultBodyLimit::max(FORM_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(

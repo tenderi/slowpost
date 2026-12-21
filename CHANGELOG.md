@@ -1,0 +1,47 @@
+# Changelog
+
+Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
+
+## 0.1.0 (2026-12-21)
+
+The first release.
+
+### Reading
+
+- Boards, threads and posts, in time order. Home shows what is new since your last visit, then says you're all caught up. A reading round leads from one unread thread to the next until the list you started with is done.
+- Long threads fold the posts you have already read.
+- Two layouts, chosen by each member: cards with the boards in a sidebar, or a classic forum with tables of threads and authors beside their posts.
+- Search over every delivered post and thread title, narrowed to a board or a member and sorted by best match or newest first. With no words, it lists everything someone wrote.
+- Mute a thread, or follow it to be emailed after each delivery.
+- Keyboard shortcuts for reading and writing (`?` lists them).
+- Themes: built-in presets and member-written themes in a small text format, which can be shared with the forum.
+- Finnish and English, with Finnish as the default.
+
+### Writing
+
+- Markdown with a side-by-side preview, quoting and drafts that save themselves.
+- Images are resized and stripped of location and other metadata, or kept at full quality per image. An image chosen without JavaScript is kept, not dropped.
+- Posts are delivered at once by default. An admin can switch to batches at fixed times of day; until its batch goes out, a post can still be edited or withdrawn. Without batches, each member can hold their own posts for 5, 10 or 30 minutes to get the same window.
+- Thread notes: the starter can pin a short "where we are" note and choose who sees it.
+- Reply to a post, or start a thread, by email.
+
+### Email
+
+- Sign in with an emailed link or a passkey; there are no passwords.
+- A daily or weekly digest of unread posts, and an email after each delivery in threads you follow. Threads you start, or also those you reply in, can be followed for you.
+- Away mode pauses all of it until a date and sums up what happened on Home when you're back. Digests and follow emails have one-click unsubscribe.
+
+### Members and admins
+
+- Invite-only, with invite links, optional quotas and the tree of who invited whom.
+- Members can export their posts as Markdown, change their address, sign out everywhere, and leave, optionally taking their posts with them.
+- Admins manage boards and settings.
+- Admins can suspend or remove members, change their role, delete other members' posts, and rename, move or close threads. These actions are written to a log that admins can read; changes to boards and settings are not.
+- Admins can export the whole forum and delete unused images.
+
+### Running it
+
+- One static binary, one SQLite file and one config file. `deploy/install.sh` installs it as a systemd service, and the [deployment guide](docs/DEPLOYMENT.md) covers HTTPS with Caddy.
+- Continuous backups with Litestream and nightly restic snapshots to S3. `deploy/restore.sh` runs a restore drill, or fails over to a new server. The scripts are tested with stand-ins for these tools, but a restore from a real bucket has not been tried yet: run a drill before you rely on it.
+- Optional deploy on merge, which snapshots the database and rolls back both the binary and the database if the new version isn't healthy within 30 seconds.
+- Security headers (a content security policy, and HSTS over HTTPS), cross-origin protection for forms, and a rate limit on sign-in emails.

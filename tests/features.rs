@@ -797,6 +797,39 @@ mod soft_key {
 }
 
 #[tokio::test]
+async fn a_passkey_removed_while_its_notice_is_sent_stays_removed() {
+    use slowpost::service::passkeys;
+    use slowpost::service::{Email, Mailer};
+    // A mail server so slow that the member removes the passkey from
+    // another tab before the notice has gone.
+    struct RemovesFirst(sqlx::SqlitePool);
+    #[async_trait::async_trait]
+    impl Mailer for RemovesFirst {
+        async fn send(&self, _: Email) -> anyhow::Result<()> {
+            sqlx::query("DELETE FROM passkeys").execute(&self.0).await?;
+            Ok(())
+        }
+    }
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let mut app = h.app.clone();
+    app.mailer = std::sync::Arc::new(RemovesFirst(app.db.clone()));
+    let ch = passkeys::register_options(&app, &anna, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ao) = soft_key::Key::new(8).create(&ch, "http://forum.test", "forum.test");
+    let pk = passkeys::register(&app, &anna, &cd, &ao, "Laptop", h.now())
+        .await
+        .unwrap();
+    assert_eq!(pk.name, "Laptop");
+    assert!(passkeys::list(&app, &anna).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn passkeys_register_and_sign_in() {
     use slowpost::domain::webauthn::b64;
     use slowpost::service::passkeys::{self, Assertion};

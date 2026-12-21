@@ -160,9 +160,12 @@ pub async fn register(
         name.chars().take(60).collect()
     };
     let cred = webauthn::b64(&cred_id);
-    let id: i64 = sqlx::query_scalar(
+    // The row itself comes back: the member may remove it from another tab
+    // while the notice below is being sent.
+    let pk: Passkey = sqlx::query_as(
         "INSERT INTO passkeys (member_id, credential_id, public_key, alg, sign_count, name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         RETURNING id, member_id, credential_id, public_key, alg, sign_count, name, created_at, last_used_at",
     )
     .bind(me.id)
     .bind(&cred)
@@ -179,12 +182,8 @@ pub async fn register(
         }
         e => e.into(),
     })?;
-    notify_added(app, me, &name).await;
-    Ok(list(app, me)
-        .await?
-        .into_iter()
-        .find(|p| p.id == id)
-        .expect("just inserted"))
+    notify_added(app, me, &pk.name).await;
+    Ok(pk)
 }
 
 /// Tells the member a passkey was added: someone with a stolen session

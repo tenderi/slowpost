@@ -6,6 +6,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Security
 
+- Asking for a sign-in link takes the same time and shows the same page whether or not the address belongs to a member, even when the mail server is slow or down. A failure to send is in the server log.
+- Changing your email address cancels every sign-in and address-change link you had open, so a link sent to the old mailbox no longer works.
+- An invite link sends at most 5 confirmation emails an hour, and so does a member changing their address.
 - Visitors who aren't signed in can no longer use up the server's memory by sending very large forms. Only signed-in members can send large requests, and only where a form takes a long text or an image.
 - A post made of thousands of nested quotes or lists no longer keeps the server busy for minutes each time someone opens it. Quotes and lists nested more than 20 deep are shown at the 20th level.
 - Passkeys with an oversized RSA exponent are refused.

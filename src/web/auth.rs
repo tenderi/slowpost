@@ -82,8 +82,16 @@ struct EmailForm {
 
 async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebResult {
     let site = site(&app).await;
-    match auth::request_login(&app, &f.email, app.now()).await {
-        Ok(()) => Ok(layout::bare_site(
+    match crate::domain::text::email(&f.email) {
+        Ok(email) => {
+            // In the background: sending takes a while and can fail, and
+            // either would tell a stranger that the address is a member's.
+            tokio::spawn(async move {
+                if let Err(e) = auth::request_login(&app, &email, app.now()).await {
+                    tracing::error!("sending a sign-in link failed: {e:#}");
+                }
+            });
+            Ok(layout::bare_site(
             t("Check your email"),
             &site,
             html! {
@@ -94,8 +102,9 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
                 }
             },
         )
-        .into_response()),
-        Err(AppError::Invalid(msg)) => Ok((
+        .into_response())
+        }
+        Err(msg) => Ok((
             axum::http::StatusCode::BAD_REQUEST,
             layout::bare_site(
                 t("Sign in"),
@@ -104,7 +113,6 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
             ),
         )
             .into_response()),
-        Err(e) => Err(e.into()),
     }
 }
 

@@ -380,6 +380,168 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
 }
 
 #[tokio::test]
+async fn a_new_address_cancels_links_sent_to_the_old_one() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let link = |h: &common::H| {
+        let text = h.mail.take().pop().unwrap().text;
+        let line = text.lines().find(|l| l.contains("http")).unwrap();
+        line.trim().rsplit('/').next().unwrap().to_string()
+    };
+    h.mail.take();
+    auth::request_login(&h.app, &anna.email, h.now())
+        .await
+        .unwrap();
+    let old_login = link(&h);
+    auth::request_email_change(&h.app, &anna, "other@example.org", h.now())
+        .await
+        .unwrap();
+    let other_change = link(&h);
+    auth::request_email_change(&h.app, &anna, "new@example.org", h.now())
+        .await
+        .unwrap();
+    let change = link(&h);
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    let admins = link(&h);
+
+    auth::confirm_email_change(&h.app, &change, h.now())
+        .await
+        .unwrap();
+    assert!(auth::redeem(&h.app, &old_login, h.now()).await.is_err());
+    assert!(
+        auth::confirm_email_change(&h.app, &other_change, h.now())
+            .await
+            .is_err()
+    );
+    let m = members::get(&h.app, anna.id).await.unwrap();
+    assert_eq!(m.email, "new@example.org");
+    // Someone else's link still works.
+    assert!(auth::redeem(&h.app, &admins, h.now()).await.is_ok());
+}
+
+#[tokio::test]
+async fn confirmation_emails_are_limited() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (_, invite) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    for i in 0..auth::LOGIN_RATE_MAX + 2 {
+        let to = format!("p{i}@example.org");
+        let join = auth::start_join(&h.app, &invite, &to, "P", h.now()).await;
+        let change = auth::request_email_change(&h.app, &admin, &to, h.now()).await;
+        assert_eq!(join.is_ok(), i < auth::LOGIN_RATE_MAX);
+        assert_eq!(change.is_ok(), i < auth::LOGIN_RATE_MAX);
+    }
+    assert_eq!(h.mail.take().len() as i64, 2 * auth::LOGIN_RATE_MAX);
+    h.advance(Duration::minutes(61));
+    auth::start_join(&h.app, &invite, "p@example.org", "P", h.now())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn address_changes_and_sign_in_links_do_not_race() {
+    let token = |text: &str| {
+        let line = text.lines().find(|l| l.contains("http")).unwrap();
+        line.trim().rsplit('/').next().unwrap().to_string()
+    };
+    // Start the sign-in request at different points of the change.
+    for delay in 0..10 {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        h.mail.take();
+        for to in ["one@example.org", "two@example.org"] {
+            auth::request_email_change(&h.app, &anna, to, h.now())
+                .await
+                .unwrap();
+        }
+        let changes: Vec<String> = h.mail.take().iter().map(|m| token(&m.text)).collect();
+        let login = async {
+            for _ in 0..delay {
+                slowpost::service::settings::load(&h.app).await.unwrap();
+            }
+            auth::request_login(&h.app, &anna.email, h.now()).await
+        };
+        let (a, b, l) = tokio::join!(
+            auth::confirm_email_change(&h.app, &changes[0], h.now()),
+            auth::confirm_email_change(&h.app, &changes[1], h.now()),
+            login,
+        );
+        l.unwrap();
+        assert!(a.is_ok() != b.is_ok(), "exactly one change wins");
+        for m in h.mail.take() {
+            if m.to == anna.email && m.text.contains("/login/") {
+                let r = auth::redeem(&h.app, &token(&m.text), h.now()).await;
+                assert!(r.is_err(), "a link to the old mailbox works");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_last_place_in_an_hour_goes_to_one_request() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (_, invite) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::minutes(61));
+    h.mail.take();
+    for i in 0..auth::LOGIN_RATE_MAX - 1 {
+        let to = format!("p{i}@example.org");
+        auth::start_join(&h.app, &invite, &to, "P", h.now())
+            .await
+            .unwrap();
+        auth::request_email_change(&h.app, &admin, &to, h.now())
+            .await
+            .unwrap();
+        auth::request_login(&h.app, &admin.email, h.now())
+            .await
+            .unwrap();
+    }
+    h.mail.take();
+    let now = h.now();
+    let (a, b) = tokio::join!(
+        auth::start_join(&h.app, &invite, "a@example.org", "A", now),
+        auth::start_join(&h.app, &invite, "b@example.org", "B", now),
+    );
+    assert!(a.is_ok() != b.is_ok());
+    let (a, b) = tokio::join!(
+        auth::request_email_change(&h.app, &admin, "a@example.org", now),
+        auth::request_email_change(&h.app, &admin, "b@example.org", now),
+    );
+    assert!(a.is_ok() != b.is_ok());
+    h.mail.take();
+    let (a, b) = tokio::join!(
+        auth::request_login(&h.app, &admin.email, now),
+        auth::request_login(&h.app, &admin.email, now),
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(h.mail.take().len(), 1);
+
+    // The links expire after 20 minutes, but still count for the hour.
+    h.advance(Duration::minutes(21));
+    auth::cleanup(&h.app, h.now()).await.unwrap();
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take().len(), 0);
+    h.advance(Duration::minutes(40));
+    auth::cleanup(&h.app, h.now()).await.unwrap();
+    auth::request_login(&h.app, &admin.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take().len(), 1);
+}
+
+#[tokio::test]
 async fn sign_out_everywhere_and_leaving() {
     let h = h().await;
     let admin = h.admin().await;

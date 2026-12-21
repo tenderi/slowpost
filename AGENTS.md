@@ -75,6 +75,7 @@ Keep the docs true as you change things. Update them in the same commit:
 
 - `README.md`: features and commands.
 - `docs/DESIGN.md`: add a bullet to "Decisions" for any choice someone might later question, and tick or add items under "Scope".
+- `CHANGELOG.md`: what members, admins or operators will notice, under the next version. A release's notes are its section, so a tag without one fails.
 - `docs/DEPLOYMENT.md` and `config.example.toml`: anything an operator sees or sets.
 
 ## Working alongside other agents

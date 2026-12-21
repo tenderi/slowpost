@@ -25,7 +25,7 @@ jobs:
         run: |
           mkdir -p dist/slowpost
           cp target/x86_64-unknown-linux-musl/release/slowpost dist/slowpost/
-          cp -r deploy config.example.toml README.md LICENSE dist/slowpost/
+          cp -r deploy config.example.toml README.md CHANGELOG.md LICENSE dist/slowpost/
           mkdir -p dist/slowpost/docs && cp docs/*.md dist/slowpost/docs/
           tar -C dist -czf slowpost-x86_64-linux.tar.gz slowpost
       - uses: actions/upload-artifact@v7
@@ -36,4 +36,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --generate-notes || gh release upload "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --clobber
+        run: |
+          # The notes are this version's section of the changelog.
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on=($2==v); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+          gh release create "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --title "Slowpost ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" slowpost-x86_64-linux.tar.gz --clobber

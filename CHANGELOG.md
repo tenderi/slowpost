@@ -2,6 +2,13 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
+## Unreleased
+
+### Security
+
+- The systemd unit filters system calls and hides other processes, and the files Slowpost writes are readable only by its own user and group. Upgrading the binary doesn't change the unit: run `deploy/install.sh` again, or copy `deploy/slowpost.service` to `/etc/systemd/system/`, then `systemctl daemon-reload && systemctl restart slowpost`.
+- The deployment guide recommends Caddy's own package repository on Ubuntu, whose packaged Caddy is years old.
+
 ## 0.1.0 (2026-12-21)
 
 The first release.

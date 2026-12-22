@@ -17,7 +17,38 @@ pub enum Target<'a> {
 }
 
 fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+}
+
+/// Footnote ids must be unique on a page that shows many posts, so each
+/// post's ids start with a hash of its text. Two posts with the same text
+/// share ids, and their footnotes are the same too.
+fn footnote_key(md: &str) -> String {
+    // FNV-1a: stable across builds and platforms, unlike std's hasher.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in md.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:08x}", h as u32)
+}
+
+/// `fn-1a2b3c4d-3` or `fnref-1a2b3c4d-3`: the only ids a post may carry.
+fn is_footnote_id(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("fn-").or_else(|| v.strip_prefix("fnref-")) else {
+        return false;
+    };
+    let Some((key, n)) = rest.split_once('-') else {
+        return false;
+    };
+    key.len() == 8
+        && key.bytes().all(|b| b.is_ascii_hexdigit())
+        && !n.is_empty()
+        && n.len() <= 4
+        && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `/uploads/123` → `Some(123)`.
@@ -71,13 +102,23 @@ fn escape(s: &str) -> String {
 const MAX_NESTING: usize = 20;
 
 /// Rewrites the event stream: raw HTML becomes text, images become our own
-/// markup (or text, if they point anywhere but an upload), and nesting stops
-/// at `MAX_NESTING`.
+/// markup (or text, if they point anywhere but an upload), nesting stops at
+/// `MAX_NESTING`, and footnotes are numbered in order of first use and
+/// gathered at the end.
 fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
-    let mut out = Vec::new();
+    let mut main = Vec::new();
+    // Footnote numbers by label, and each definition's events by label.
+    let mut numbers: Vec<String> = Vec::new();
+    let mut defs: Vec<(String, Vec<Event<'a>>)> = Vec::new();
+    let mut in_def: Option<(String, Vec<Event<'a>>)> = None;
+    let key = footnote_key(md);
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     for ev in Parser::new_ext(md, options()) {
+        let out = match in_def.as_mut() {
+            Some((_, events)) => events,
+            None => &mut main,
+        };
         if let Some((_, alt)) = image.as_mut() {
             match ev {
                 Event::End(TagEnd::Image) => {
@@ -110,10 +151,62 @@ fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
                 image = Some((dest_url.to_string(), String::new()));
             }
             Event::Html(h) | Event::InlineHtml(h) => out.push(Event::Text(h)),
+            Event::FootnoteReference(label) => {
+                let n = match numbers.iter().position(|l| *l == *label) {
+                    Some(i) => i + 1,
+                    None => {
+                        numbers.push(label.to_string());
+                        numbers.len()
+                    }
+                };
+                out.push(Event::InlineHtml(CowStr::from(match target {
+                    Target::Web => format!(
+                        "<sup class=\"fn-ref\"><a href=\"#fn-{key}-{n}\" id=\"fnref-{key}-{n}\">{n}</a></sup>"
+                    ),
+                    Target::Email { .. } => format!("<sup>[{n}]</sup>"),
+                })));
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                // A definition inside another is kept where it is.
+                if in_def.is_none() {
+                    in_def = Some((label.to_string(), Vec::new()));
+                }
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                if let Some(d) = in_def.take() {
+                    defs.push(d);
+                }
+            }
             other => out.push(other),
         }
     }
-    out
+    if let Some(d) = in_def.take() {
+        defs.push(d);
+    }
+    // Only footnotes the text refers to, in the order it first does.
+    if !numbers.is_empty() {
+        main.push(Event::Html(CowStr::from("<div class=\"footnotes\"><ol>\n")));
+        for (i, label) in numbers.iter().enumerate() {
+            let n = i + 1;
+            let Some(pos) = defs.iter().position(|(l, _)| l == label) else {
+                continue;
+            };
+            let (_, events) = defs.swap_remove(pos);
+            main.push(Event::Html(CowStr::from(match target {
+                Target::Web => format!("<li id=\"fn-{key}-{n}\">"),
+                Target::Email { .. } => "<li>".to_string(),
+            })));
+            main.extend(events);
+            if target == Target::Web {
+                main.push(Event::Html(CowStr::from(format!(
+                    "<a href=\"#fnref-{key}-{n}\" class=\"fn-back\" aria-label=\"↩\">↩</a>"
+                ))));
+            }
+            main.push(Event::Html(CowStr::from("</li>\n")));
+        }
+        main.push(Event::Html(CowStr::from("</ol></div>\n")));
+    }
+    main
 }
 
 fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>) -> Event<'a> {
@@ -144,13 +237,19 @@ fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>) -> Event<'a> {
 static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut b = ammonia::Builder::default();
     b.link_rel(Some("noopener noreferrer nofollow"))
-        .add_tag_attributes("a", &["class"])
+        .add_tag_attributes("a", &["class", "id"])
+        .add_tag_attributes("li", &["id"])
+        .add_tag_attributes("sup", &["class"])
+        .add_tag_attributes("div", &["class"])
         .add_tag_attributes("img", &["loading"])
         .add_tag_attributes("input", &["type", "checked", "disabled"])
         .add_tags(&["input"])
         .attribute_filter(|el, attr, value| {
             let refused = (el == "img" && attr == "src" && !value.starts_with("/uploads/"))
-                || (el == "a" && attr == "class" && value != "img");
+                || (el == "a" && attr == "class" && value != "img" && value != "fn-back")
+                || (attr == "id" && !is_footnote_id(value))
+                || (el == "sup" && attr == "class" && value != "fn-ref")
+                || (el == "div" && attr == "class" && value != "footnotes");
             if refused { None } else { Some(value.into()) }
         });
     b
@@ -188,6 +287,11 @@ pub fn plain_text(md: &str) -> String {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
             ) => out.push(' '),
             Event::Start(Tag::Image { .. }) => out.push_str("[image] "),
+            Event::FootnoteReference(label) => {
+                out.push('[');
+                out.push_str(&label);
+                out.push(']');
+            }
             _ => {}
         }
     }
@@ -231,6 +335,80 @@ mod tests {
 
     fn web(md: &str) -> String {
         render(md, Target::Web)
+    }
+
+    #[test]
+    fn footnotes_are_numbered_and_linked_within_their_post() {
+        let md = "Sauna[^heat] then lake[^cold], then sauna again[^heat].\n\n[^cold]: About 4 °C.\n[^heat]: Hot, **very**.\n[^unused]: Never shown.\n";
+        let h = web(md);
+        let key = footnote_key(md);
+        // Numbered by first use, whatever the labels or definition order.
+        assert!(
+            h.contains(&format!(
+                "<sup class=\"fn-ref\"><a href=\"#fn-{key}-1\" id=\"fnref-{key}-1\""
+            )),
+            "{h}"
+        );
+        assert!(h.contains(&format!("href=\"#fn-{key}-2\"")), "{h}");
+        assert_eq!(
+            h.matches(&format!("href=\"#fn-{key}-1\"")).count(),
+            2,
+            "{h}"
+        );
+        let list = &h[h.find("<div class=\"footnotes\">").expect("a list")..];
+        let hot = list.find("Hot, <strong>very</strong>.").unwrap();
+        let cold = list.find("About 4 °C.").unwrap();
+        assert!(hot < cold, "{list}");
+        assert!(list.contains(&format!("<li id=\"fn-{key}-1\">")));
+        assert!(list.contains(&format!("href=\"#fnref-{key}-2\"")), "{list}");
+        assert!(!h.contains("Never shown"));
+        assert!(!h.contains("[^"), "{h}");
+        // Another post's footnote 1 has another id.
+        let other = web("Elsewhere[^a].\n\n[^a]: Note.\n");
+        assert!(!other.contains(&format!("fn-{key}-1")));
+        assert!(other.contains("id=\"fnref-"));
+    }
+
+    #[test]
+    fn footnotes_in_email_and_text_have_no_page_links() {
+        let md = "Lake[^c].\n\n[^c]: Cold.\n";
+        let mail = render(
+            md,
+            Target::Email {
+                base_url: "https://forum.test",
+            },
+        );
+        assert!(mail.contains("<sup>[1]</sup>"), "{mail}");
+        assert!(mail.contains("<li>"), "{mail}");
+        assert!(mail.contains("Cold."));
+        assert!(!mail.contains("#fn"), "{mail}");
+        assert!(!mail.contains("id="), "{mail}");
+        assert_eq!(plain_text(md), "Lake[c]. Cold.");
+    }
+
+    #[test]
+    fn a_post_cannot_make_its_own_ids_or_classes() {
+        // Raw HTML is text already; the sanitiser refuses anything that
+        // isn't footnote markup even if it got through.
+        for (el, attr, value) in [
+            ("a", "id", "login"),
+            ("li", "id", "fn-zzzzzzzz-1"),
+            ("li", "id", "fn-1a2b3c4d-1x"),
+            ("sup", "class", "danger"),
+            ("div", "class", "caught-up"),
+            ("a", "class", "button"),
+            ("p", "id", "fn-1a2b3c4d-1"),
+        ] {
+            let raw = format!("<{el} {attr}=\"{value}\">x</{el}>");
+            let clean = WEB_CLEANER.clean(&raw).to_string();
+            assert!(!clean.contains(value), "{raw} → {clean}");
+        }
+        let ok = WEB_CLEANER
+            .clean("<li id=\"fn-1a2b3c4d-12\">x</li>")
+            .to_string();
+        assert!(ok.contains("id=\"fn-1a2b3c4d-12\""), "{ok}");
+        // An undefined reference stays as typed.
+        assert!(web("See[^nope].").contains("[^nope]"));
     }
 
     #[test]

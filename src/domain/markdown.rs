@@ -23,32 +23,36 @@ fn options() -> Options {
         | Options::ENABLE_FOOTNOTES
 }
 
-/// Footnote ids must be unique on a page that shows many posts, so each
-/// post's ids start with a hash of its text. Two posts with the same text
-/// share ids, and their footnotes are the same too.
-fn footnote_key(md: &str) -> String {
+/// Footnote ids must be unique on a page that shows many posts. A post is
+/// rendered with its own scope (`p` and its id); text without one, such as
+/// a preview, uses `h` and a hash of the text.
+fn hash_scope(md: &str) -> String {
     // FNV-1a: stable across builds and platforms, unlike std's hasher.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in md.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("{:08x}", h as u32)
+    format!("h{:08x}", h as u32)
 }
 
-/// `fn-1a2b3c4d-3` or `fnref-1a2b3c4d-3`: the only ids a post may carry.
+/// A scope is a letter and up to 19 digits or hex digits.
+fn is_scope(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some('a'..='z'))
+        && (2..=20).contains(&s.len())
+        && c.all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+/// `fn-p12-3` or `fnref-p12-3`: the only ids a post may carry.
 fn is_footnote_id(v: &str) -> bool {
     let Some(rest) = v.strip_prefix("fn-").or_else(|| v.strip_prefix("fnref-")) else {
         return false;
     };
-    let Some((key, n)) = rest.split_once('-') else {
+    let Some((scope, n)) = rest.rsplit_once('-') else {
         return false;
     };
-    key.len() == 8
-        && key.bytes().all(|b| b.is_ascii_hexdigit())
-        && !n.is_empty()
-        && n.len() <= 4
-        && n.bytes().all(|b| b.is_ascii_digit())
+    is_scope(scope) && !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `/uploads/123` → `Some(123)`.
@@ -103,15 +107,12 @@ const MAX_NESTING: usize = 20;
 
 /// Rewrites the event stream: raw HTML becomes text, images become our own
 /// markup (or text, if they point anywhere but an upload), nesting stops at
-/// `MAX_NESTING`, and footnotes are numbered in order of first use and
-/// gathered at the end.
-fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
+/// `MAX_NESTING`, and footnotes are numbered and gathered at the end.
+fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>> {
     let mut main = Vec::new();
-    // Footnote numbers by label, and each definition's events by label.
-    let mut numbers: Vec<String> = Vec::new();
+    // Each definition's events by label, references inside them untouched.
     let mut defs: Vec<(String, Vec<Event<'a>>)> = Vec::new();
     let mut in_def: Option<(String, Vec<Event<'a>>)> = None;
-    let key = footnote_key(md);
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     for ev in Parser::new_ext(md, options()) {
@@ -151,21 +152,6 @@ fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
                 image = Some((dest_url.to_string(), String::new()));
             }
             Event::Html(h) | Event::InlineHtml(h) => out.push(Event::Text(h)),
-            Event::FootnoteReference(label) => {
-                let n = match numbers.iter().position(|l| *l == *label) {
-                    Some(i) => i + 1,
-                    None => {
-                        numbers.push(label.to_string());
-                        numbers.len()
-                    }
-                };
-                out.push(Event::InlineHtml(CowStr::from(match target {
-                    Target::Web => format!(
-                        "<sup class=\"fn-ref\"><a href=\"#fn-{key}-{n}\" id=\"fnref-{key}-{n}\">{n}</a></sup>"
-                    ),
-                    Target::Email { .. } => format!("<sup>[{n}]</sup>"),
-                })));
-            }
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
@@ -183,23 +169,82 @@ fn transform<'a>(md: &'a str, target: Target<'_>) -> Vec<Event<'a>> {
     if let Some(d) = in_def.take() {
         defs.push(d);
     }
-    // Only footnotes the text refers to, in the order it first does.
+
+    // Number the footnotes the text refers to, in order of first use, then
+    // those their notes refer to, each once. A note nothing reaches is
+    // dropped, along with whatever it refers to.
+    let refs = |events: &[Event<'_>]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::FootnoteReference(l) => Some(l.to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut numbers: Vec<String> = Vec::new();
+    let add = |numbers: &mut Vec<String>, l: String| {
+        if !numbers.contains(&l) {
+            numbers.push(l);
+        }
+    };
+    for l in refs(&main) {
+        add(&mut numbers, l);
+    }
+    let mut i = 0;
+    while i < numbers.len() {
+        if let Some((_, events)) = defs.iter().find(|(l, _)| *l == numbers[i]) {
+            for l in refs(events) {
+                add(&mut numbers, l);
+            }
+        }
+        i += 1;
+    }
+
+    // References become numbered links; only a footnote's first reference
+    // carries the id its backlink leads to.
+    let mut linked: Vec<usize> = Vec::new();
+    let mut render_refs = |events: Vec<Event<'a>>| -> Vec<Event<'a>> {
+        events
+            .into_iter()
+            .map(|e| match e {
+                Event::FootnoteReference(l) => {
+                    let n = numbers.iter().position(|x| **x == *l).map_or(0, |i| i + 1);
+                    Event::InlineHtml(CowStr::from(match target {
+                        Target::Web if !linked.contains(&n) => {
+                            linked.push(n);
+                            format!(
+                                "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\" id=\"fnref-{scope}-{n}\">{n}</a></sup>"
+                            )
+                        }
+                        Target::Web => format!(
+                            "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\">{n}</a></sup>"
+                        ),
+                        Target::Email { .. } => format!("<sup>[{n}]</sup>"),
+                    }))
+                }
+                other => other,
+            })
+            .collect()
+    };
+    let mut main = render_refs(main);
     if !numbers.is_empty() {
         main.push(Event::Html(CowStr::from("<div class=\"footnotes\"><ol>\n")));
         for (i, label) in numbers.iter().enumerate() {
             let n = i + 1;
-            let Some(pos) = defs.iter().position(|(l, _)| l == label) else {
-                continue;
-            };
-            let (_, events) = defs.swap_remove(pos);
+            let events = defs
+                .iter()
+                .position(|(l, _)| l == label)
+                .map(|pos| defs.swap_remove(pos).1)
+                .unwrap_or_default();
             main.push(Event::Html(CowStr::from(match target {
-                Target::Web => format!("<li id=\"fn-{key}-{n}\">"),
+                Target::Web => format!("<li id=\"fn-{scope}-{n}\">"),
                 Target::Email { .. } => "<li>".to_string(),
             })));
-            main.extend(events);
+            main.extend(render_refs(events));
             if target == Target::Web {
                 main.push(Event::Html(CowStr::from(format!(
-                    "<a href=\"#fnref-{key}-{n}\" class=\"fn-back\" aria-label=\"↩\">↩</a>"
+                    "<a href=\"#fnref-{scope}-{n}\" class=\"fn-back\" aria-label=\"↩\">↩</a>"
                 ))));
             }
             main.push(Event::Html(CowStr::from("</li>\n")));
@@ -255,10 +300,22 @@ static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     b
 });
 
-/// Renders a post body to safe HTML.
+/// Renders text to safe HTML. Footnote ids are scoped by a hash of the
+/// text; use `render_in` for posts, which have a scope of their own.
 pub fn render(md: &str, target: Target<'_>) -> String {
+    render_in(md, target, &hash_scope(md))
+}
+
+/// Renders a post body to safe HTML, with footnote ids scoped by `scope`
+/// (a letter and digits, such as `p12`), unique on the page.
+pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
+    let scope = if is_scope(scope) {
+        scope.to_string()
+    } else {
+        hash_scope(md)
+    };
     let mut raw = String::with_capacity(md.len() * 3 / 2);
-    html::push_html(&mut raw, transform(md, target).into_iter());
+    html::push_html(&mut raw, transform(md, target, &scope).into_iter());
     match target {
         Target::Web => WEB_CLEANER.clean(&raw).to_string(),
         Target::Email { base_url } => {
@@ -341,7 +398,7 @@ mod tests {
     fn footnotes_are_numbered_and_linked_within_their_post() {
         let md = "Sauna[^heat] then lake[^cold], then sauna again[^heat].\n\n[^cold]: About 4 °C.\n[^heat]: Hot, **very**.\n[^unused]: Never shown.\n";
         let h = web(md);
-        let key = footnote_key(md);
+        let key = hash_scope(md);
         // Numbered by first use, whatever the labels or definition order.
         assert!(
             h.contains(&format!(
@@ -387,26 +444,82 @@ mod tests {
     }
 
     #[test]
+    fn identical_posts_on_one_page_keep_their_footnotes_apart() {
+        let md = "Sauna[^h] and again[^h].\n\n[^h]: Hot.\n";
+        let (one, two) = (
+            render_in(md, Target::Web, "p1"),
+            render_in(md, Target::Web, "p2"),
+        );
+        let page = format!("{one}{two}");
+        for (scope, own) in [("p1", &one), ("p2", &two)] {
+            for id in [format!("fn-{scope}-1"), format!("fnref-{scope}-1")] {
+                // Each target exists exactly once on the page, in its own post.
+                assert_eq!(
+                    page.matches(&format!("id=\"{id}\"")).count(),
+                    1,
+                    "{id}: {page}"
+                );
+                assert!(own.contains(&format!("id=\"{id}\"")));
+                assert!(own.contains(&format!("href=\"#{id}\"")));
+            }
+            // Both references link to the note; only the first is a target.
+            assert_eq!(
+                own.matches(&format!("href=\"#fn-{scope}-1\"")).count(),
+                2,
+                "{own}"
+            );
+        }
+        // A scope that isn't one falls back to the text's hash.
+        assert!(render_in(md, Target::Web, "x\"y").contains(&format!("fn-{}-1", hash_scope(md))));
+    }
+
+    #[test]
+    fn notes_reached_only_from_unused_notes_stay_hidden() {
+        let md = "Text[^a]\n\n[^a]: Visible\n[^unused]: Hidden[^b]\n[^b]: Should stay hidden\n";
+        let mail = render(
+            md,
+            Target::Email {
+                base_url: "https://forum.test",
+            },
+        );
+        for h in [web(md), mail] {
+            assert!(h.contains("Visible"), "{h}");
+            assert!(!h.contains("Hidden"), "{h}");
+            assert!(!h.contains("Should stay hidden"), "{h}");
+            assert_eq!(h.matches("<li").count(), 1, "{h}");
+        }
+        // A note a used note refers to is shown, numbered after it, once.
+        let chain = "One[^a].\n\n[^a]: See also[^b].\n[^b]: Deeper[^a].\n";
+        let h = web(chain);
+        assert_eq!(h.matches("<li").count(), 2, "{h}");
+        assert!(h.find("See also").unwrap() < h.find("Deeper").unwrap());
+    }
+
+    #[test]
     fn a_post_cannot_make_its_own_ids_or_classes() {
         // Raw HTML is text already; the sanitiser refuses anything that
         // isn't footnote markup even if it got through.
         for (el, attr, value) in [
             ("a", "id", "login"),
             ("li", "id", "fn-zzzzzzzz-1"),
-            ("li", "id", "fn-1a2b3c4d-1x"),
+            ("li", "id", "fn-p12-1x"),
+            ("li", "id", "fn-P12-1"),
+            ("li", "id", "fn--1"),
             ("sup", "class", "danger"),
             ("div", "class", "caught-up"),
             ("a", "class", "button"),
-            ("p", "id", "fn-1a2b3c4d-1"),
+            ("p", "id", "fn-p1-1"),
         ] {
             let raw = format!("<{el} {attr}=\"{value}\">x</{el}>");
             let clean = WEB_CLEANER.clean(&raw).to_string();
             assert!(!clean.contains(value), "{raw} → {clean}");
         }
-        let ok = WEB_CLEANER
-            .clean("<li id=\"fn-1a2b3c4d-12\">x</li>")
-            .to_string();
-        assert!(ok.contains("id=\"fn-1a2b3c4d-12\""), "{ok}");
+        for good in ["fn-p12-3", "fnref-h1a2b3c4d-12", "fn-n7-1"] {
+            let ok = WEB_CLEANER
+                .clean(&format!("<li id=\"{good}\">x</li>"))
+                .to_string();
+            assert!(ok.contains(&format!("id=\"{good}\"")), "{ok}");
+        }
         // An undefined reference stays as typed.
         assert!(web("See[^nope].").contains("[^nope]"));
     }

@@ -41,8 +41,9 @@ days, L a week or more, or a new dependency.
 - **1. Private bookmarks.** One bookmark per member, "continue here later", already
   deferred in [the reading changes](DESIGN.md#proposed-reading-changes). It
   handles interruptions without bending read marks. *Size S.*
-- **4. Print view.** A clean, single-column page for a whole thread, for people
-  who like to read long discussions on paper or save them as PDF. *Size S.*
+- **4. Print view.** A clean, single-column page for a whole thread, for
+  people who like to read long discussions on paper or save them as PDF.
+  *Built (December 2026).*
 - **5. Annual book.** A keepsake of the forum's year as EPUB or PDF.
   *Changed in review:* first make one by hand from the admin's Markdown
   export, filtered to the year and typeset outside Slowpost. The export also

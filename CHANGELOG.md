@@ -2,6 +2,12 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
+## Unreleased
+
+### Added
+
+- A print view for every thread ("Print view" under the title): the whole conversation in one column, with full dates and no buttons, for paper or a PDF. Opening it doesn't mark anything read.
+
 ## 0.2.0 (2026-12-22)
 
 A security release: fixes from a review of the code, the deployment and the server. Upgrading is a binary swap, with no new migrations. To get the tighter systemd sandbox, also install the new unit, as the systemd item below explains.

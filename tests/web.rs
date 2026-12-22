@@ -2779,3 +2779,70 @@ async fn bulk_read_takes_a_list_longer_than_an_ordinary_form() {
     assert!(r.location().starts_with("/?notice="), "{}", r.location());
     assert_eq!(marks().await, n);
 }
+
+#[tokio::test]
+async fn the_print_view_shows_the_whole_thread_and_marks_nothing_read() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, first) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+    for i in 1..25 {
+        h.advance(chrono::Duration::minutes(1));
+        posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+    }
+    posts::delete(&h.app, &admin, first.id).await.unwrap();
+    let a = sign_in(&h, &anna).await;
+    let print = format!("/t/{}/print", thread.id);
+
+    let r = send(&h, get(&print, Some(&a))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let page = r.body;
+    assert!(page.contains("<h1>Camping</h1>"));
+    assert!(page.contains("Trips"));
+    // Every post, in order; the deleted one as its placeholder.
+    assert!(page.contains("A post by Admin was deleted."), "{page}");
+    let mut last = 0;
+    for i in 1..25 {
+        let at = page
+            .find(&format!("<p>Post {i}</p>"))
+            .unwrap_or_else(|| panic!("post {i}"));
+        assert!(at > last, "post {i} out of order");
+        last = at;
+    }
+    assert!(!page.contains("<details"), "nothing folded");
+    // Dates carry the year, even this year's.
+    let year = h.now().format("%Y").to_string();
+    assert!(page.contains(&year), "{page}");
+    // Paper needs no navigation, actions, theme or script.
+    for absent in ["Quote", "Reply", "<nav", "<script", "/theme/", "Bookmark"] {
+        assert!(!page.contains(absent), "{absent}");
+    }
+
+    // Printing is not reading: the thread is still unread for Anna.
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(
+        home.contains("Camping") && !home.contains("You're all caught up."),
+        "{home}"
+    );
+    // The thread page links to it.
+    let thread_page = send(&h, get(&format!("/t/{}", thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(thread_page.contains(&format!("href=\"{print}\"")));
+
+    // A thread that isn't delivered yet can't be printed, even by its author.
+    let (draft, _) = posts::new_thread(&h.app, &anna, board.id, "Mine", "Draft", false, h.now())
+        .await
+        .unwrap();
+    let r = send(&h, get(&format!("/t/{}/print", draft.id), Some(&a))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // And not without signing in.
+    let r = send(&h, get(&print, None)).await;
+    assert_ne!(r.status, StatusCode::OK);
+}

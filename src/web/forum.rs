@@ -41,6 +41,7 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
         .route("/t/{id}/lock", post(thread_lock))
+        .route("/t/{id}/print", get(thread_print))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
         .route(
@@ -574,6 +575,9 @@ async fn thread(
             h1.grow { (tp.thread.title) }
             @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
         }
+        @if tp.thread.is_delivered() {
+            p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
+        }
         (note_box(tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
@@ -642,6 +646,48 @@ async fn thread(
         }
     };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
+}
+
+/// The whole thread in one column, for paper or a PDF. Opening it marks
+/// nothing read.
+async fn thread_print(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let (thread, board, posts) = posts::thread_for_print(&app, &cx.me, id).await?;
+    let tz = cx.tz();
+    // Paper outlives "this year": every date carries its year.
+    let date = |at: &str| {
+        let d = crate::db::parse_ts(at);
+        layout::when(d, d + chrono::Duration::days(400), tz)
+    };
+    let site = cx.settings.instance_name.clone();
+    let body = html! {
+        main.print {
+            p.back { a href={"/t/" (thread.id)} { (t("Back to the thread")) } }
+            header {
+                p.small.muted { (site) " · " (board.name) }
+                h1 { (thread.title) }
+            }
+            @for v in &posts {
+                @if v.post.status == "deleted" {
+                    article.post.deleted { p.muted { (tf("A post by {} was deleted.", &[&v.author_name])) } }
+                } @else {
+                    article.post {
+                        header {
+                            b.author { (v.author_name) }
+                            @if let Some(at) = v.post.delivered_at.as_deref() { " · " span.muted { (date(at)) } }
+                            @if v.post.edited_at.is_some() { " · " span.muted { (t("edited")) } }
+                        }
+                        div.body lang=(crate::i18n::content().code()) { (layout::render_body(&v.post.body_md)) }
+                    }
+                }
+            }
+        }
+    };
+    Ok(layout::print_page(&thread.title, &site, body).into_response())
 }
 
 /// The end of a thread in a reading round: on to the next unread thread up

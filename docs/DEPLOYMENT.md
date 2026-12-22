@@ -13,13 +13,22 @@ The reference server is the smallest UpCloud plan (1 core, 1 GB RAM, 10 GB disk)
 
 ## 1. Install the forum
 
-Download the release archive (`slowpost-x86_64-linux.tar.gz`) from the project's Releases page to the server, then:
+Download the release archive (`slowpost-x86_64-linux.tar.gz`) and `SHA256SUMS` from the project's Releases page to the server. Check that the archive arrived intact, then unpack it:
 
 ```sh
+sha256sum -c SHA256SUMS
 tar xzf slowpost-x86_64-linux.tar.gz
 cd slowpost
 ./deploy/install.sh ./slowpost forum.example.org
 ```
+
+Each release from 0.3.0 on also carries a signed build attestation: a statement, signed through GitHub and Sigstore, that the archive was built by this repository's release workflow from the tagged commit. To check it, on any machine with the GitHub CLI:
+
+```sh
+gh attestation verify slowpost-x86_64-linux.tar.gz --repo tenderi/slowpost
+```
+
+The checksum only shows the download wasn't damaged; the attestation shows who built it.
 
 The script creates a `slowpost` system user and installs the binary to `/usr/local/bin/slowpost`. It writes `/var/lib/slowpost/config.toml` from the example, and starts the `slowpost` systemd service, which listens on `127.0.0.1:8080`.
 

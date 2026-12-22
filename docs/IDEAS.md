@@ -149,8 +149,9 @@ days, L a week or more, or a new dependency.
   `deploy/receive.sh`: snapshot the database first, and on a failed start
   restore the snapshot and the old binary together. Test a migration that
   succeeds followed by a start that fails. *Size M.*
-- **43. Signed releases.** Publish checksums and a signature with each release.
-  *Size S.*
+- **43. Signed releases.** Publish checksums and a signature with each
+  release. *Built (December 2026)* as `SHA256SUMS` and a GitHub build
+  attestation.
 - **44. ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
 ## Access
 

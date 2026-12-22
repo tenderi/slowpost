@@ -2350,3 +2350,104 @@ async fn leaving_or_being_removed_drops_the_bookmark() {
     assert_eq!(count().await, 0);
     posts::get_thread(&h.app, post.thread_id).await.unwrap();
 }
+
+#[tokio::test]
+async fn an_unused_invite_is_reminded_once_a_day_before_it_expires() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    let before = h.mail.sent.lock().unwrap().len();
+    // Nearly six days on: more than a day left, nothing yet.
+    h.advance(Duration::days(6) - Duration::minutes(5));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        0
+    );
+    h.advance(Duration::minutes(10));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        1
+    );
+    {
+        let sent = h.mail.sent.lock().unwrap();
+        assert_eq!(sent.len(), before + 1);
+        let e = sent.last().unwrap();
+        assert_eq!(e.to, anna.email);
+        assert!(e.subject.contains("expires soon"), "{}", e.subject);
+        assert!(e.text.contains("The invite you made on"), "{}", e.text);
+        assert!(e.text.contains("http://forum.test/invites"), "{}", e.text);
+    }
+    // Once only, through the rest of its life and after it.
+    for _ in 0..3 {
+        h.advance(Duration::hours(12));
+        assert_eq!(
+            auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+            0
+        );
+    }
+    assert_eq!(h.mail.sent.lock().unwrap().len(), before + 1);
+}
+
+#[tokio::test]
+async fn invite_reminders_skip_used_revoked_and_unowned_invites_and_group_the_rest() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let liisa = h.join(Some(&admin), "Liisa", "member").await;
+    // Anna: two open invites, one email. Pekka: one revoked, one used.
+    // Liisa: removed. And one from the command line.
+    for _ in 0..2 {
+        auth::create_invite(&h.app, Some(&anna), "member", h.now())
+            .await
+            .unwrap();
+    }
+    let (revoked, _) = auth::create_invite(&h.app, Some(&pekka), "member", h.now())
+        .await
+        .unwrap();
+    auth::revoke_invite(&h.app, &pekka, revoked.id, h.now())
+        .await
+        .unwrap();
+    h.join(Some(&pekka), "Matti", "member").await;
+    auth::create_invite(&h.app, Some(&liisa), "member", h.now())
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, liisa.id, "removed")
+        .await
+        .unwrap();
+    auth::create_invite(&h.app, None, "member", h.now())
+        .await
+        .unwrap();
+    let before = h.mail.sent.lock().unwrap().len();
+    h.advance(Duration::days(6) + Duration::hours(1));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        1
+    );
+    let sent = h.mail.sent.lock().unwrap();
+    assert_eq!(sent.len(), before + 1);
+    let e = sent.last().unwrap();
+    assert_eq!(e.to, anna.email);
+    assert!(e.text.contains("2 of your invites"), "{}", e.text);
+}
+
+#[tokio::test]
+async fn an_invite_reminder_is_in_the_inviters_language() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    members::set_language(&h.app, &anna, "fi").await.unwrap();
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::days(6) + Duration::hours(1));
+    auth::remind_unused_invites(&h.app, h.now()).await.unwrap();
+    let sent = h.mail.sent.lock().unwrap();
+    let e = sent.last().unwrap();
+    assert!(e.subject.starts_with("Kutsusi foorumille"), "{}", e.subject);
+    assert!(e.text.contains("Kutsu, jonka teit "), "{}", e.text);
+    assert!(e.text.contains(" klo "), "{}", e.text);
+}

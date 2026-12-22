@@ -131,7 +131,8 @@ days, L a week or more, or a new dependency.
 - **36. Report a post.** A quiet button that tells the admin, with a reason.
   *Size S.*
 - **38. Invite expiry reminders.** Tell the inviter when their invite was never
-  used. *Size S.*
+  used. *Size S.* *Built (December 2026)*, a day before expiry rather than
+  after it, while the person can still use the link.
 ## Operating
 
 - **41. Admin health page, with backup status.** One admin page: last

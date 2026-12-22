@@ -1329,4 +1329,12 @@ pub static TABLE: &[(&str, &str)] = &[
         "Hello {},\n\n{} of your invites haven't been used yet. The first of them stops working on {}.\n\nIf the people you meant them for still want to join, remind them to open their links soon. The forum doesn't keep the links, so if one is lost, make a new invite:\n{}\n",
         "Hei {},\n\n{} kutsuasi on vielä käyttämättä. Ensimmäinen niistä lakkaa toimimasta {}.\n\nJos henkilöt, joille teit ne, haluavat yhä liittyä, muistuta heitä avaamaan linkkinsä pian. Foorumi ei säilytä linkkejä, joten jos jokin on kadonnut, tee uusi kutsu:\n{}\n",
     ),
+    ("Text size", "Tekstin koko"),
+    ("Choose a text size.", "Valitse tekstin koko."),
+    (
+        "For posts and the writing box. The columns keep their width, unlike the browser's zoom.",
+        "Viesteissä ja kirjoituskentässä. Palstat pitävät leveytensä, toisin kuin selaimen zoomatessa.",
+    ),
+    ("Large", "Suuri"),
+    ("Larger", "Suurempi"),
 ];

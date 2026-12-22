@@ -113,13 +113,18 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
 });
 
 // [text](address): the selection becomes the text, or the address if it
-// looks like one; whatever is left to type is selected.
+// looks like one; whatever is left to type is selected. Spaces and line
+// breaks at either end of the selection stay outside the link.
 function insertLink(area) {
-  const start = area.selectionStart, end = area.selectionEnd;
+  const raw = area.value.slice(area.selectionStart, area.selectionEnd);
+  // Only spaces selected: the link goes where the selection began.
+  const blank = raw.trim() === "";
+  const start = area.selectionStart + (blank ? 0 : raw.length - raw.trimStart().length);
+  const end = blank ? start : area.selectionEnd - (raw.length - raw.trimEnd().length);
   const sel = area.value.slice(start, end);
-  const isUrl = /^(https?:\/\/|\/)\S+$/.test(sel.trim());
+  const isUrl = /^(https?:\/\/|\/)\S+$/.test(sel);
   const text = isUrl ? "" : sel;
-  const url = isUrl ? sel.trim() : "https://";
+  const url = isUrl ? sel : "https://";
   area.focus();
   area.setRangeText(`[${text}](${url})`, start, end, "end");
   if (isUrl) {

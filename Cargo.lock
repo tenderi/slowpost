@@ -2356,6 +2356,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicase",
  "url",
  "webpki-roots",
  "zip",

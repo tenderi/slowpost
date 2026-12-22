@@ -336,6 +336,12 @@ pub fn render_body(md: &str) -> Html {
     Html::from_already_escaped(markdown::render(md, Target::Web))
 }
 
+/// A body shown among others on a page: `scope` keeps its footnote ids
+/// apart from theirs (`p12` for post 12).
+pub fn render_body_in(md: &str, scope: &str) -> Html {
+    Html::from_already_escaped(markdown::render_in(md, Target::Web, scope))
+}
+
 /// Who may do what to a post on the thread page.
 pub struct PostCtx<'a> {
     pub me: &'a Member,
@@ -373,7 +379,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                     span.edited title=(tf("Edited {}", &[&when(crate::db::parse_ts(e), c.now, c.tz)])) { (t("edited")) }
                 }
             }
-            div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
+            div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
             footer.actions {
                 a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
@@ -406,7 +412,7 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
                 b.author { (v.author_name) }
                 span.badge { (tf("Waiting · delivered at {}", &[&slot_label(eta, c.now, c.tz)])) }
             }
-            div.body lang=(i18n::content().code()) { (render_body(&p.body_md)) }
+            div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
             footer.actions {
                 a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) }
                 form.inline method="post" action=(super::with_v(&format!("/p/{}/withdraw", p.id), c.round)) {

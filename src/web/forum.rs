@@ -738,7 +738,7 @@ async fn thread_print(
                             @if let Some(at) = v.post.delivered_at.as_deref() { " · " span.muted { (date(at)) } }
                             @if v.post.edited_at.is_some() { " · " span.muted { (t("edited")) } }
                         }
-                        div.body lang=(crate::i18n::content().code()) { (layout::render_body(&v.post.body_md)) }
+                        div.body lang=(crate::i18n::content().code()) { (layout::render_body_in(&v.post.body_md, &format!("p{}", v.post.id))) }
                     }
                 }
             }
@@ -775,7 +775,7 @@ fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Optio
     html! {
         @if may.see {
             aside.thread-note aria-label=(t("Thread note")) {
-                div.body lang=(lang) { (layout::render_body(&note.body_md)) }
+                div.body lang=(lang) { (layout::render_body_in(&note.body_md, &format!("n{thread_id}"))) }
                 @if !note.visible {
                     p.small.muted {
                         @if may.reveal { (t("Only you can see this note until you make it visible.")) }

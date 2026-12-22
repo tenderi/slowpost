@@ -6,6 +6,10 @@
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use std::sync::LazyLock;
 
+/// A footnote label. The parser matches references to definitions with
+/// Unicode case folding, so `[^Cold]` finds `[^cold]:`; so must we.
+type Label = unicase::UniCase<String>;
+
 /// Where the HTML will be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
@@ -111,8 +115,9 @@ const MAX_NESTING: usize = 20;
 fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>> {
     let mut main = Vec::new();
     // Each definition's events by label, references inside them untouched.
-    let mut defs: Vec<(String, Vec<Event<'a>>)> = Vec::new();
-    let mut in_def: Option<(String, Vec<Event<'a>>)> = None;
+    // Labels match without regard to case, as the parser matches them.
+    let mut defs: Vec<(Label, Vec<Event<'a>>)> = Vec::new();
+    let mut in_def: Option<(Label, Vec<Event<'a>>)> = None;
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     for ev in Parser::new_ext(md, options()) {
@@ -155,7 +160,7 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
-                    in_def = Some((label.to_string(), Vec::new()));
+                    in_def = Some((Label::new(label.to_string()), Vec::new()));
                 }
             }
             Event::End(TagEnd::FootnoteDefinition) => {
@@ -173,17 +178,17 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
     // Number the footnotes the text refers to, in order of first use, then
     // those their notes refer to, each once. A note nothing reaches is
     // dropped, along with whatever it refers to.
-    let refs = |events: &[Event<'_>]| -> Vec<String> {
+    let refs = |events: &[Event<'_>]| -> Vec<Label> {
         events
             .iter()
             .filter_map(|e| match e {
-                Event::FootnoteReference(l) => Some(l.to_string()),
+                Event::FootnoteReference(l) => Some(Label::new(l.to_string())),
                 _ => None,
             })
             .collect()
     };
-    let mut numbers: Vec<String> = Vec::new();
-    let add = |numbers: &mut Vec<String>, l: String| {
+    let mut numbers: Vec<Label> = Vec::new();
+    let add = |numbers: &mut Vec<Label>, l: Label| {
         if !numbers.contains(&l) {
             numbers.push(l);
         }
@@ -209,7 +214,8 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
             .into_iter()
             .map(|e| match e {
                 Event::FootnoteReference(l) => {
-                    let n = numbers.iter().position(|x| **x == *l).map_or(0, |i| i + 1);
+                    let l = Label::new(l.to_string());
+                    let n = numbers.iter().position(|x| *x == l).map_or(0, |i| i + 1);
                     Event::InlineHtml(CowStr::from(match target {
                         Target::Web if !linked.contains(&n) => {
                             linked.push(n);
@@ -493,6 +499,27 @@ mod tests {
         let h = web(chain);
         assert_eq!(h.matches("<li").count(), 2, "{h}");
         assert!(h.find("See also").unwrap() < h.find("Deeper").unwrap());
+    }
+
+    #[test]
+    fn footnote_labels_match_regardless_of_case() {
+        for md in [
+            "Lake[^Cold] and again[^cold].\n\n[^cold]: Four degrees.\n",
+            "Lake[^Cold].\n\n[^cold]: Four degrees.\n",
+            "Lake[^ÄÄ].\n\n[^ää]: Four degrees.\n",
+        ] {
+            let mail = render(
+                md,
+                Target::Email {
+                    base_url: "https://forum.test",
+                },
+            );
+            for h in [web(md), mail] {
+                assert_eq!(h.matches("<li").count(), 1, "{md}: {h}");
+                assert!(h.contains("Four degrees."), "{md}: {h}");
+                assert!(!h.contains("-2\"") && !h.contains("[2]"), "{md}: {h}");
+            }
+        }
     }
 
     #[test]

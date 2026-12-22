@@ -38,148 +38,124 @@ days, L a week or more, or a new dependency.
 
 ## Reading
 
-1. **Private bookmarks.** One bookmark per member, "continue here later", already
-   deferred in [the reading changes](DESIGN.md#proposed-reading-changes). It
-   handles interruptions without bending read marks. *Size S.*
-4. **Print view.** A clean, single-column page for a whole thread, for people
-   who like to read long discussions on paper or save them as PDF. *Size S.*
-5. **Annual book.** Once a year, the admin can export the year's threads as one
-   EPUB or PDF, a keepsake of the forum's year. *Size M.*
-6. **Reading time estimate.** Show "about 12 minutes" on Home for the unread
-   posts, so a member can decide whether to read now or later. *Size S.*
-7. **"A year ago" in the weekly digest.** One thread from a year earlier, as
-   the last item of the weekly digest email, never on Home. *Changed in
-   review:* on Home it would give readers another task after "caught up".
-   In the weekly digest it arrives once a week whatever the member does, and
-   needs no visit. Opt-in. *Size S.*
+- **1. Private bookmarks.** One bookmark per member, "continue here later", already
+  deferred in [the reading changes](DESIGN.md#proposed-reading-changes). It
+  handles interruptions without bending read marks. *Size S.*
+- **4. Print view.** A clean, single-column page for a whole thread, for people
+  who like to read long discussions on paper or save them as PDF. *Size S.*
+- **5. Annual book.** Once a year, the admin can export the year's threads as one
+  EPUB or PDF, a keepsake of the forum's year. *Size M.*
+- **6. Reading time estimate.** Show "about 12 minutes" on Home for the unread
+  posts, so a member can decide whether to read now or later. *Size S.*
+- **7. "A year ago" in the weekly digest.** One thread from a year earlier, as
+  the last item of the weekly digest email, never on Home. *Changed in
+  review:* on Home it would give readers another task after "caught up".
+  It is only appended to a digest that is going out anyway: a caught-up
+  reader, who gets no digest, gets no email for it either, and a muted
+  thread is never chosen. Opt-in. *Size S.*
 
 ## Writing
 
-8. **Several drafts per thread.** Drafts are already saved on the server, one
-   per thread. A member writing two different replies, or a long essay over a
-   week, might want named drafts. *Probably unnecessary; listed to be argued.*
-   *Size S.*
-9. **Scheduled posts.** "Send this on Friday morning": useful for weekly
-   threads like a book club. *Changed in review:* it needs its own earliest
-   delivery time, honoured in both modes. Delivery slots don't provide it:
-   in instant mode, or after an admin switches modes, a waiting post goes out
-   on the next tick. Tests: switch modes before the date; a time that falls
-   between two batch slots. *Size M.*
-10. **Polls.** A simple poll in a thread: choose one or several, results hidden
-    until you vote or until the poll closes. Friends use them to pick dates and
-    places. *Size M.*
-11. **Date-finding poll.** A poll specialised for "when can everyone meet?",
-    with a grid of dates. *Why:* it is what small groups organise most often.
-    *Size M.*
-12. **Footnotes in Markdown.** Long-form writing benefits from them. Tables are
-    already on; footnotes are one renderer option away, plus sanitiser rules
-    for their links. *Size S.*
-13. **Spoiler blocks.** Hidden until clicked, for book, film and game threads.
-    *Changed in review:* raw HTML is shown as text, so it needs its own
-    Markdown syntax, rendered as `<details>` on the web (no JavaScript). Email
-    is the hard part: the digest's text part carries the raw Markdown, so
-    every email must replace the hidden passage with a labelled link to the
-    post. Test that the passage is in neither part of digest or follow mail.
-    *Size M.*
-14. **Post templates per board.** A board can offer a starting text, such as
-    "Book: / Author: / Thoughts:" for a reading board. *Size S.*
-15. **Edit history visible to readers.** Show that a delivered post was edited
-    and, on request, what changed. It keeps edits honest. *Size M.*
-16. **Audio and file attachments.** PDFs, short audio clips. *Risk:* storage
-    and abuse; keep strict size limits and a type allow-list. *Size M.*
-
+- **8. Several drafts per thread.** Drafts are already saved on the server, one
+  per thread. A member writing two different replies, or a long essay over a
+  week, might want named drafts. *Probably unnecessary; listed to be argued.*
+  *Size S.*
+- **9. Scheduled posts.** "Send this on Friday morning": useful for weekly
+  threads like a book club. *Changed in review:* it needs its own earliest
+  delivery time, honoured in both modes. Delivery slots don't provide it:
+  in instant mode, or after an admin switches modes, a waiting post goes out
+  on the next tick. Tests: switch modes before the date; a time that falls
+  between two batch slots. *Size M.*
+- **11. Finding a date.** Small groups organise meetings more than anything
+  else. *Changed in review:* first try it with no code: the starter lists
+  dates in a thread, people answer, and the thread note records the agreed
+  date. Build a date grid only if a real group struggles to reconcile the
+  replies, and then keep it open long enough for members who read by
+  digest. *Size: none, then M.*
+- **12. Footnotes in Markdown.** Long-form writing benefits from them. Tables are
+  already on; footnotes are one renderer option away, plus sanitiser rules
+  for their links. *Size S.*
+- **13. Spoiler blocks.** Hidden until clicked, for book, film and game threads.
+  *Changed in review:* raw HTML is shown as text, so it needs its own
+  Markdown syntax, rendered as `<details>` on the web (no JavaScript). Email
+  is the hard part: the digest's text part carries the raw Markdown, so
+  every email must replace the hidden passage with a labelled link to the
+  post. Test that the passage is in neither part of digest or follow mail.
+  *Size M.*
+- **14. Post templates per board.** A board can offer a starting text, such as
+  "Book: / Author: / Thoughts:" for a reading board. *Size S.*
 ## Conversation shape
 
-17. **Letters.** Private, slow, one-to-one messages that are delivered like
-    posts, with the same hold time. It is the forum's spirit applied to direct
-    messages, which Slowpost has none of today. *Risk:* private messages bring
-    harassment with no witnesses; needs blocking and a report path. *Size L.*
-18. **Pen-pal pairing.** Opt-in: once a month, pair two members who rarely talk
-    for a letter exchange. Depends on letters. *Size M.*
-19. **Long-form "essays" board type.** One post per member per week, replies
-    only after a day has passed, so responses are considered. *Size M.*
-20. **Thread pacing.** The starter can set "at most one reply per member per
-    day" in one thread. Generalises the existing per-thread cap. *Size S.*
-21. **Closing a thread with a conclusion.** *Changed in review:* first, try
-    the existing thread note as the conclusion (the starter writes "Decided:
-    …" at the top); it needs no code. Build a "concluded" marker only if
-    members still can't tell finished threads from abandoned ones. Closing to
-    replies stays an admin action. *Size: none, then S.*
-22. **Reactions as short notes, not counts.** Instead of likes, a one-line
-    "thanks" that the author sees privately. No numbers anywhere. *Size M.*
-
+- **19. Long-form "essays" board type.** One post per member per week, replies
+  only after a day has passed, so responses are considered. *Size M.*
+- **20. Thread pacing.** The starter can set "at most one reply per member per
+  day" in one thread. Generalises the existing per-thread cap. *Size S.*
+- **21. Closing a thread with a conclusion.** *Changed in review:* first, try
+  the existing thread note as the conclusion (the starter writes "Decided:
+  …" at the top); it needs no code. Build a "concluded" marker only if
+  members still can't tell finished threads from abandoned ones. Closing to
+  replies stays an admin action. *Size: none, then S.*
 ## Members
 
-23. **"How I know people here".** The members page and bios exist. A member
-    could add one line to another member's entry that only they see ("Anna:
-    Pekka's sister, met at the 2019 sauna trip"), for forums where not
-    everyone knows everyone. *Size S.*
-24. **Gentle introductions.** A new member's first post goes to an
-    introductions board, and members are told once. *Size S.*
-25. **Birthdays.** Optional; shown on Home on the day. *Size S.*
-26. **Member-to-member blocking.** Hide a member's posts from yourself. Even
-    among friends, it avoids forcing the admin into a quarrel. *Size S.*
-27. **Away mode visible to others.** "Anna is away until 3 January" next to her
-    name, so nobody waits for her reply. Builds on away mode. *Size S.*
-28. **Display name history.** A member who renames is still recognisable:
-    show "formerly X" for a while. *Size S.*
-
+- **23. "How I know people here".** The members page and bios exist. A member
+  could add one line to another member's entry that only they see ("Anna:
+  Pekka's sister, met at the 2019 sauna trip"), for forums where not
+  everyone knows everyone. *Size S.*
+- **24. Gentle introductions.** A new member's first post goes to an
+  introductions board, and members are told once. *Size S.*
+- **25. Birthdays.** Optional, entered by the member, shown only on their
+  profile. *Changed in review:* no "today is Anna's birthday" on Home,
+  since a day-only prompt is a reason to visit daily. *Size S.*
+- **26. Member-to-member blocking.** Hide a member's posts from yourself. Even
+  among friends, it avoids forcing the admin into a quarrel. *Size S.*
 ## Email
 
-29. **Per-board email settings.** Digest some boards, get every post for
-    others, nothing for the rest. *Size M.*
-30. **Monthly digest.** For members who visit rarely. *Size S.*
-31. **Plain-text-only email option.** Some people prefer it. *Size S.*
-32. **Reply-by-email for letters and polls.** Reply by email already works
-    for posts; extend it to whatever new kinds of message this list adds, so
-    phone users are never left out. *Size S per kind.*
-33. **Bounce handling.** SES reports bounces and complaints; stop mailing an
-    address that bounces and tell the admin. *Size M.*
+- **29. Per-board email settings.** Digest some boards, get every post for
+  others, nothing for the rest. *Size M.*
+- **30. Monthly digest.** For members who visit rarely. *Size S.*
+- **31. Plain-text-only email option.** Some people prefer it. *Size S.*
+- **32. Reply-by-email for letters and polls.** Reply by email already works
+  for posts; extend it to whatever new kinds of message this list adds, so
+  phone users are never left out. *Size S per kind.*
+- **33. Bounce handling.** SES reports bounces and complaints; stop mailing an
+  address that bounces and tell the admin. *Size M.*
 
 ## Admin and moderation
 
-35. **Board-level moderators.** A member trusted with one board. *Risk:* adds
-    roles to a forum that has two; only worth it past ~30 members. *Size M.*
-36. **Report a post.** A quiet button that tells the admin, with a reason.
-    *Size S.*
-38. **Invite expiry reminders.** Tell the inviter when their invite was never
-    used. *Size S.*
-40. **Custom emoji or forum-specific stickers.** *Risk:* drifts toward chat.
-    *Size M.*
-
+- **35. Board-level moderators.** A member trusted with one board. *Risk:* adds
+  roles to a forum that has two; only worth it past ~30 members. *Size M.*
+- **36. Report a post.** A quiet button that tells the admin, with a reason.
+  *Size S.*
+- **38. Invite expiry reminders.** Tell the inviter when their invite was never
+  used. *Size S.*
 ## Operating
 
-41. **Admin health page, with backup status.** One admin page: last
-    delivery tick, recent mail failures, disk use and backup age. *Changed in
-    review (merged with the old #39):* the binary has no status command
-    today. Backup age must say "unknown" when Slowpost can't see a backup
-    tool, never "fine", and say "recent" only for a backup it has verified,
-    such as Litestream's latest replica time. *Size M.*
-42. **One-command upgrade.** `slowpost upgrade` downloads the release, checks
-    its signature, keeps the previous binary and restarts. *Size M.*
-43. **Signed releases.** Publish checksums and a signature with each release.
-    *Size S.*
-44. **ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
-45. **Postgres support.** *Risk:* doubles the testing surface for no benefit
-    to a ten-person forum. Listed so it can be rejected. *Size L.*
-46. **Federation between Slowpost instances.** Two small forums sharing one
-    board. *Risk:* enormous complexity, privacy questions. *Size L.*
-
+- **41. Admin health page, with backup status.** One admin page: last
+  delivery tick, recent mail failures, disk use and backup age. *Changed in
+  review (merged with the old #39):* the binary has no status command
+  today. Backup age must say "unknown" when Slowpost can't see a backup
+  tool, never "fine", and say "recent" only for a backup it has verified,
+  such as Litestream's latest replica time. *Size M.*
+- **42. One-command upgrade.** `slowpost upgrade` downloads a release,
+  verifies it (#43), and installs it. *Changed in review:* keeping the old
+  binary is not enough, because startup migrates the schema and the old
+  binary may not read it. It must work like the deploy receiver in
+  `deploy/receive.sh`: snapshot the database first, and on a failed start
+  restore the snapshot and the old binary together. Test a migration that
+  succeeds followed by a start that fails. *Size M.*
+- **43. Signed releases.** Publish checksums and a signature with each release.
+  *Size S.*
+- **44. ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
 ## Access
 
-47. **Shortcuts for links and images in the editor.** Reading shortcuts exist
-    (`j`, `k`, `g`, `r`, and `q`, which quotes the post or the selection).
-    The editor has only send and save. Inserting a link or an image is
-    what's missing. *Size S.*
-48. **Screen reader review.** Audit the pages with a screen reader and fix
-    what is found. *Size M.*
-49. **Larger text setting.** A per-member text size, beyond the browser's
-    zoom, that keeps the layout's columns. *Size S.*
-50. **Read-only phone view.** Not a phone layout, which is rejected, but a
-    simple single-column reading page for one thread, linked from emails.
-    *Risk:* contradicts the desktop-only decision; needs a strong case.
-    *Size M.*
-
+- **47. Shortcuts for links and images in the editor.** Reading shortcuts exist
+  (`j`, `k`, `g`, `r`, and `q`, which quotes the post or the selection).
+  The editor has only send and save. Inserting a link or an image is
+  what's missing. *Size S.*
+- **48. Screen reader review.** Audit the pages with a screen reader and fix
+  what is found. *Size M.*
+- **49. Larger text setting.** A per-member text size, beyond the browser's
+  zoom, that keeps the layout's columns. *Size S.*
 ## Rejected
 
 Ideas that lost the review, each with the reason. Numbers are kept so the
@@ -198,3 +174,35 @@ review discussion still reads.
   inviter gets a link and shares it in their own message, with their own
   words.
 - **39. Admin health page.** Merged into #41.
+- **10. Polls.** Voting to see the results rewards a throwaway vote, and
+  live totals give people a reason to refresh. Date-finding (#11) is the
+  real need.
+- **15. Edit history visible to readers.** Edits after the grace period are
+  already marked. Showing the old text would let a later reader recover
+  personal information the author removed.
+- **16. Audio and file attachments.** PDFs and audio carry names and tags
+  that a size limit doesn't remove, unlike images, whose metadata Slowpost
+  strips. Revisit for a specific need, with metadata removal, authenticated
+  downloads and cleanup tested per format.
+- **17. Letters (private messages)** and **18. pen-pal pairing.** With
+  instant delivery, letters allow immediate private contact; blocking
+  doesn't stop mail, and a report would have to disclose private text.
+  Pairing by rare contact treats deliberate avoidance as a match. Members can
+  start a public exchange thread instead.
+- **22. Private one-line thanks.** It still gives authors a tally to check,
+  and free text recreates unsolicited letters. A reply remains the only
+  reaction.
+- **27. Away status shown to others.** Away mode controls mail; showing a
+  return date discloses an absence to anyone reading old posts. A member can
+  say it in their bio.
+- **28. Display name history.** Some renames are made for privacy; showing
+  the old name undoes them.
+- **40. Custom emoji and stickers.** Another set of uploads for the admin
+  to curate; ordinary emoji already work.
+- **45. Postgres.** A second migration and recovery path and a replacement
+  for SQLite's full-text search, with no workload that needs it.
+- **46. Federation.** A remote admin could widen who reads a board, and a
+  member's deletion can't be verified across both copies.
+- **50. Read-only phone view.** Still a phone layout. Digests carry the full
+  posts, and opening a thread on a phone would mark it read and drop it from
+  the next digest. The print view (#4) may cover older context.

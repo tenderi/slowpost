@@ -309,6 +309,11 @@ async fn apply_status(
             .bind(target_id)
             .execute(&mut *conn)
             .await?;
+        // So does their private reading position.
+        sqlx::query("DELETE FROM bookmarks WHERE member_id = ?")
+            .bind(target_id)
+            .execute(&mut *conn)
+            .await?;
         // Their open invites die with their access.
         sqlx::query(
             "UPDATE invites SET revoked_at = ? WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL",

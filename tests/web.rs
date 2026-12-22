@@ -2915,3 +2915,51 @@ async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
     let r = send(&h, form("/bookmark/clear", Some(&a), "")).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn a_bookmark_in_another_thread_is_moved_not_added() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (a_thread, a_post) =
+        posts::new_thread(&h.app, &admin, board.id, "Alpha", "In A", true, h.now())
+            .await
+            .unwrap();
+    let (b_thread, b_post) =
+        posts::new_thread(&h.app, &admin, board.id, "Beta", "In B", true, h.now())
+            .await
+            .unwrap();
+    let a = sign_in(&h, &anna).await;
+    // She has read A.
+    send(&h, get(&format!("/t/{}", a_thread.id), Some(&a))).await;
+    send(
+        &h,
+        form(&format!("/p/{}/bookmark", a_post.id), Some(&a), ""),
+    )
+    .await;
+    // In B, the button says it moves the bookmark, and there's no marker.
+    let page = send(&h, get(&format!("/t/{}", b_thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(page.contains("Move bookmark here"), "{page}");
+    assert!(!page.contains("Bookmark here<"));
+    assert!(!page.contains("You stopped here"));
+    // Moving it takes it out of A.
+    send(
+        &h,
+        form(&format!("/p/{}/bookmark", b_post.id), Some(&a), ""),
+    )
+    .await;
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(
+        home.contains(&format!("#p-{}", b_post.id)) && home.contains(" · Beta"),
+        "{home}"
+    );
+    assert!(!home.contains(&format!("#p-{}", a_post.id)));
+    let page = send(&h, get(&format!("/t/{}", a_thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(!page.contains("You stopped here"));
+    assert!(page.contains("Move bookmark here"));
+}

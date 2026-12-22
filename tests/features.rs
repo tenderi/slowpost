@@ -2316,3 +2316,37 @@ async fn bookmarks_are_private_and_only_on_posts_the_reader_can_see() {
     assert_eq!(bookmarks::get(&h.app, &anna).await.unwrap(), None);
     let _ = draft_thread;
 }
+
+#[tokio::test]
+async fn leaving_or_being_removed_drops_the_bookmark() {
+    use slowpost::service::{bookmarks, members};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "General").await;
+    // The bookmarks are on the admin's post, which stays.
+    let (_, post) = posts::new_thread(&h.app, &admin, board.id, "Hello", "Hi", true, h.now())
+        .await
+        .unwrap();
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bookmarks")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap()
+    };
+    bookmarks::set(&h.app, &anna, post.id, h.now())
+        .await
+        .unwrap();
+    bookmarks::set(&h.app, &pekka, post.id, h.now())
+        .await
+        .unwrap();
+    assert_eq!(count().await, 2);
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert_eq!(count().await, 1);
+    members::set_status(&h.app, &admin, pekka.id, "removed")
+        .await
+        .unwrap();
+    assert_eq!(count().await, 0);
+    posts::get_thread(&h.app, post.thread_id).await.unwrap();
+}

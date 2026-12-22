@@ -575,12 +575,15 @@ async fn thread(
         }
         reply_body.push_str(&markdown::quote(&v.author_name, &v.post.body_md));
     }
-    let bookmark = bookmarks::get(&app, &cx.me)
-        .await?
+    let saved = bookmarks::get(&app, &cx.me).await?;
+    // Posts are offered "Move bookmark here" wherever the bookmark is; the
+    // marker and the fold only care about one in this thread.
+    let bookmark = saved
+        .as_ref()
         .filter(|b| b.thread_id == tp.thread.id)
         .map(|b| b.post_id);
     let mut pc = cx.post_ctx();
-    pc.bookmark = bookmark;
+    pc.bookmark = saved.map(|b| b.post_id);
     let read_before = tp
         .first_unread_id
         .is_some_and(|f| tp.posts.first().is_some_and(|p| p.post.id != f));

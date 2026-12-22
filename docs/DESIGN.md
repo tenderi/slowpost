@@ -284,6 +284,8 @@ Also in v0.1, pulled forward from Later because they were small: weekly digests,
 
 Also built after v0.1: changing your address (confirmed by the new one), signing out everywhere, leaving the forum (optionally taking your posts), a sign-in email rate limit, one-click unsubscribe, deleting images taken out of a post, and admins renaming and moving threads.
 
+Ideas beyond this scope, not yet agreed: [docs/IDEAS.md](IDEAS.md).
+
 ## Open questions
 
 All of these were answered while building v0.1. See “Decisions” below.

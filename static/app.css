@@ -290,3 +290,22 @@ body.classic .post:not(.waiting):not(.deleted) > .body { grid-column: 2; grid-ro
 body.classic .post:not(.waiting):not(.deleted) > footer.actions { grid-column: 2; }
 body.classic .post:not(.waiting):not(.deleted) > :not(header):not(.body):not(footer) { grid-column: 1 / -1; }
 body.classic .body a { text-decoration: underline; }
+
+/* Print view: one column for paper or PDF. */
+body.print { min-width: 0; background: #fff; color: #111; }
+main.print { max-width: 46rem; margin: 0 auto; padding: 28px 24px 64px; }
+main.print > header { border-bottom: 2px solid #111; margin-bottom: 18px; }
+main.print h1 { margin: 4px 0 10px; }
+main.print .post { border: none; border-bottom: 1px solid #ccc; border-radius: 0; background: none; padding: 12px 0 6px; margin: 0; box-shadow: none; }
+main.print .post > header { margin-bottom: 6px; font-family: var(--sans); font-size: 15px; }
+main.print .post .body { color: #111; }
+.print-link { margin: -6px 0 12px; }
+@media print {
+  main.print { padding: 0; max-width: none; }
+  main.print .back { display: none; }
+  main.print .post { break-inside: avoid-page; }
+  /* Paper can't scroll: long code lines and tables wrap instead. */
+  main.print .body pre, main.print .body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  main.print .body table { table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
+  main.print a { color: inherit; text-decoration: none; }
+}

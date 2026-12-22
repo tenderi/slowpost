@@ -255,6 +255,24 @@ fn shortcuts_help() -> Html {
     }
 }
 
+/// A page for paper: the forum's stylesheet, but no theme (a dark theme
+/// would print dark), no navigation and no script.
+pub fn print_page(title: &str, site: &str, body: Html) -> Html {
+    html! {
+        (DOCTYPE)
+        html lang=(i18n::current().code()) {
+            head {
+                meta charset="utf-8";
+                meta name="robots" content="noindex, nofollow, noarchive";
+                meta name="referrer" content="same-origin";
+                title { (title) " · " (site) }
+                link rel="stylesheet" href={"/static/app.css?v=" (*super::ASSET_VERSION)};
+            }
+            body.print { (body) }
+        }
+    }
+}
+
 pub fn bare(title: &str, body: Html) -> Html {
     bare_site(title, "Slowpost", body)
 }

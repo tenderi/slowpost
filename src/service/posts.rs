@@ -686,6 +686,29 @@ pub struct ThreadPage {
 }
 
 /// Loads a thread for a member and moves their read position to its end.
+/// A delivered thread's posts for the print view. Unlike the thread page it
+/// marks nothing read: a printout is not a visit, and the posts stay in the
+/// reader's next digest.
+pub async fn thread_for_print(
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+) -> Result<(Thread, Board, Vec<PostView>)> {
+    let thread = get_thread(app, thread_id).await?;
+    if !thread.visible_to(me) || !thread.is_delivered() {
+        return Err(AppError::NotFound);
+    }
+    let board = boards::get(app, thread.board_id).await?;
+    let posts: Vec<PostView> = sqlx::query_as(concat!(
+        view_select!(),
+        " WHERE p.thread_id = ? AND p.seq IS NOT NULL ORDER BY p.seq"
+    ))
+    .bind(thread_id)
+    .fetch_all(&app.db)
+    .await?;
+    Ok((thread, board, posts))
+}
+
 pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<ThreadPage> {
     let thread = get_thread(app, thread_id).await?;
     if !thread.visible_to(me) {

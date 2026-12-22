@@ -8,6 +8,7 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
 - **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up. Each thread you open from it leads to the next one, until the list you started with is done, even if more arrives meanwhile.
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
+- **A bookmark for interruptions.** Stopped halfway through a long thread? Leave your one private bookmark there and New offers the way back. It never changes what counts as read.
 - **Thread notes.** Whoever starts a thread can pin a short note at its top ("where we are": decisions, dates, links) and choose whether others see it.
 - **Email when you want it.** A daily or weekly digest, an email per delivery for threads you follow (yours can be followed for you), and replies by email if you configure a mailbox. Going away? Pause it all until a date, and come back to a summary on the front page instead of a backlog.
 - **Yours to take away.** Search everything delivered, narrowed to a board or a person if you like (or list everything someone wrote), and download all you wrote as Markdown whenever you like.

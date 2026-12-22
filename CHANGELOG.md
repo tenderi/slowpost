@@ -2,6 +2,12 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
+## Unreleased
+
+### Added
+
+- A private bookmark. "Bookmark here" under any post marks where you stopped; New then offers "Continue from your bookmark", and the thread shows "You stopped here" at that post. Each member has one, and moving it replaces the old one. It doesn't change what counts as read or what goes into your emails. Adds migration 0005.
+
 ## 0.2.0 (2026-12-22)
 
 A security release: fixes from a review of the code, the deployment and the server. Upgrading is a binary swap, with no new migrations. To get the tighter systemd sandbox, also install the new unit, as the systemd item below explains.

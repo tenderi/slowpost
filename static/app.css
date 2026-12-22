@@ -301,5 +301,8 @@ main.print .post .body { color: #111; }
   main.print { padding: 0; max-width: none; }
   main.print .back { display: none; }
   main.print .post { break-inside: avoid-page; }
+  /* Paper can't scroll: long code lines and tables wrap instead. */
+  main.print .body pre, main.print .body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  main.print .body table { table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
   main.print a { color: inherit; text-decoration: none; }
 }

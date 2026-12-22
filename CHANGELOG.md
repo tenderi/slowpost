@@ -7,6 +7,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Added
 
 - Releases carry a `SHA256SUMS` file and a signed build attestation, so operators can check that an archive is intact and was built by the project's release workflow (`gh attestation verify`). The deployment guide shows how.
+- Ctrl+K while writing makes a link, from the selected text or around a selected address. The `?` dialog lists it, and says that pasting or dropping an image into the text box adds it.
 - Footnotes in posts: write `[^1]` in the text and `[^1]: The note.` on its own line. They are numbered in order and gathered under the post, with links both ways; emails show them as a numbered list.
 - New says roughly how long the unread posts take to read ("About 3 minutes of reading."), so you can decide whether to read now or later.
 - A print view for every thread ("Print view" under the title): the whole conversation in one column, with full dates and no buttons, for paper or a PDF. Opening it doesn't mark anything read.

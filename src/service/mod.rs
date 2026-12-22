@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod away;
 pub mod boards;
+pub mod bookmarks;
 pub mod digest;
 pub mod email_tokens;
 pub mod export;

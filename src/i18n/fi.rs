@@ -1289,4 +1289,18 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Print view", "Tulostettava versio"),
     ("Back to the thread", "Takaisin keskusteluun"),
+    ("Bookmark here", "Kirjanmerkki tähän"),
+    ("Move bookmark here", "Siirrä kirjanmerkki tähän"),
+    ("You stopped here", "Jäit tähän"),
+    ("Continue from your bookmark", "Jatka kirjanmerkistä"),
+    ("Remove bookmark", "Poista kirjanmerkki"),
+    (
+        "Bookmark saved. It's here on New when you come back.",
+        "Kirjanmerkki tallennettu. Löydät sen täältä Uudet-sivulta, kun palaat.",
+    ),
+    ("Bookmark removed.", "Kirjanmerkki poistettu."),
+    (
+        "That post can't be bookmarked.",
+        "Tähän viestiin ei voi asettaa kirjanmerkkiä.",
+    ),
 ];

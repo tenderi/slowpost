@@ -38,9 +38,9 @@ days, L a week or more, or a new dependency.
 
 ## Reading
 
-- **1. Private bookmarks.** One bookmark per member, "continue here later", already
-  deferred in [the reading changes](DESIGN.md#proposed-reading-changes). It
-  handles interruptions without bending read marks. *Size S.*
+- **1. Private bookmarks.** One bookmark per member, "continue here later".
+  It handles interruptions without bending read marks. *Built (December
+  2026).*
 - **4. Print view.** A clean, single-column page for a whole thread, for
   people who like to read long discussions on paper or save them as PDF.
   *Built (December 2026).*

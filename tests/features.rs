@@ -2221,3 +2221,132 @@ async fn admin_changes_and_their_log_entries_are_saved_together() {
     let actions: Vec<&str> = log.iter().rev().map(|e| e.action.as_str()).collect();
     assert_eq!(actions, ["lock", "delete_post", "delete_all_posts"]);
 }
+
+#[tokio::test]
+async fn bookmarks_are_private_and_only_on_posts_the_reader_can_see() {
+    use slowpost::service::bookmarks;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (thread, first) = posts::new_thread(&h.app, &admin, board.id, "Hello", "Hi", true, h.now())
+        .await
+        .unwrap();
+    // A draft, even the reader's own, can't be bookmarked; a delivered
+    // post can, and a second one replaces the first.
+    let (draft_thread, draft) =
+        posts::new_thread(&h.app, &anna, board.id, "Mine", "Draft", false, h.now())
+            .await
+            .unwrap();
+    assert!(
+        bookmarks::set(&h.app, &anna, draft.id, h.now())
+            .await
+            .is_err()
+    );
+    assert!(
+        bookmarks::set(&h.app, &admin, draft.id, h.now())
+            .await
+            .is_err()
+    );
+    assert!(
+        bookmarks::set(&h.app, &anna, 999_999, h.now())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        bookmarks::set(&h.app, &anna, first.id, h.now())
+            .await
+            .unwrap(),
+        thread.id
+    );
+    let (second, _) = posts::reply_now(&h.app, &admin, thread.id, "Again", h.now())
+        .await
+        .unwrap();
+    bookmarks::set(&h.app, &anna, second.id, h.now())
+        .await
+        .unwrap();
+    let b = bookmarks::get(&h.app, &anna).await.unwrap().unwrap();
+    assert_eq!(
+        (b.post_id, b.thread_id, b.thread_title.as_str()),
+        (second.id, thread.id, "Hello")
+    );
+    assert_eq!(bookmarks::get(&h.app, &admin).await.unwrap(), None);
+    // The title is looked up, not kept.
+    sqlx::query("UPDATE threads SET title = 'Renamed' WHERE id = ?")
+        .bind(thread.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        bookmarks::get(&h.app, &anna)
+            .await
+            .unwrap()
+            .unwrap()
+            .thread_title,
+        "Renamed"
+    );
+
+    // Saving and removing it leaves read marks alone.
+    let unread_before = posts::unread_through(&h.app, &anna, i64::MAX)
+        .await
+        .unwrap()
+        .len();
+    bookmarks::set(&h.app, &anna, first.id, h.now())
+        .await
+        .unwrap();
+    bookmarks::clear(&h.app, &anna).await.unwrap();
+    assert_eq!(
+        posts::unread_through(&h.app, &anna, i64::MAX)
+            .await
+            .unwrap()
+            .len(),
+        unread_before
+    );
+    assert!(unread_before > 0);
+
+    // Removing the thread removes the bookmark with it.
+    bookmarks::set(&h.app, &anna, first.id, h.now())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM threads WHERE id = ?")
+        .bind(thread.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(bookmarks::get(&h.app, &anna).await.unwrap(), None);
+    let _ = draft_thread;
+}
+
+#[tokio::test]
+async fn leaving_or_being_removed_drops_the_bookmark() {
+    use slowpost::service::{bookmarks, members};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "General").await;
+    // The bookmarks are on the admin's post, which stays.
+    let (_, post) = posts::new_thread(&h.app, &admin, board.id, "Hello", "Hi", true, h.now())
+        .await
+        .unwrap();
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bookmarks")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap()
+    };
+    bookmarks::set(&h.app, &anna, post.id, h.now())
+        .await
+        .unwrap();
+    bookmarks::set(&h.app, &pekka, post.id, h.now())
+        .await
+        .unwrap();
+    assert_eq!(count().await, 2);
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert_eq!(count().await, 1);
+    members::set_status(&h.app, &admin, pekka.id, "removed")
+        .await
+        .unwrap();
+    assert_eq!(count().await, 0);
+    posts::get_thread(&h.app, post.thread_id).await.unwrap();
+}

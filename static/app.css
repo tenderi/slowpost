@@ -129,6 +129,9 @@ footer.actions a:hover { color: var(--text); }
 .divider + .post { scroll-margin-top: calc(var(--divider-line) + var(--post-gap) + 16px); }
 .divider { line-height: var(--divider-line); display: flex; align-items: center; gap: 12px; color: var(--accent); font-size: 14px; font-weight: 600; margin: 22px 0 8px; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
+.divider.bookmark { color: var(--muted); }
+.divider.bookmark::before, .divider.bookmark::after { border-top: 1px dashed var(--muted); }
+p.bookmark { margin: 10px 0 18px; }
 
 /* Avatars */
 .avatar { border-radius: 50%; object-fit: cover; flex: none; }

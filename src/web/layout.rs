@@ -346,6 +346,8 @@ pub struct PostCtx<'a> {
     pub batched: bool,
     /// The reading round's cutoff, kept in every link and form.
     pub round: Option<i64>,
+    /// The post the reader's bookmark is on, if any.
+    pub bookmark: Option<i64>,
 }
 
 pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
@@ -375,6 +377,13 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
             footer.actions {
                 a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
+                @if c.bookmark != Some(p.id) {
+                    form.inline method="post" action=(super::with_v(&format!("/p/{}/bookmark", p.id), c.round)) {
+                        button.link type="submit" {
+                            @if c.bookmark.is_some() { (t("Move bookmark here")) } @else { (t("Bookmark here")) }
+                        }
+                    }
+                }
                 @if mine || c.me.is_admin() {
                     details.confirm {
                         summary { (t("Delete")) }

@@ -1,5 +1,6 @@
 //! The background loop inside the binary: delivers waiting posts when their
-//! slot comes, sends digests, and tidies expired links. No cron, no queue.
+//! slot comes, sends digests, reminds inviters of unused invites, and tidies
+//! expired links. No cron, no queue.
 
 use crate::service::{App, auth, digest, posts};
 use std::time::Duration;
@@ -20,6 +21,10 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     }
     if let Some(n) = digest::run_if_due(app, now).await? {
         tracing::info!("digest run: {n} email(s) sent");
+    }
+    let reminded = auth::remind_unused_invites(app, now).await?;
+    if reminded > 0 {
+        tracing::info!("sent {reminded} invite reminder(s)");
     }
     auth::cleanup(app, now).await?;
     Ok(())

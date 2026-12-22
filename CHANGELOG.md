@@ -6,6 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
+- A day before an unused invite expires, the member who made it gets one email saying so, so they can nudge the person while the link still works or make a new invite. Several invites lapsing together make one email. Invites made on the command line aren't reminded.
 - Releases carry a `SHA256SUMS` file and a signed build attestation, so operators can check that an archive is intact and was built by the project's release workflow (`gh attestation verify`). The deployment guide shows how.
 - Ctrl+K while writing makes a link, from the selected text or around a selected address. The `?` dialog lists it, and says that pasting or dropping an image into the text box adds it.
 - Footnotes in posts: write `[^1]` in the text and `[^1]: The note.` on its own line. They are numbered in order and gathered under the post, with links both ways; emails show them as a numbered list.

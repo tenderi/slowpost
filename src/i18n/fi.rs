@@ -1317,4 +1317,16 @@ pub static TABLE: &[(&str, &str)] = &[
         "Paste an image into the text box to add it (or drop one there)",
         "Lisää kuva liittämällä se tekstikenttään (tai pudottamalla se sinne)",
     ),
+    (
+        "Your invite to {} expires soon",
+        "Kutsusi foorumille {} vanhenee pian",
+    ),
+    (
+        "Hello {},\n\nThe invite you made on {} hasn't been used yet. It stops working on {}.\n\nIf the person you meant it for still wants to join, remind them to open the link before then. The forum doesn't keep the link, so if they've lost it, make a new invite:\n{}\n",
+        "Hei {},\n\nKutsu, jonka teit {}, on vielä käyttämättä. Se lakkaa toimimasta {}.\n\nJos henkilö, jolle teit sen, haluaa yhä liittyä, muistuta häntä avaamaan linkki ennen sitä. Foorumi ei säilytä linkkiä, joten jos se on kadonnut, tee uusi kutsu:\n{}\n",
+    ),
+    (
+        "Hello {},\n\n{} of your invites haven't been used yet. The first of them stops working on {}.\n\nIf the people you meant them for still want to join, remind them to open their links soon. The forum doesn't keep the links, so if one is lost, make a new invite:\n{}\n",
+        "Hei {},\n\n{} kutsuasi on vielä käyttämättä. Ensimmäinen niistä lakkaa toimimasta {}.\n\nJos henkilöt, joille teit ne, haluavat yhä liittyä, muistuta heitä avaamaan linkkinsä pian. Foorumi ei säilytä linkkejä, joten jos jokin on kadonnut, tee uusi kutsu:\n{}\n",
+    ),
 ];

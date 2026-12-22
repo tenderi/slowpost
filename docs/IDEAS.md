@@ -164,7 +164,8 @@ days, L a week or more, or a new dependency.
 - **48. Screen reader review.** Audit the pages with a screen reader and fix
   what is found. *Size M.*
 - **49. Larger text setting.** A per-member text size, beyond the browser's
-  zoom, that keeps the layout's columns. *Size S.*
+  zoom, that keeps the layout's columns. *Size S.* *Built (December 2026)*
+  for the reading text: posts, notes and the writing box.
 ## Rejected
 
 Ideas that lost the review, each with the reason. Numbers are kept so the

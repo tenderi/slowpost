@@ -70,7 +70,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
     let total_unread: i64 = f.overview.unread_by_board.values().sum();
     html! {
         (DOCTYPE)
-        html lang=(i18n::current().code()) {
+        html lang=(i18n::current().code()) class=[f.me.text_class()] {
             (head(title, f.site, f.theme))
             body data-error-text=(t("Something went wrong.")) {
                 header.top {
@@ -171,7 +171,7 @@ fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
     let total_unread: i64 = f.overview.unread_by_board.values().sum();
     html! {
         (DOCTYPE)
-        html lang=(i18n::current().code()) {
+        html lang=(i18n::current().code()) class=[f.me.text_class()] {
             (head(title, f.site, f.theme))
             body.classic data-error-text=(t("Something went wrong.")) {
                 header.masthead {

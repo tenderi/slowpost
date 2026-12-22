@@ -133,6 +133,13 @@ async fn profile_page(
                 label.check { input type="radio" name="layout" value="cards" checked[!m.classic()]; " " (t("Cards, with the boards in a sidebar")) }
                 label.check { input type="radio" name="layout" value="classic" checked[m.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
             }
+            fieldset {
+                legend { (t("Text size")) }
+                p.small.muted { (t("For posts and the writing box. The columns keep their width, unlike the browser's zoom.")) }
+                @for (value, label) in [("normal", t("Normal")), ("large", t("Large")), ("larger", t("Larger"))] {
+                    label.check { input type="radio" name="text_size" value=(value) checked[m.text_size == value]; " " (label) }
+                }
+            }
             label { (t("Language"))
                 select name="language" {
                     option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
@@ -248,6 +255,8 @@ struct ProfileForm {
     auto_follow: String,
     #[serde(default)]
     layout: String,
+    #[serde(default)]
+    text_size: String,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +324,7 @@ async fn profile_save(
         hold_minutes: f.hold_minutes,
         auto_follow: &f.auto_follow,
         layout: &f.layout,
+        text_size: &f.text_size,
     };
     match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),

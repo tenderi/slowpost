@@ -3138,3 +3138,57 @@ async fn identical_posts_keep_their_footnotes_apart_on_both_pages() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let ca = sign_in(&h, &admin).await;
+    let profile = "display_name=Admin&bio=&digest=daily&language=&hold_minutes=0";
+
+    // Normal by default: no class, and the profile offers the choice.
+    let home = send(&h, get("/", Some(&ca))).await.body;
+    assert!(!home.contains("text-large"), "no class at the normal size");
+    let page = send(&h, get("/profile", Some(&ca))).await.body;
+    assert!(page.contains("name=\"text_size\" value=\"normal\" checked"));
+
+    // An unknown size is refused and changes nothing.
+    let r = send(
+        &h,
+        form("/profile", Some(&ca), &format!("{profile}&text_size=huge")),
+    )
+    .await;
+    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(h.reload(&admin).await.text_size, "normal");
+
+    send(
+        &h,
+        form(
+            "/profile",
+            Some(&ca),
+            &format!("{profile}&text_size=larger"),
+        ),
+    )
+    .await;
+    assert_eq!(h.reload(&admin).await.text_size, "larger");
+    // Saving without the field (an older form) keeps the choice.
+    send(&h, form("/profile", Some(&ca), profile)).await;
+    assert_eq!(h.reload(&admin).await.text_size, "larger");
+
+    for layout in ["cards", "classic"] {
+        send(
+            &h,
+            form("/profile", Some(&ca), &format!("{profile}&layout={layout}")),
+        )
+        .await;
+        for p in ["/", "/boards", "/profile"] {
+            let body = send(&h, get(p, Some(&ca))).await.body;
+            assert!(
+                body.contains("<html lang=\"en\" class=\"text-larger\">"),
+                "{layout} {p}"
+            );
+        }
+    }
+    let page = send(&h, get("/profile", Some(&ca))).await.body;
+    assert!(page.contains("name=\"text_size\" value=\"larger\" checked"));
+}

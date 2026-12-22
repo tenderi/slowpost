@@ -35,12 +35,24 @@ pub struct Member {
     /// "cards" (the original, with a sidebar) or "classic" (rows and
     /// tables under a masthead).
     pub layout: String,
+    /// "normal", "large" or "larger": the size of the reading text.
+    pub text_size: String,
 }
 
 impl Member {
     /// The language to write to this member in.
     pub fn lang(&self, forum: crate::i18n::Lang) -> crate::i18n::Lang {
         crate::i18n::Lang::parse(&self.language).unwrap_or(forum)
+    }
+
+    /// The page class for the member's text size, if it isn't the normal one.
+    pub fn text_class(&self) -> Option<&'static str> {
+        let class = match self.text_size.as_str() {
+            "large" => "text-large",
+            "larger" => "text-larger",
+            _ => return None,
+        };
+        Some(class)
     }
 
     pub fn classic(&self) -> bool {
@@ -65,7 +77,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout"
+        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout, text_size"
     };
 }
 
@@ -149,12 +161,17 @@ pub struct ProfileForm<'a> {
     pub auto_follow: &'a str,
     /// "cards" or "classic"; "" keeps the current one.
     pub layout: &'a str,
+    /// "normal", "large" or "larger"; "" keeps the current one.
+    pub text_size: &'a str,
 }
 
 pub const AUTO_FOLLOW: [&str; 3] = ["off", "started", "joined"];
 
 /// The layouts a member can choose.
 pub const LAYOUTS: [&str; 2] = ["cards", "classic"];
+
+/// The text sizes a member can choose.
+pub const TEXT_SIZES: [&str; 3] = ["normal", "large", "larger"];
 
 pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
     let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
@@ -180,8 +197,13 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     } else {
         return invalid("Choose a layout.");
     };
+    let text_size = match f.text_size {
+        "" => me.text_size.as_str(),
+        s if TEXT_SIZES.contains(&s) => s,
+        _ => return invalid("Choose a text size."),
+    };
     sqlx::query(
-        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ? WHERE id = ?",
+        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",
     )
     .bind(name)
     .bind(bio)
@@ -190,6 +212,7 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     .bind(f.hold_minutes)
     .bind(auto_follow)
     .bind(layout)
+    .bind(text_size)
     .bind(me.id)
     .execute(&app.db)
     .await?;

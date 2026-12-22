@@ -1316,6 +1316,7 @@ async fn a_failed_profile_save_leaves_the_hold_alone() {
         hold_minutes: 0,
         auto_follow: "",
         layout: "",
+        text_size: "",
     };
     assert!(members::save_profile(&h.app, &anna, &bad).await.is_err());
     assert_eq!(h.reload(&anna).await.hold_minutes, 30);
@@ -1758,6 +1759,7 @@ async fn set_auto_follow(h: &H, m: &Member, rule: &str) -> Member {
         hold_minutes: 0,
         auto_follow: rule,
         layout: "",
+        text_size: "",
     };
     members::save_profile(&h.app, m, &form).await.unwrap()
 }
@@ -1785,6 +1787,7 @@ async fn auto_follow_follows_once_and_respects_what_you_chose_after() {
         hold_minutes: 0,
         auto_follow: "everything",
         layout: "",
+        text_size: "",
     };
     assert!(members::save_profile(&h.app, &anna, &form).await.is_err());
 

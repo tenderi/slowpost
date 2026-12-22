@@ -10,7 +10,7 @@ use crate::domain::markdown;
 use crate::i18n::{t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, away, boards, email_tokens, notes, prefs, search};
+use crate::service::{App, AppError, away, boards, bookmarks, email_tokens, notes, prefs, search};
 use axum::Router;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -41,6 +41,7 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
         .route("/t/{id}/lock", post(thread_lock))
+        .route("/t/{id}/print", get(thread_print))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
         .route(
@@ -51,6 +52,8 @@ pub fn routes() -> Router<App> {
         .route("/p/{id}/discard", post(discard))
         .route("/p/{id}/delete", post(delete))
         .route("/p/{id}/deliver-now", post(deliver_now))
+        .route("/p/{id}/bookmark", post(bookmark_set))
+        .route("/bookmark/clear", post(bookmark_clear))
         .route("/mine", get(mine))
         .route("/preview", post(preview).layer(allow_body(TEXT_LIMIT)))
         .route("/uploads/{id}", get(upload_full))
@@ -71,6 +74,12 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let (_, waiting) = cx.queue;
     let next = cx.next_delivery_label();
     let away_box = away_box(&cx, away::summary(&app, &cx.me, cx.now).await?, round);
+    let bookmark = bookmarks::get(&app, &cx.me).await?;
+    // Shown in its thread's row when that thread is listed, else on its own.
+    let listed_bookmark = bookmark
+        .as_ref()
+        .filter(|b| unread.iter().any(|u| u.thread.id == b.thread_id));
+    let lone_bookmark = bookmark.as_ref().filter(|_| listed_bookmark.is_none());
     let body = html! {
         (away_box)
         h1 { (t("New since your last visit")) }
@@ -83,7 +92,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 @if let Some(next) = &next { p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[next])) } }
             }
         } @else if cx.me.classic() {
-            (unread_table(&cx, &unread, round))
+            (unread_table(&cx, &unread, round, listed_bookmark))
         } @else {
             div.cards { @for u in &unread {
                 article.card.unread data-nav-item {
@@ -101,6 +110,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                         }
                     }
                     p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
+                    @if let Some(b) = listed_bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                 }
             } }
             div.caught-up {
@@ -113,6 +123,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 @if let Some(next) = &next { p.muted.small { (tf("The next delivery is at {}.", &[next])) } }
             }
         }
+        @if let Some(b) = lone_bookmark { (bookmark_link(b, round, true)) }
         h2 #alueet tabindex="-1" { (t("Boards")) }
         (index)
     };
@@ -122,7 +133,12 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
 /// The classic layout's unread list: one row per thread, titles aligned
 /// in one column, the newest post on the right. Same links, order and
 /// navigation hooks as the cards.
-fn unread_table(cx: &Ctx, unread: &[posts::Unread], round: Option<i64>) -> Html {
+fn unread_table(
+    cx: &Ctx,
+    unread: &[posts::Unread],
+    round: Option<i64>,
+    bookmark: Option<&bookmarks::Bookmark>,
+) -> Html {
     html! {
         table.forum-index.unread-list {
             caption.visually-hidden { (t("Unread threads")) }
@@ -139,6 +155,7 @@ fn unread_table(cx: &Ctx, unread: &[posts::Unread], round: Option<i64>) -> Html 
                         a.name data-nav-open href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) }
                         @if u.is_new_thread { " " span.badge.new { (t("new thread")) } }
                         div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160)) }
+                        @if let Some(b) = bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                     }
                     td { a href={"/b/" (u.board.slug)} { (u.board.name) } }
                     td.small {
@@ -153,6 +170,21 @@ fn unread_table(cx: &Ctx, unread: &[posts::Unread], round: Option<i64>) -> Html 
                     }
                 }
             } }
+        }
+    }
+}
+
+/// The way back to the reader's bookmark, with a way to remove it. On its
+/// own it names the thread; in the thread's row it needn't.
+fn bookmark_link(b: &bookmarks::Bookmark, round: Option<i64>, named: bool) -> Html {
+    html! {
+        p.bookmark.small {
+            a href=(with_v(&format!("/t/{}#p-{}", b.thread_id, b.post_id), round)) { (t("Continue from your bookmark")) }
+            @if named { " · " (b.thread_title) }
+            " "
+            form.inline method="post" action="/bookmark/clear" {
+                button.link type="submit" { (t("Remove bookmark")) }
+            }
         }
     }
 }
@@ -544,7 +576,15 @@ async fn thread(
         }
         reply_body.push_str(&markdown::quote(&v.author_name, &v.post.body_md));
     }
-    let pc = cx.post_ctx();
+    let saved = bookmarks::get(&app, &cx.me).await?;
+    // Posts are offered "Move bookmark here" wherever the bookmark is; the
+    // marker and the fold only care about one in this thread.
+    let bookmark = saved
+        .as_ref()
+        .filter(|b| b.thread_id == tp.thread.id)
+        .map(|b| b.post_id);
+    let mut pc = cx.post_ctx();
+    pc.bookmark = saved.map(|b| b.post_id);
     let read_before = tp
         .first_unread_id
         .is_some_and(|f| tp.posts.first().is_some_and(|p| p.post.id != f));
@@ -556,13 +596,21 @@ async fn thread(
     let first_unread_at = tp
         .first_unread_id
         .and_then(|f| tp.posts.iter().position(|v| v.post.id == f));
-    let fold = crate::domain::reading::fold(tp.posts.len(), first_unread_at)
+    // Nor may the fold hide the bookmark.
+    let bookmark_at = bookmark.and_then(|b| tp.posts.iter().position(|v| v.post.id == b));
+    let keep_from = match (first_unread_at, bookmark_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let fold = crate::domain::reading::fold(tp.posts.len(), keep_from)
         .unwrap_or(tp.posts.len()..tp.posts.len());
     let show = |posts: &[posts::PostView]| {
         html! {
             @for v in posts {
                 @if read_before && Some(v.post.id) == tp.first_unread_id {
                     div.divider id="new" { span { (t("New since your last visit")) } }
+                } @else if Some(v.post.id) == bookmark {
+                    div.divider.bookmark id="bookmark" { span { (t("You stopped here")) } }
                 }
                 (layout::post(v, &pc))
             }
@@ -573,6 +621,9 @@ async fn thread(
         div.row.title-row {
             h1.grow { (tp.thread.title) }
             @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
+        }
+        @if tp.thread.is_delivered() {
+            p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
         }
         (note_box(tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
@@ -642,6 +693,48 @@ async fn thread(
         }
     };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
+}
+
+/// The whole thread in one column, for paper or a PDF. Opening it marks
+/// nothing read.
+async fn thread_print(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let (thread, board, posts) = posts::thread_for_print(&app, &cx.me, id).await?;
+    let tz = cx.tz();
+    // Paper outlives "this year": every date carries its year.
+    let date = |at: &str| {
+        let d = crate::db::parse_ts(at);
+        layout::when(d, d + chrono::Duration::days(400), tz)
+    };
+    let site = cx.settings.instance_name.clone();
+    let body = html! {
+        main.print {
+            p.back { a href={"/t/" (thread.id)} { (t("Back to the thread")) } }
+            header {
+                p.small.muted { (site) " · " (board.name) }
+                h1 { (thread.title) }
+            }
+            @for v in &posts {
+                @if v.post.status == "deleted" {
+                    article.post.deleted { p.muted { (tf("A post by {} was deleted.", &[&v.author_name])) } }
+                } @else {
+                    article.post {
+                        header {
+                            b.author { (v.author_name) }
+                            @if let Some(at) = v.post.delivered_at.as_deref() { " · " span.muted { (date(at)) } }
+                            @if v.post.edited_at.is_some() { " · " span.muted { (t("edited")) } }
+                        }
+                        div.body lang=(crate::i18n::content().code()) { (layout::render_body(&v.post.body_md)) }
+                    }
+                }
+            }
+        }
+    };
+    Ok(layout::print_page(&thread.title, &site, body).into_response())
 }
 
 /// The end of a thread in a reading round: on to the next unread thread up
@@ -831,6 +924,23 @@ async fn permalink(
         return Err(AppError::NotFound.into());
     }
     Ok(Redirect::to(&format!("/t/{}#p-{}", p.thread_id, p.id)).into_response())
+}
+
+async fn bookmark_set(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+) -> WebResult {
+    bookmarks::set(&app, &me, id, app.now()).await?;
+    Ok(go(
+        "/",
+        Some("Bookmark saved. It's here on New when you come back."),
+    ))
+}
+
+async fn bookmark_clear(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
+    bookmarks::clear(&app, &me).await?;
+    Ok(go("/", Some("Bookmark removed.")))
 }
 
 async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {

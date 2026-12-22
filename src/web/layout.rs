@@ -255,6 +255,24 @@ fn shortcuts_help() -> Html {
     }
 }
 
+/// A page for paper: the forum's stylesheet, but no theme (a dark theme
+/// would print dark), no navigation and no script.
+pub fn print_page(title: &str, site: &str, body: Html) -> Html {
+    html! {
+        (DOCTYPE)
+        html lang=(i18n::current().code()) {
+            head {
+                meta charset="utf-8";
+                meta name="robots" content="noindex, nofollow, noarchive";
+                meta name="referrer" content="same-origin";
+                title { (title) " · " (site) }
+                link rel="stylesheet" href={"/static/app.css?v=" (*super::ASSET_VERSION)};
+            }
+            body.print { (body) }
+        }
+    }
+}
+
 pub fn bare(title: &str, body: Html) -> Html {
     bare_site(title, "Slowpost", body)
 }
@@ -334,6 +352,8 @@ pub struct PostCtx<'a> {
     pub batched: bool,
     /// The reading round's cutoff, kept in every link and form.
     pub round: Option<i64>,
+    /// The post the reader's bookmark is on, if any.
+    pub bookmark: Option<i64>,
 }
 
 pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
@@ -363,6 +383,13 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
             footer.actions {
                 a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
+                @if c.bookmark != Some(p.id) {
+                    form.inline method="post" action=(super::with_v(&format!("/p/{}/bookmark", p.id), c.round)) {
+                        button.link type="submit" {
+                            @if c.bookmark.is_some() { (t("Move bookmark here")) } @else { (t("Bookmark here")) }
+                        }
+                    }
+                }
                 @if mine || c.me.is_admin() {
                     details.confirm {
                         summary { (t("Delete")) }

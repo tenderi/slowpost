@@ -2779,3 +2779,254 @@ async fn bulk_read_takes_a_list_longer_than_an_ordinary_form() {
     assert!(r.location().starts_with("/?notice="), "{}", r.location());
     assert_eq!(marks().await, n);
 }
+
+#[tokio::test]
+async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, first) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+    let mut ids = vec![first.id];
+    for i in 1..20 {
+        h.advance(chrono::Duration::minutes(1));
+        let (p, _) = posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+        ids.push(p.id);
+    }
+    let a = sign_in(&h, &anna).await;
+    let path = format!("/t/{}", thread.id);
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    assert!(page.contains("Bookmark here"));
+    assert!(!page.contains("Move bookmark here"));
+
+    // Anna stops at post 5 and goes home.
+    let r = send(&h, form(&format!("/p/{}/bookmark", ids[5]), Some(&a), "")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(r.location().starts_with("/?notice="), "{}", r.location());
+    let target = format!("/t/{}#p-{}", thread.id, ids[5]);
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(
+        home.contains("You're all caught up."),
+        "the bookmark isn't unread"
+    );
+    assert!(home.contains("Continue from your bookmark"));
+    assert!(
+        home.contains(&target) || home.contains(&format!("#p-{}\"", ids[5])),
+        "{home}"
+    );
+    assert!(home.contains(" · Camping"), "named when on its own");
+    // Pekka sees none of it.
+    let p = sign_in(&h, &pekka).await;
+    assert!(
+        !send(&h, get("/", Some(&p)))
+            .await
+            .body
+            .contains("Continue from your bookmark")
+    );
+
+    // Five more posts arrive. The thread is listed; the bookmark sits in its
+    // row, and the title still resumes at the first unread post.
+    for i in 20..25 {
+        h.advance(chrono::Duration::minutes(1));
+        let (p, _) = posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+        ids.push(p.id);
+    }
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let home = send(&h, get("/", Some(&a))).await.body;
+        let list_end = home.find("id=\"alueet\"").unwrap();
+        let link = home.find("Continue from your bookmark").expect(layout);
+        assert!(link < list_end, "{layout}: in the list");
+        assert!(!home.contains(" · Camping"), "{layout}: not named again");
+        assert!(
+            home.contains(&format!("#p-{}", ids[20])),
+            "{layout}: title resumes at unread"
+        );
+    }
+
+    // In the thread: the marker at post 5, which the fold must not hide, and
+    // the new posts' divider where they start.
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    let marker = page.find("You stopped here").expect("marker");
+    let post5 = page.find("<p>Post 5</p>").unwrap();
+    assert!(marker < post5 && post5 < page.find("<p>Post 6</p>").unwrap());
+    if let Some(fold_at) = page.find("<details class=\"fold\">") {
+        let fold_end = fold_at + page[fold_at..].find("</details>").unwrap();
+        assert!(
+            !(fold_at..fold_end).contains(&post5),
+            "the fold hid the bookmark"
+        );
+    }
+    assert!(page.find("id=\"new\"").unwrap() > post5);
+    assert!(page.contains("Move bookmark here"));
+    // No button on the bookmarked post itself.
+    let art5 = page[..post5].rfind("<article").unwrap();
+    let art5_end = post5 + page[post5..].find("</article>").unwrap();
+    assert!(!page[art5..art5_end].contains("bookmark here"));
+
+    // Where the bookmark and the first unread post coincide, the unread
+    // divider alone is shown.
+    h.advance(chrono::Duration::minutes(1));
+    let (p25, _) = posts::reply_now(&h.app, &admin, thread.id, "Post 25", h.now())
+        .await
+        .unwrap();
+    posts::reply_now(&h.app, &admin, thread.id, "Post 26", h.now())
+        .await
+        .unwrap();
+    slowpost::service::bookmarks::set(&h.app, &anna, p25.id, h.now())
+        .await
+        .unwrap();
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    assert!(page.contains("id=\"new\""));
+    assert!(!page.contains("You stopped here"));
+
+    // A deleted post keeps its place: the link still leads to it.
+    posts::delete(&h.app, &admin, p25.id).await.unwrap();
+    let page = send(&h, get(&path, Some(&a))).await.body;
+    assert!(page.contains("You stopped here"));
+    assert!(page.contains(&format!("id=\"p-{}\"", p25.id)));
+    // Nor can a deleted post be bookmarked anew.
+    let r = send(&h, form(&format!("/p/{}/bookmark", p25.id), Some(&a), "")).await;
+    assert!(r.status.is_client_error(), "{}", r.status);
+
+    // Removing it.
+    let r = send(&h, form("/bookmark/clear", Some(&a), "")).await;
+    assert!(r.location().starts_with("/?notice="));
+    assert!(
+        !send(&h, get("/", Some(&a)))
+            .await
+            .body
+            .contains("Continue from your bookmark")
+    );
+    // Removing it again does no harm.
+    let r = send(&h, form("/bookmark/clear", Some(&a), "")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_bookmark_in_another_thread_is_moved_not_added() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (a_thread, a_post) =
+        posts::new_thread(&h.app, &admin, board.id, "Alpha", "In A", true, h.now())
+            .await
+            .unwrap();
+    let (b_thread, b_post) =
+        posts::new_thread(&h.app, &admin, board.id, "Beta", "In B", true, h.now())
+            .await
+            .unwrap();
+    let a = sign_in(&h, &anna).await;
+    // She has read A.
+    send(&h, get(&format!("/t/{}", a_thread.id), Some(&a))).await;
+    send(
+        &h,
+        form(&format!("/p/{}/bookmark", a_post.id), Some(&a), ""),
+    )
+    .await;
+    // In B, the button says it moves the bookmark, and there's no marker.
+    let page = send(&h, get(&format!("/t/{}", b_thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(page.contains("Move bookmark here"), "{page}");
+    assert!(!page.contains("Bookmark here<"));
+    assert!(!page.contains("You stopped here"));
+    // Moving it takes it out of A.
+    send(
+        &h,
+        form(&format!("/p/{}/bookmark", b_post.id), Some(&a), ""),
+    )
+    .await;
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(
+        home.contains(&format!("#p-{}", b_post.id)) && home.contains(" · Beta"),
+        "{home}"
+    );
+    assert!(!home.contains(&format!("#p-{}", a_post.id)));
+    let page = send(&h, get(&format!("/t/{}", a_thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(!page.contains("You stopped here"));
+    assert!(page.contains("Move bookmark here"));
+}
+
+#[tokio::test]
+async fn the_print_view_shows_the_whole_thread_and_marks_nothing_read() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let (thread, first) =
+        posts::new_thread(&h.app, &admin, board.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+    for i in 1..25 {
+        h.advance(chrono::Duration::minutes(1));
+        posts::reply_now(&h.app, &admin, thread.id, &format!("Post {i}"), h.now())
+            .await
+            .unwrap();
+    }
+    posts::delete(&h.app, &admin, first.id).await.unwrap();
+    let a = sign_in(&h, &anna).await;
+    let print = format!("/t/{}/print", thread.id);
+
+    let r = send(&h, get(&print, Some(&a))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let page = r.body;
+    assert!(page.contains("<h1>Camping</h1>"));
+    assert!(page.contains("Trips"));
+    // Every post, in order; the deleted one as its placeholder.
+    assert!(page.contains("A post by Admin was deleted."), "{page}");
+    let mut last = 0;
+    for i in 1..25 {
+        let at = page
+            .find(&format!("<p>Post {i}</p>"))
+            .unwrap_or_else(|| panic!("post {i}"));
+        assert!(at > last, "post {i} out of order");
+        last = at;
+    }
+    assert!(!page.contains("<details"), "nothing folded");
+    // Dates carry the year, even this year's.
+    let year = h.now().format("%Y").to_string();
+    assert!(page.contains(&year), "{page}");
+    // Paper needs no navigation, actions, theme or script.
+    for absent in ["Quote", "Reply", "<nav", "<script", "/theme/", "Bookmark"] {
+        assert!(!page.contains(absent), "{absent}");
+    }
+
+    // Printing is not reading: the thread is still unread for Anna.
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(
+        home.contains("Camping") && !home.contains("You're all caught up."),
+        "{home}"
+    );
+    // The thread page links to it.
+    let thread_page = send(&h, get(&format!("/t/{}", thread.id), Some(&a)))
+        .await
+        .body;
+    assert!(thread_page.contains(&format!("href=\"{print}\"")));
+
+    // A thread that isn't delivered yet can't be printed, even by its author.
+    let (draft, _) = posts::new_thread(&h.app, &anna, board.id, "Mine", "Draft", false, h.now())
+        .await
+        .unwrap();
+    let r = send(&h, get(&format!("/t/{}/print", draft.id), Some(&a))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // And not without signing in.
+    let r = send(&h, get(&print, None)).await;
+    assert_ne!(r.status, StatusCode::OK);
+}

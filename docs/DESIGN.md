@@ -305,8 +305,8 @@ The [forum redesign](FORUM-UX.md) records the design agreed for prototyping.
 **Done (December 2026).** A delivery cutoff is carried through a reading session, so readers
 can finish while new posts arrive. The whole conversation is always shown.
 
-**Deferred.** A single private bookmark for interruptions will be a separate
-change, independent of read marks and email eligibility.
+**Done (December 2026).** A single private bookmark for interruptions,
+independent of read marks and email eligibility (`bookmarks`, migration 0005).
 
 ## Decisions
 
@@ -359,6 +359,8 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **CI actions are pinned to commits (December 2026).** The deploy workflow builds the binary that the server runs, so a moved tag in someone else's repository must not change what is built. Renovate proposes the updates.
 - **A new passkey is announced by email (December 2026).** Adding one needs only a signed-in browser, so a stolen session could become lasting access. Asking for a fresh sign-in first would add a step to every honest use; an email to the member's address costs nothing and is the same notice an address change sends. It is best effort: a failed send is logged and the passkey stays.
 - **Footnotes are rendered by Slowpost, not passed through (December 2026).** A thread page shows many posts, so the renderer's own footnote ids would clash. Slowpost numbers each post's footnotes by first use and scopes their ids to the post (`fn-p12-1`), or to a hash of the text where there is no post, such as a preview. Labels never reach the page, only a footnote's first reference is a link target, and a note that the text can't reach, even through other notes, is left out. The sanitiser accepts an `id` only in exactly that form, so a post still can't name an element. Email gets plain `[1]` markers and a numbered list, since in-page links don't work there.
+- **The print view is not a visit (December 2026).** `/t/{id}/print` shows every delivered post, folded ones included, without marking anything read: printing a thread to read later shouldn't take it out of the next digest. It uses the forum's stylesheet without the member's theme, since a dark theme would print dark, and every date shows its year, because paper outlives "this year".
+- **One private bookmark, kept apart from read marks (December 2026).** Opening a thread marks it read even if the reader stops halfway; changing that would make unread counts and digests depend on scrolling. Instead each member has one bookmark, set from a post and offered on New. Only one, so it can't grow into a second reading list. It stores just the post: the title is looked up when shown, a deleted post keeps its placeholder as the anchor, and removing the post or thread removes the bookmark. The fold never hides it, and where it coincides with the first unread post only the unread divider is shown.
 - **Translations: English keys, one table per language.** Strings stay readable in the source (`t("Save")`), and `src/i18n/fi.rs` maps each to Finnish. No gettext or Fluent: two languages and a few hundred strings don't need plural rules beyond a couple of `1`/`n` branches. A test scans the source for marked strings and fails on any missing translation or placeholder mismatch. The language is a task-local set per request: the member's saved choice, else a visitor's `slowpost_lang` cookie, else the forum's. The header button saves a member's choice, so their emails follow it. Emails take the recipient's language explicitly. Text in the browser script comes from `data-` attributes the server translates; the stylesheet holds no words.
 
 Schema differences from the sketch above:

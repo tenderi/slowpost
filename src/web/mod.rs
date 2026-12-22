@@ -550,6 +550,7 @@ impl Ctx {
             tz: self.tz(),
             batched: self.settings.batched,
             round: self.round,
+            bookmark: None,
         }
     }
 

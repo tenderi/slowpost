@@ -1287,4 +1287,18 @@ pub static TABLE: &[(&str, &str)] = &[
         "Hello {},\n\nA passkey called \"{}\" was added to your account on {}. From now on it can sign in to your account.\n\nIf you didn't add it, remove it at once in your profile, choose \"Sign out everywhere\", and tell an admin:\n{}\n",
         "Hei {0},\n\nTiliisi lisättiin palvelussa {2} pääsyavain nimeltä ”{1}”. Sillä voi tästä lähtien kirjautua tilillesi.\n\nJos et lisännyt sitä itse, poista se heti profiilistasi, valitse ”Kirjaudu ulos kaikkialta” ja kerro ylläpitäjälle:\n{3}\n",
     ),
+    ("Bookmark here", "Kirjanmerkki tähän"),
+    ("Move bookmark here", "Siirrä kirjanmerkki tähän"),
+    ("You stopped here", "Jäit tähän"),
+    ("Continue from your bookmark", "Jatka kirjanmerkistä"),
+    ("Remove bookmark", "Poista kirjanmerkki"),
+    (
+        "Bookmark saved. It's here on New when you come back.",
+        "Kirjanmerkki tallennettu. Löydät sen täältä Uudet-sivulta, kun palaat.",
+    ),
+    ("Bookmark removed.", "Kirjanmerkki poistettu."),
+    (
+        "That post can't be bookmarked.",
+        "Tähän viestiin ei voi asettaa kirjanmerkkiä.",
+    ),
 ];

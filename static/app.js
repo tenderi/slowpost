@@ -92,10 +92,17 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     });
   }
 
-  // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft.
+  // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft;
+  // Ctrl/Cmd+K makes a link; Ctrl/Cmd+Shift+L adds an image.
   form.addEventListener("keydown", (e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    if (e.key === "Enter") {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.target === body && !e.shiftKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      insertLink(body);
+      body.dispatchEvent(new Event("input"));
+    } else if (e.shiftKey && (e.key === "l" || e.key === "L")) {
+      if (file) { e.preventDefault(); file.click(); }
+    } else if (e.key === "Enter") {
       const b = form.querySelector("button[value=send]") || form.querySelector("button[value=save]");
       if (b) { e.preventDefault(); form.requestSubmit(b); }
     } else if (e.key === "s" || e.key === "S") {
@@ -104,6 +111,26 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     }
   });
 });
+
+// [text](address): the selection becomes the text, or the address if it
+// looks like one; whatever is left to type is selected.
+function insertLink(area) {
+  const start = area.selectionStart, end = area.selectionEnd;
+  const sel = area.value.slice(start, end);
+  const isUrl = /^(https?:\/\/|\/)\S+$/.test(sel.trim());
+  const text = isUrl ? "" : sel;
+  const url = isUrl ? sel.trim() : "https://";
+  area.focus();
+  area.setRangeText(`[${text}](${url})`, start, end, "end");
+  if (isUrl) {
+    // Cursor between the brackets, for the text.
+    area.setSelectionRange(start + 1, start + 1);
+  } else {
+    // The address selected, ready to be typed over.
+    const at = start + text.length + 3;
+    area.setSelectionRange(at, at + url.length);
+  }
+}
 
 // Quote: with text selected inside the post, quote just that.
 function quoteSelection(post) {

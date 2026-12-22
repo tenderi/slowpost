@@ -248,6 +248,8 @@ fn shortcuts_help() -> Html {
                 tr { td { kbd { "g" } " " kbd { "y" } } td { (t("Go to Yours")) } }
                 tr { td { kbd { "Ctrl" } " " kbd { "Enter" } } td { (t("Send, while writing")) } }
                 tr { td { kbd { "Ctrl" } " " kbd { "S" } } td { (t("Save the draft, while writing")) } }
+                tr { td { kbd { "Ctrl" } " " kbd { "K" } } td { (t("Make a link, while writing")) } }
+                tr { td { kbd { "Ctrl" } " " kbd { "Shift" } " " kbd { "L" } } td { (t("Add an image, while writing")) } }
                 tr { td { kbd { "Esc" } } td { (t("Leave the text box / close this")) } }
             }
             form method="dialog" { button { (t("Close")) } }

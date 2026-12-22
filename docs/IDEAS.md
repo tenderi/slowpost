@@ -154,10 +154,9 @@ days, L a week or more, or a new dependency.
 - **44. ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
 ## Access
 
-- **47. Shortcuts for links and images in the editor.** Reading shortcuts exist
-  (`j`, `k`, `g`, `r`, and `q`, which quotes the post or the selection).
-  The editor has only send and save. Inserting a link or an image is
-  what's missing. *Size S.*
+- **47. Shortcuts for links and images in the editor.** Ctrl+K and
+  Ctrl+Shift+L, beside the existing reading shortcuts. *Built (December
+  2026).*
 - **48. Screen reader review.** Audit the pages with a screen reader and fix
   what is found. *Size M.*
 - **49. Larger text setting.** A per-member text size, beyond the browser's

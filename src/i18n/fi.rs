@@ -1312,4 +1312,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "About {} minutes of reading.",
         "Luettavaa noin {} minuutiksi.",
     ),
+    ("Make a link, while writing", "Lisää linkki kirjoittaessa"),
+    ("Add an image, while writing", "Lisää kuva kirjoittaessa"),
 ];

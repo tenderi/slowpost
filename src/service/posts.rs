@@ -835,6 +835,8 @@ pub struct Unread {
     pub latest: PostView,
     /// True when the whole thread is new to the viewer.
     pub is_new_thread: bool,
+    /// Words in the unread posts, for the reading-time estimate.
+    pub words: usize,
 }
 
 /// Threads with posts the member hasn't read, oldest news first, so the page
@@ -899,6 +901,14 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
             is_new_thread: first_seq.is_some_and(|s| s > read) && first.post.seq == first_seq,
             thread,
             new_posts: new.len() as i64,
+            words: new
+                .iter()
+                .map(|v| {
+                    crate::domain::markdown::plain_text(&v.post.body_md)
+                        .split_whitespace()
+                        .count()
+                })
+                .sum(),
             last_unread_seq,
             authors,
             first_unread: first,

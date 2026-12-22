@@ -1303,4 +1303,13 @@ pub static TABLE: &[(&str, &str)] = &[
         "That post can't be bookmarked.",
         "Tähän viestiin ei voi asettaa kirjanmerkkiä.",
     ),
+    (
+        "Less than a minute of reading.",
+        "Luettavaa alle minuutiksi.",
+    ),
+    ("About a minute of reading.", "Luettavaa noin minuutiksi."),
+    (
+        "About {} minutes of reading.",
+        "Luettavaa noin {} minuutiksi.",
+    ),
 ];

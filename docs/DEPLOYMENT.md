@@ -13,22 +13,27 @@ The reference server is the smallest UpCloud plan (1 core, 1 GB RAM, 10 GB disk)
 
 ## 1. Install the forum
 
-Download the release archive (`slowpost-x86_64-linux.tar.gz`) and `SHA256SUMS` from the project's Releases page to the server. Check that the archive arrived intact, then unpack it:
+Download the release archive (`slowpost-x86_64-linux.tar.gz`) and `SHA256SUMS` from the project's Releases page into an empty directory. Check them **before unpacking anything**, and stop if either check fails:
 
 ```sh
 sha256sum -c SHA256SUMS
+```
+
+That shows the download arrived intact. Releases from 0.3.0 on also carry a signed build attestation, a statement signed through GitHub and Sigstore that this repository's release workflow built the archive from a given tag. With the GitHub CLI on any machine, check that it was built from the tag you meant (here v0.3.0):
+
+```sh
+gh attestation verify slowpost-x86_64-linux.tar.gz --repo tenderi/slowpost \
+  --signer-workflow tenderi/slowpost/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.3.0
+```
+
+Then unpack and install:
+
+```sh
 tar xzf slowpost-x86_64-linux.tar.gz
 cd slowpost
 ./deploy/install.sh ./slowpost forum.example.org
 ```
-
-Each release from 0.3.0 on also carries a signed build attestation: a statement, signed through GitHub and Sigstore, that the archive was built by this repository's release workflow from the tagged commit. To check it, on any machine with the GitHub CLI:
-
-```sh
-gh attestation verify slowpost-x86_64-linux.tar.gz --repo tenderi/slowpost
-```
-
-The checksum only shows the download wasn't damaged; the attestation shows who built it.
 
 The script creates a `slowpost` system user and installs the binary to `/usr/local/bin/slowpost`. It writes `/var/lib/slowpost/config.toml` from the example, and starts the `slowpost` systemd service, which listens on `127.0.0.1:8080`.
 
@@ -180,7 +185,7 @@ The same steps rebuild the real forum on a new server, with `./deploy/restore.sh
 
 ## Upgrading
 
-Download the new release and run `./deploy/install.sh ./slowpost forum.example.org` again. It replaces the binary and restarts the service, and keeps the config. Database migrations run on start. Back up first if you're cautious: `litestream` already has the database, and `systemctl start slowpost-backup` covers the rest.
+Download the new release, check it as in step 1 (with the new tag), and run `./deploy/install.sh ./slowpost forum.example.org` again. It replaces the binary and restarts the service, and keeps the config. Database migrations run on start. Back up first if you're cautious: `litestream` already has the database, and `systemctl start slowpost-backup` covers the rest.
 
 ### Deploy on merge (optional)
 

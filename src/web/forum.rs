@@ -83,6 +83,16 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     let body = html! {
         (away_box)
         h1 { (t("New since your last visit")) }
+        @if !unread.is_empty() {
+            @let words: usize = unread.iter().map(|u| u.words).sum();
+            p.muted.reading-time {
+                @match crate::domain::reading::minutes(words) {
+                    0 => (t("Less than a minute of reading.")),
+                    1 => (t("About a minute of reading.")),
+                    n => (tf("About {} minutes of reading.", &[&n])),
+                }
+            }
+        }
         @if waiting > 0 {
             p.muted { a href="/mine" { @if waiting == 1 { (t("You have 1 post waiting for delivery.")) } @else { (tf("You have {} posts waiting for delivery.", &[&waiting])) } } }
         }

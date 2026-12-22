@@ -188,7 +188,8 @@ fn unread_table(
 /// own it names the thread; in the thread's row it needn't.
 fn bookmark_link(b: &bookmarks::Bookmark, round: Option<i64>, named: bool) -> Html {
     html! {
-        p.bookmark.small {
+        // A div, not a p: a form inside a p ends the paragraph early.
+        div.bookmark.small {
             a href=(with_v(&format!("/t/{}#p-{}", b.thread_id, b.post_id), round)) { (t("Continue from your bookmark")) }
             @if named { " · " (b.thread_title) }
             " "

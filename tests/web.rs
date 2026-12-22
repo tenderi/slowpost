@@ -787,6 +787,7 @@ async fn pages_render_for_members_and_admins() {
     ] {
         let r = send(&h, get(p, Some(&ca))).await;
         assert_eq!(r.status, StatusCode::OK, "{p}");
+        no_form_inside_a_paragraph(&r.body);
     }
     assert_eq!(
         send(&h, get("/admin", Some(&ca))).await.location(),
@@ -2780,6 +2781,24 @@ async fn bulk_read_takes_a_list_longer_than_an_ordinary_form() {
     assert_eq!(marks().await, n);
 }
 
+/// Browsers end a paragraph at a form, so a form written inside a <p>
+/// lands outside it, on its own line.
+fn no_form_inside_a_paragraph(page: &str) {
+    let mut rest = page;
+    while let Some(i) = rest.find("<p") {
+        let after = &rest[i + 2..];
+        if after.starts_with('>') || after.starts_with(' ') {
+            let end = after.find("</p>").unwrap_or(after.len());
+            assert!(
+                !after[..end].contains("<form"),
+                "a form inside a paragraph: <p{}",
+                &after[..end.min(300)]
+            );
+        }
+        rest = after;
+    }
+}
+
 #[tokio::test]
 async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
     let h = h_instant().await;
@@ -2821,6 +2840,7 @@ async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
         "{home}"
     );
     assert!(home.contains(" · Camping"), "named when on its own");
+    no_form_inside_a_paragraph(&home);
     // Pekka sees none of it.
     let p = sign_in(&h, &pekka).await;
     assert!(
@@ -2851,6 +2871,7 @@ async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
         let link = home.find("Continue from your bookmark").expect(layout);
         assert!(link < list_end, "{layout}: in the list");
         assert!(!home.contains(" · Camping"), "{layout}: not named again");
+        no_form_inside_a_paragraph(&home);
         assert!(
             home.contains(&format!("#p-{}", ids[20])),
             "{layout}: title resumes at unread"
@@ -2872,6 +2893,7 @@ async fn a_bookmark_brings_a_reader_back_without_touching_read_marks() {
     }
     assert!(page.find("id=\"new\"").unwrap() > post5);
     assert!(page.contains("Move bookmark here"));
+    no_form_inside_a_paragraph(&page);
     // No button on the bookmarked post itself.
     let art5 = page[..post5].rfind("<article").unwrap();
     let art5_end = post5 + page[post5..].find("</article>").unwrap();

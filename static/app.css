@@ -117,6 +117,13 @@ nav.tabs a.on { color: var(--text); border-bottom: 2px solid var(--accent); }
 .body img { max-width: 100%; height: auto; border-radius: 6px; display: block; }
 .body a.img { display: inline-block; margin: 4px 0; }
 .body table { border-collapse: collapse; margin: 0 0 12px; font-family: var(--sans); font-size: 15px; }
+.body sup.fn-ref { line-height: 0; font-family: var(--sans); font-size: 12px; }
+.body sup.fn-ref a { text-decoration: none; padding: 0 1px; }
+.body .footnotes { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+.body .footnotes ol { margin: 0; padding-left: 22px; }
+.body .footnotes li p { display: inline; margin: 0; }
+.body .footnotes li:target { color: var(--text); }
+.body .fn-back { margin-left: 6px; text-decoration: none; }
 .body th, .body td { border: var(--bw, 1px) solid var(--line); padding: 4px 8px; }
 .body h1, .body h2, .body h3 { font-size: 20px; margin: 16px 0 8px; }
 footer.actions { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 14px; border-top: var(--bw, 1px) solid var(--line); padding-top: 6px; margin-top: 6px; }

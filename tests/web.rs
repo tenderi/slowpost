@@ -3075,3 +3075,44 @@ async fn home_says_roughly_how_long_the_unread_posts_take_to_read() {
     let home = send(&h, get("/", Some(&a))).await.body;
     assert!(!home.contains("of reading."), "{home}");
 }
+
+#[tokio::test]
+async fn identical_posts_keep_their_footnotes_apart_on_both_pages() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let text = "Sauna[^h] and again[^h].\n\n[^h]: Hot.";
+    let (thread, one) = posts::new_thread(&h.app, &admin, board.id, "Notes", text, true, h.now())
+        .await
+        .unwrap();
+    let (two, _) = posts::reply_now(&h.app, &admin, thread.id, text, h.now())
+        .await
+        .unwrap();
+    let a = sign_in(&h, &anna).await;
+    for path in [
+        format!("/t/{}", thread.id),
+        format!("/t/{}/print", thread.id),
+    ] {
+        let page = send(&h, get(&path, Some(&a))).await.body;
+        let split = page.find("<p>Sauna<sup").unwrap();
+        let second = split + 1 + page[split + 1..].find("<p>Sauna<sup").expect(&path);
+        for (post, part) in [(one.id, &page[..second]), (two.id, &page[second..])] {
+            for id in [format!("fn-p{post}-1"), format!("fnref-p{post}-1")] {
+                assert_eq!(
+                    page.matches(&format!("id=\"{id}\"")).count(),
+                    1,
+                    "{path}: {id}"
+                );
+                assert!(
+                    part.contains(&format!("id=\"{id}\"")),
+                    "{path}: {id} in its post"
+                );
+                assert!(
+                    part.contains(&format!("href=\"#{id}\"")),
+                    "{path}: link to {id}"
+                );
+            }
+        }
+    }
+}

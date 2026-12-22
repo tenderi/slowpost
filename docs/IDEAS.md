@@ -77,9 +77,9 @@ days, L a week or more, or a new dependency.
   date. Build a date grid only if a real group struggles to reconcile the
   replies, and then keep it open long enough for members who read by
   digest. *Size: none, then M.*
-- **12. Footnotes in Markdown.** Long-form writing benefits from them. Tables are
-  already on; footnotes are one renderer option away, plus sanitiser rules
-  for their links. *Size S.*
+- **12. Footnotes in Markdown.** Long-form writing benefits from them.
+  *Built (December 2026),* with ids unique per post and plain markers in
+  email.
 - **13. Spoiler blocks.** Hidden until clicked, for book, film and game threads.
   *Changed in review:* raw HTML is shown as text, so it needs its own
   Markdown syntax, rendered as `<details>` on the web (no JavaScript). Email

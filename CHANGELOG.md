@@ -6,7 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
-- Two shortcuts while writing: Ctrl+K makes a link (from the selected text, or around a selected address) and Ctrl+Shift+L opens the image picker. Both are listed under `?`.
+- Ctrl+K while writing makes a link, from the selected text or around a selected address. The `?` dialog lists it, and says that pasting or dropping an image into the text box adds it.
 - New says roughly how long the unread posts take to read ("About 3 minutes of reading."), so you can decide whether to read now or later.
 - A print view for every thread ("Print view" under the title): the whole conversation in one column, with full dates and no buttons, for paper or a PDF. Opening it doesn't mark anything read.
 - A private bookmark. "Bookmark here" under any post marks where you stopped; New then offers "Continue from your bookmark", and the thread shows "You stopped here" at that post. Each member has one, and moving it replaces the old one. It doesn't change what counts as read or what goes into your emails. Adds migration 0005.

@@ -93,15 +93,14 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   }
 
   // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft;
-  // Ctrl/Cmd+K makes a link; Ctrl/Cmd+Shift+L adds an image.
+  // Ctrl/Cmd+K makes a link. (Images: paste or drop them; no key is free
+  // of browsers and password managers.)
   form.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     if (e.target === body && !e.shiftKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
       insertLink(body);
       body.dispatchEvent(new Event("input"));
-    } else if (e.shiftKey && (e.key === "l" || e.key === "L")) {
-      if (file) { e.preventDefault(); file.click(); }
     } else if (e.key === "Enter") {
       const b = form.querySelector("button[value=send]") || form.querySelector("button[value=save]");
       if (b) { e.preventDefault(); form.requestSubmit(b); }

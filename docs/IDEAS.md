@@ -154,9 +154,11 @@ days, L a week or more, or a new dependency.
 - **44. ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
 ## Access
 
-- **47. Shortcuts for links and images in the editor.** Ctrl+K and
-  Ctrl+Shift+L, beside the existing reading shortcuts. *Built (December
-  2026).*
+- **47. Shortcuts for links and images in the editor.** Ctrl+K for links.
+  *Built (December 2026).* No key for images: in review, every free-looking
+  combination turned out to belong to a browser or a password manager
+  (Ctrl+Shift+L is Bitwarden's autofill), and pasting or dropping an image
+  already works, so the help says so instead.
 - **48. Screen reader review.** Audit the pages with a screen reader and fix
   what is found. *Size M.*
 - **49. Larger text setting.** A per-member text size, beyond the browser's

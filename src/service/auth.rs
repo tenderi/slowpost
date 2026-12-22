@@ -117,64 +117,73 @@ pub async fn revoke_invite(app: &App, me: &Member, id: i64, now: DateTime<Utc>) 
     Ok(())
 }
 
-/// Tells each inviter, once, that an invite of theirs expires within
-/// `INVITE_REMINDER` and hasn't been used, so they can nudge the person
-/// while the link still works. The link itself can't be included: only its
-/// hash is stored. Invites made on the command line have no one to tell,
-/// and members who are no longer active aren't written to. Each invite is
-/// marked before the email goes out, so a mail failure is logged once and
-/// not retried. Returns the number of emails sent.
+/// An invite `i` that is due a reminder, with ?1 = now and ?2 = now plus
+/// `INVITE_REMINDER`.
+macro_rules! remind_due {
+    () => {
+        "i.used_by IS NULL AND i.revoked_at IS NULL AND i.reminded_at IS NULL
+         AND i.expires_at > ?1 AND i.expires_at <= ?2
+         AND EXISTS (SELECT 1 FROM members m WHERE m.id = i.created_by AND m.status = 'active')"
+    };
+}
+
+/// Tells each inviter, once, that invites of theirs expire within
+/// `INVITE_REMINDER` unused, so they can nudge the person while the link
+/// still works. The link itself can't be included: only its hash is
+/// stored. Invites made on the command line have no one to tell, and
+/// members who are no longer active aren't written to.
+///
+/// Each inviter's invites are claimed just before their email, by one
+/// conditional update that checks everything again at the clock's current
+/// time: an earlier email can take a while, and meanwhile an invite can be
+/// used or revoked, or its maker suspended. Claiming before sending means
+/// a mail failure is logged once and not retried. Returns the number of
+/// emails sent.
 pub async fn remind_unused_invites(app: &App, now: DateTime<Utc>) -> Result<usize> {
-    let due: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT i.id, i.created_by, i.created_at FROM invites i JOIN members m ON m.id = i.created_by
-         WHERE i.used_by IS NULL AND i.revoked_at IS NULL AND i.reminded_at IS NULL
-           AND i.expires_at > ?1 AND i.expires_at <= ?2 AND m.status = 'active'
-         ORDER BY i.created_by, i.id",
-    )
+    let inviters: Vec<i64> = sqlx::query_scalar(concat!(
+        "SELECT DISTINCT i.created_by FROM invites i WHERE ",
+        remind_due!(),
+        " ORDER BY i.created_by"
+    ))
     .bind(ts(now))
     .bind(ts(now + INVITE_REMINDER))
     .fetch_all(&app.db)
     .await?;
-    if due.is_empty() {
+    if inviters.is_empty() {
         return Ok(0);
-    }
-    let mut by_member: Vec<(i64, Vec<String>)> = Vec::new();
-    for (id, member_id, created_at) in due {
-        let claimed =
-            sqlx::query("UPDATE invites SET reminded_at = ? WHERE id = ? AND reminded_at IS NULL")
-                .bind(ts(now))
-                .bind(id)
-                .execute(&app.db)
-                .await?
-                .rows_affected();
-        if claimed == 0 {
-            continue;
-        }
-        match by_member.last_mut() {
-            Some((m, dates)) if *m == member_id => dates.push(created_at),
-            _ => by_member.push((member_id, vec![created_at])),
-        }
     }
     let s = settings::load(app).await?;
     let mut sent = 0;
-    for (member_id, made) in by_member {
+    for member_id in inviters {
+        let at = app.now().max(now);
+        let mut claimed: Vec<(String, String)> = sqlx::query_as(concat!(
+            "UPDATE invites AS i SET reminded_at = ?1 WHERE i.created_by = ?3 AND ",
+            remind_due!(),
+            " RETURNING created_at, expires_at"
+        ))
+        .bind(ts(at))
+        .bind(ts(at + INVITE_REMINDER))
+        .bind(member_id)
+        .fetch_all(&app.db)
+        .await?;
+        if claimed.is_empty() {
+            continue;
+        }
+        claimed.sort_by(|a, b| a.1.cmp(&b.1));
         let m = members::get(app, member_id).await?;
         let lang = m.lang(s.language);
         let link = app.cfg.url("/invites");
-        let text = match made.as_slice() {
-            [one] => trf(
+        let when = |t: &str| crate::i18n::when(lang, parse_ts(t), at, app.cfg.tz);
+        let text = match claimed.as_slice() {
+            [(made, expires)] => trf(
                 lang,
-                "Hello {},\n\nThe invite you made on {} hasn't been used yet, and it stops working in about a day.\n\nIf the person you meant it for still wants to join, remind them to open the link soon. The forum doesn't keep the link, so if they've lost it, make a new invite:\n{}\n",
-                &[
-                    &m.display_name,
-                    &crate::i18n::when(lang, parse_ts(one), now, app.cfg.tz),
-                    &link,
-                ],
+                "Hello {},\n\nThe invite you made on {} hasn't been used yet. It stops working on {}.\n\nIf the person you meant it for still wants to join, remind them to open the link before then. The forum doesn't keep the link, so if they've lost it, make a new invite:\n{}\n",
+                &[&m.display_name, &when(made), &when(expires), &link],
             ),
             many => trf(
                 lang,
-                "Hello {},\n\n{} of your invites haven't been used yet, and they stop working in about a day.\n\nIf the people you meant them for still want to join, remind them to open their links soon. The forum doesn't keep the links, so if one is lost, make a new invite:\n{}\n",
-                &[&m.display_name, &many.len(), &link],
+                "Hello {},\n\n{} of your invites haven't been used yet. The first of them stops working on {}.\n\nIf the people you meant them for still want to join, remind them to open their links soon. The forum doesn't keep the links, so if one is lost, make a new invite:\n{}\n",
+                &[&m.display_name, &many.len(), &when(&many[0].1), &link],
             ),
         };
         let email = Email {

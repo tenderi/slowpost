@@ -2451,3 +2451,124 @@ async fn an_invite_reminder_is_in_the_inviters_language() {
     assert!(e.text.contains("Kutsu, jonka teit "), "{}", e.text);
     assert!(e.text.contains(" klo "), "{}", e.text);
 }
+
+#[tokio::test]
+async fn an_invite_reminder_names_the_real_expiry_even_minutes_before_it() {
+    // The first tick after an upgrade can find an invite with minutes left.
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::days(7) - Duration::minutes(5));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        1
+    );
+    let sent = h.mail.sent.lock().unwrap();
+    let e = sent.last().unwrap();
+    assert!(
+        e.text.contains("It stops working on Sat 26 Dec, 12:00."),
+        "{}",
+        e.text
+    );
+    assert!(!e.text.contains("about a day"), "{}", e.text);
+}
+
+#[tokio::test]
+async fn a_grouped_invite_reminder_names_the_earliest_expiry() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::hours(6));
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::days(6) + Duration::hours(1));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        1
+    );
+    let sent = h.mail.sent.lock().unwrap();
+    let e = sent.last().unwrap();
+    assert!(e.text.contains("2 of your invites"), "{}", e.text);
+    assert!(
+        e.text
+            .contains("The first of them stops working on Sat 26 Dec, 12:00."),
+        "{}",
+        e.text
+    );
+}
+
+/// Holds its first email until released, so a test can change things while
+/// the scheduler waits on the mail server.
+#[derive(Default)]
+struct SlowFirstMail {
+    first_taken: std::sync::atomic::AtomicBool,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    sent: std::sync::Mutex<Vec<slowpost::service::Email>>,
+}
+
+#[async_trait::async_trait]
+impl slowpost::service::mail::Mailer for SlowFirstMail {
+    async fn send(&self, e: slowpost::service::Email) -> anyhow::Result<()> {
+        if !self
+            .first_taken
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        self.sent.lock().unwrap().push(e);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn invite_reminders_recheck_each_inviter_after_a_slow_email() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let liisa = h.join(Some(&admin), "Liisa", "member").await;
+    for m in [&anna, &pekka] {
+        auth::create_invite(&h.app, Some(m), "member", h.now())
+            .await
+            .unwrap();
+    }
+    let (_, liisas) = auth::create_invite(&h.app, Some(&liisa), "member", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::days(6) + Duration::hours(1));
+
+    let slow = std::sync::Arc::new(SlowFirstMail::default());
+    let mut app = h.app.clone();
+    app.mailer = slow.clone();
+    let now = h.now();
+    let run = tokio::spawn(async move { auth::remind_unused_invites(&app, now).await });
+    // Anna's email is on its way. Meanwhile Pekka is suspended and the
+    // person Liisa invited joins.
+    tokio::time::timeout(std::time::Duration::from_secs(5), slow.started.notified())
+        .await
+        .expect("the first reminder email started");
+    members::set_status(&h.app, &admin, pekka.id, "suspended")
+        .await
+        .unwrap();
+    auth::start_join(&h.app, &liisas, "matti@example.org", "Matti", h.now())
+        .await
+        .unwrap();
+    auth::redeem(&h.app, &h.last_link_token(), h.now())
+        .await
+        .unwrap();
+    slow.release.notify_one();
+
+    assert_eq!(run.await.unwrap().unwrap(), 1);
+    let sent = slow.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, anna.email);
+}

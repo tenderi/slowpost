@@ -43,8 +43,13 @@ days, L a week or more, or a new dependency.
   handles interruptions without bending read marks. *Size S.*
 - **4. Print view.** A clean, single-column page for a whole thread, for people
   who like to read long discussions on paper or save them as PDF. *Size S.*
-- **5. Annual book.** Once a year, the admin can export the year's threads as one
-  EPUB or PDF, a keepsake of the forum's year. *Size M.*
+- **5. Annual book.** A keepsake of the forum's year as EPUB or PDF.
+  *Changed in review:* first make one by hand from the admin's Markdown
+  export, filtered to the year and typeset outside Slowpost. The export also
+  holds member data that must not travel with a keepsake, so check that the
+  book contains only the intended posts and images, including a thread that
+  spans New Year. Build it into Slowpost only if that trial shows a gap.
+  *Size: none, then M.*
 - **6. Reading time estimate.** Show "about 12 minutes" on Home for the unread
   posts, so a member can decide whether to read now or later. *Size S.*
 - **7. "A year ago" in the weekly digest.** One thread from a year earlier, as
@@ -56,10 +61,6 @@ days, L a week or more, or a new dependency.
 
 ## Writing
 
-- **8. Several drafts per thread.** Drafts are already saved on the server, one
-  per thread. A member writing two different replies, or a long essay over a
-  week, might want named drafts. *Probably unnecessary; listed to be argued.*
-  *Size S.*
 - **9. Scheduled posts.** "Send this on Friday morning": useful for weekly
   threads like a book club. *Changed in review:* it needs its own earliest
   delivery time, honoured in both modes. Delivery slots don't provide it:
@@ -101,8 +102,10 @@ days, L a week or more, or a new dependency.
   could add one line to another member's entry that only they see ("Anna:
   Pekka's sister, met at the 2019 sauna trip"), for forums where not
   everyone knows everyone. *Size S.*
-- **24. Gentle introductions.** A new member's first post goes to an
-  introductions board, and members are told once. *Size S.*
+- **24. An invitation to introduce yourself.** The welcome page and first
+  email suggest the introductions board with an ordinary link. *Changed in
+  review:* nothing is routed or announced automatically, because a first
+  post may be an email reply that belongs in its own thread. *Size S.*
 - **25. Birthdays.** Optional, entered by the member, shown only on their
   profile. *Changed in review:* no "today is Anna's birthday" on Home,
   since a day-only prompt is a reason to visit daily. *Size S.*
@@ -114,9 +117,6 @@ days, L a week or more, or a new dependency.
   others, nothing for the rest. *Size M.*
 - **30. Monthly digest.** For members who visit rarely. *Size S.*
 - **31. Plain-text-only email option.** Some people prefer it. *Size S.*
-- **32. Reply-by-email for letters and polls.** Reply by email already works
-  for posts; extend it to whatever new kinds of message this list adds, so
-  phone users are never left out. *Size S per kind.*
 - **33. Bounce handling.** SES reports bounces and complaints; stop mailing an
   address that bounces and tell the admin. *Size M.*
 
@@ -166,6 +166,8 @@ review discussion still reads.
 - **3. Thread summaries by any member.** The starter's thread note already
   does this. Letting other members write it changes who owns it, and saving
   replaces one field, so a second writer could erase a hidden note.
+- **32. Reply by email for letters and polls.** Both were rejected (#17,
+  #10). Date-finding by thread (#11) already works by email.
 - **34. Moderation log visible to all.** Entries include names and, for
   renames, the old title, so a title corrected to remove personal
   information would become readable again. Suspensions are private by
@@ -174,6 +176,10 @@ review discussion still reads.
   inviter gets a link and shares it in their own message, with their own
   words.
 - **39. Admin health page.** Merged into #41.
+- **8. Several named drafts per thread.** A week-long essay already
+  survives in the one saved draft. Two drafts would break the one-draft rule
+  that saving and withdrawing rely on, and withdrawing could append private
+  text to the wrong draft.
 - **10. Polls.** Voting to see the results rewards a throwaway vote, and
   live totals give people a reason to refresh. Date-finding (#11) is the
   real need.

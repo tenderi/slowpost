@@ -65,7 +65,9 @@ days, L a week or more, or a new dependency.
   threads like a book club. *Changed in review:* it needs its own earliest
   delivery time, honoured in both modes. Delivery slots don't provide it:
   in instant mode, or after an admin switches modes, a waiting post goes out
-  on the next tick. Tests: switch modes before the date; a time that falls
+  as soon as the author's personal hold has passed: on the next tick with
+  zero hold, or 25 minutes later for a switch five minutes into a 30-minute
+  hold. Tests: switch modes before the date; a time that falls
   between two batch slots. *Size M.*
 - **11. Finding a date.** Small groups organise meetings more than anything
   else. *Changed in review:* first try it with no code: the starter lists
@@ -133,9 +135,11 @@ days, L a week or more, or a new dependency.
 - **41. Admin health page, with backup status.** One admin page: last
   delivery tick, recent mail failures, disk use and backup age. *Changed in
   review (merged with the old #39):* the binary has no status command
-  today. Backup age must say "unknown" when Slowpost can't see a backup
-  tool, never "fine", and say "recent" only for a backup it has verified,
-  such as Litestream's latest replica time. *Size M.*
+  today. It shows two ages, the database
+  replica and the file backup (uploads and config), because one can be
+  current while the other is stale. Each says "unknown" when Slowpost can't
+  see its tool, never "fine", and "recent" only for a backup it has
+  verified, such as Litestream's latest replica time. *Size M.*
 - **42. One-command upgrade.** `slowpost upgrade` downloads a release,
   verifies it (#43), and installs it. *Changed in review:* keeping the old
   binary is not enough, because startup migrates the schema and the old

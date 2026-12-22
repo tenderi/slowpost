@@ -797,6 +797,39 @@ mod soft_key {
 }
 
 #[tokio::test]
+async fn a_passkey_removed_while_its_notice_is_sent_stays_removed() {
+    use slowpost::service::passkeys;
+    use slowpost::service::{Email, Mailer};
+    // A mail server so slow that the member removes the passkey from
+    // another tab before the notice has gone.
+    struct RemovesFirst(sqlx::SqlitePool);
+    #[async_trait::async_trait]
+    impl Mailer for RemovesFirst {
+        async fn send(&self, _: Email) -> anyhow::Result<()> {
+            sqlx::query("DELETE FROM passkeys").execute(&self.0).await?;
+            Ok(())
+        }
+    }
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let mut app = h.app.clone();
+    app.mailer = std::sync::Arc::new(RemovesFirst(app.db.clone()));
+    let ch = passkeys::register_options(&app, &anna, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (cd, ao) = soft_key::Key::new(8).create(&ch, "http://forum.test", "forum.test");
+    let pk = passkeys::register(&app, &anna, &cd, &ao, "Laptop", h.now())
+        .await
+        .unwrap();
+    assert_eq!(pk.name, "Laptop");
+    assert!(passkeys::list(&app, &anna).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn passkeys_register_and_sign_in() {
     use slowpost::domain::webauthn::b64;
     use slowpost::service::passkeys::{self, Assertion};
@@ -850,6 +883,60 @@ async fn passkeys_register_and_sign_in() {
         .unwrap();
     assert_eq!(pk.name, "Laptop");
     assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 1);
+    // Anna is told, in case it wasn't her.
+    let mail = h.mail.take();
+    let notice = mail.last().unwrap();
+    assert_eq!(notice.to, anna.email);
+    assert!(
+        notice.subject.contains("passkey was added"),
+        "{}",
+        notice.subject
+    );
+    assert!(notice.text.contains("\"Laptop\""));
+    assert!(notice.text.contains("http://forum.test/profile"));
+    // In her language, with every part in its place.
+    members::set_language(&h.app, &anna, "fi").await.unwrap();
+    let anna_fi = members::get(&h.app, anna.id).await.unwrap();
+    let ch = passkeys::register_options(&h.app, &anna_fi, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let phone = soft_key::Key::new(6);
+    let (cd, ao) = phone.create(&ch, origin, rp);
+    passkeys::register(&h.app, &anna_fi, &cd, &ao, "Puhelin", h.now())
+        .await
+        .unwrap();
+    let fi = h.mail.take().pop().unwrap();
+    assert!(
+        fi.subject.starts_with("Tiliisi lisättiin pääsyavain"),
+        "{}",
+        fi.subject
+    );
+    assert!(fi.text.starts_with("Hei Anna,"), "{}", fi.text);
+    assert!(fi.text.contains("nimeltä ”Puhelin”"), "{}", fi.text);
+    assert!(
+        fi.text.trim_end().ends_with("http://forum.test/profile"),
+        "{}",
+        fi.text
+    );
+    assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 2);
+    // A failed send doesn't undo the passkey.
+    *h.mail.fail.lock().unwrap() = true;
+    let ch = passkeys::register_options(&h.app, &anna_fi, h.now())
+        .await
+        .unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tablet = soft_key::Key::new(7);
+    let (cd, ao) = tablet.create(&ch, origin, rp);
+    passkeys::register(&h.app, &anna_fi, &cd, &ao, "Tablet", h.now())
+        .await
+        .unwrap();
+    *h.mail.fail.lock().unwrap() = false;
+    assert_eq!(passkeys::list(&h.app, &anna).await.unwrap().len(), 3);
 
     // Sign in.
     let ch = passkeys::login_options(&h.app, h.now()).await.unwrap()["challenge"]

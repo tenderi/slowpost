@@ -166,16 +166,6 @@ review discussion still reads.
 - **3. Thread summaries by any member.** The starter's thread note already
   does this. Letting other members write it changes who owns it, and saving
   replaces one field, so a second writer could erase a hidden note.
-- **32. Reply by email for letters and polls.** Both were rejected (#17,
-  #10). Date-finding by thread (#11) already works by email.
-- **34. Moderation log visible to all.** Entries include names and, for
-  renames, the old title, so a title corrected to remove personal
-  information would become readable again. Suspensions are private by
-  decision.
-- **37. Invite with a personal note.** Slowpost sends no invite email: the
-  inviter gets a link and shares it in their own message, with their own
-  words.
-- **39. Admin health page.** Merged into #41.
 - **8. Several named drafts per thread.** A week-long essay already
   survives in the one saved draft. Two drafts would break the one-draft rule
   that saving and withdrawing rely on, and withdrawing could append private
@@ -203,6 +193,16 @@ review discussion still reads.
   say it in their bio.
 - **28. Display name history.** Some renames are made for privacy; showing
   the old name undoes them.
+- **32. Reply by email for letters and polls.** Both were rejected (#17,
+  #10). Date-finding by thread (#11) already works by email.
+- **34. Moderation log visible to all.** Entries include names and, for
+  renames, the old title, so a title corrected to remove personal
+  information would become readable again. Suspensions are private by
+  decision.
+- **37. Invite with a personal note.** Slowpost sends no invite email: the
+  inviter gets a link and shares it in their own message, with their own
+  words.
+- **39. Admin health page.** Merged into #41.
 - **40. Custom emoji and stickers.** Another set of uploads for the admin
   to curate; ordinary emoji already work.
 - **45. Postgres.** A second migration and recovery path and a replacement

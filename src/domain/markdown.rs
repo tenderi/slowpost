@@ -109,6 +109,28 @@ fn escape(s: &str) -> String {
 /// would otherwise take minutes to show, for every reader.
 const MAX_NESTING: usize = 20;
 
+/// The footnotes a text shows, in number order: those its body refers to,
+/// in order of first use, then those their notes refer to, each once. A
+/// note nothing reaches is left out, with whatever only it refers to.
+fn reachable(from_body: Vec<Label>, refs_in_note: impl Fn(&Label) -> Vec<Label>) -> Vec<Label> {
+    let mut numbers: Vec<Label> = Vec::new();
+    for l in from_body {
+        if !numbers.contains(&l) {
+            numbers.push(l);
+        }
+    }
+    let mut i = 0;
+    while i < numbers.len() {
+        for l in refs_in_note(&numbers[i]) {
+            if !numbers.contains(&l) {
+                numbers.push(l);
+            }
+        }
+        i += 1;
+    }
+    numbers
+}
+
 /// Rewrites the event stream: raw HTML becomes text, images become our own
 /// markup (or text, if they point anywhere but an upload), nesting stops at
 /// `MAX_NESTING`, and footnotes are numbered and gathered at the end.
@@ -187,24 +209,12 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
             })
             .collect()
     };
-    let mut numbers: Vec<Label> = Vec::new();
-    let add = |numbers: &mut Vec<Label>, l: Label| {
-        if !numbers.contains(&l) {
-            numbers.push(l);
-        }
-    };
-    for l in refs(&main) {
-        add(&mut numbers, l);
-    }
-    let mut i = 0;
-    while i < numbers.len() {
-        if let Some((_, events)) = defs.iter().find(|(l, _)| *l == numbers[i]) {
-            for l in refs(events) {
-                add(&mut numbers, l);
-            }
-        }
-        i += 1;
-    }
+    let numbers = reachable(refs(&main), |label| {
+        defs.iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, events)| refs(events))
+            .unwrap_or_default()
+    });
 
     // References become numbered links; only a footnote's first reference
     // carries the id its backlink leads to.
@@ -339,8 +349,28 @@ pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
 
 /// Plain text of a post, for excerpts and plain-text email.
 pub fn plain_text(md: &str) -> String {
-    let mut out = String::new();
+    // The body's text, then each note's, with the references in each, so
+    // that only the notes the page would show are kept.
+    let mut body = (String::new(), Vec::new());
+    let mut notes: Vec<(Label, (String, Vec<Label>))> = Vec::new();
+    let mut in_note: Option<(Label, (String, Vec<Label>))> = None;
     for ev in Parser::new_ext(md, options()) {
+        if let Event::Start(Tag::FootnoteDefinition(label)) = &ev
+            && in_note.is_none()
+        {
+            in_note = Some((Label::new(label.to_string()), (String::new(), Vec::new())));
+            continue;
+        }
+        if let Event::End(TagEnd::FootnoteDefinition) = &ev {
+            if let Some(n) = in_note.take() {
+                notes.push(n);
+            }
+            continue;
+        }
+        let (out, refs) = match in_note.as_mut() {
+            Some((_, n)) => (&mut n.0, &mut n.1),
+            None => (&mut body.0, &mut body.1),
+        };
         match ev {
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
                 out.push_str(&t)
@@ -354,8 +384,26 @@ pub fn plain_text(md: &str) -> String {
                 out.push('[');
                 out.push_str(&label);
                 out.push(']');
+                refs.push(Label::new(label.to_string()));
             }
             _ => {}
+        }
+    }
+    if let Some(n) = in_note.take() {
+        notes.push(n);
+    }
+    let (mut out, body_refs) = body;
+    let shown = reachable(body_refs, |label| {
+        notes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, n)| n.1.clone())
+            .unwrap_or_default()
+    });
+    for label in &shown {
+        if let Some((_, (text, _))) = notes.iter().find(|(l, _)| l == label) {
+            out.push(' ');
+            out.push_str(text);
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -520,6 +568,18 @@ mod tests {
                 assert!(!h.contains("-2\"") && !h.contains("[2]"), "{md}: {h}");
             }
         }
+    }
+
+    #[test]
+    fn excerpts_leave_out_notes_the_post_does_not_show() {
+        let md = "Hello.\n\n[^unused]: Hidden[^also].\n[^also]: Also hidden.\n";
+        assert_eq!(plain_text(md), "Hello.");
+        assert_eq!(excerpt(md, 100), "Hello.");
+        // A note the text refers to is kept once, after the text, even when
+        // referred to twice and defined first.
+        let md = "[^n]: The note.\n\nOne[^n] two[^n].\n";
+        assert_eq!(plain_text(md), "One[n] two[n]. The note.");
+        assert_eq!(excerpt(md, 100), "One[n] two[n]. The note.");
     }
 
     #[test]

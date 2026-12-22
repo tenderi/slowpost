@@ -728,7 +728,7 @@ async fn thread_print(
                             @if let Some(at) = v.post.delivered_at.as_deref() { " · " span.muted { (date(at)) } }
                             @if v.post.edited_at.is_some() { " · " span.muted { (t("edited")) } }
                         }
-                        div.body lang=(crate::i18n::content().code()) { (layout::render_body(&v.post.body_md)) }
+                        div.body lang=(crate::i18n::content().code()) { (layout::render_body_in(&v.post.body_md, &format!("p{}", v.post.id))) }
                     }
                 }
             }

@@ -92,10 +92,16 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     });
   }
 
-  // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft.
+  // Ctrl/Cmd+Enter sends (or saves an edit); Ctrl/Cmd+S saves the draft;
+  // Ctrl/Cmd+K makes a link. (Images: paste or drop them; no key is free
+  // of browsers and password managers.)
   form.addEventListener("keydown", (e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    if (e.key === "Enter") {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.target === body && !e.shiftKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      insertLink(body);
+      body.dispatchEvent(new Event("input"));
+    } else if (e.key === "Enter") {
       const b = form.querySelector("button[value=send]") || form.querySelector("button[value=save]");
       if (b) { e.preventDefault(); form.requestSubmit(b); }
     } else if (e.key === "s" || e.key === "S") {
@@ -104,6 +110,31 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     }
   });
 });
+
+// [text](address): the selection becomes the text, or the address if it
+// looks like one; whatever is left to type is selected. Spaces and line
+// breaks at either end of the selection stay outside the link.
+function insertLink(area) {
+  const raw = area.value.slice(area.selectionStart, area.selectionEnd);
+  // Only spaces selected: the link goes where the selection began.
+  const blank = raw.trim() === "";
+  const start = area.selectionStart + (blank ? 0 : raw.length - raw.trimStart().length);
+  const end = blank ? start : area.selectionEnd - (raw.length - raw.trimEnd().length);
+  const sel = area.value.slice(start, end);
+  const isUrl = /^(https?:\/\/|\/)\S+$/.test(sel);
+  const text = isUrl ? "" : sel;
+  const url = isUrl ? sel : "https://";
+  area.focus();
+  area.setRangeText(`[${text}](${url})`, start, end, "end");
+  if (isUrl) {
+    // Cursor between the brackets, for the text.
+    area.setSelectionRange(start + 1, start + 1);
+  } else {
+    // The address selected, ready to be typed over.
+    const at = start + text.length + 3;
+    area.setSelectionRange(at, at + url.length);
+  }
+}
 
 // Quote: with text selected inside the post, quote just that.
 function quoteSelection(post) {

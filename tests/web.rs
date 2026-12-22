@@ -3032,6 +3032,51 @@ async fn the_print_view_shows_the_whole_thread_and_marks_nothing_read() {
 }
 
 #[tokio::test]
+async fn home_says_roughly_how_long_the_unread_posts_take_to_read() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Trips").await;
+    let a = sign_in(&h, &anna).await;
+    let short = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Short",
+        "Just a few words.",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(home.contains("Less than a minute of reading."), "{home}");
+    // 500 words from the admin, and 1000 of Anna's own that don't count.
+    let long = vec!["sana"; 500].join(" ");
+    posts::reply_now(&h.app, &admin, short.0.id, &long, h.now())
+        .await
+        .unwrap();
+    posts::new_thread(
+        &h.app,
+        &anna,
+        board.id,
+        "Mine",
+        &vec!["oma"; 1000].join(" "),
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let home = send(&h, get("/", Some(&a))).await.body;
+    // 504 words at 180 a minute: three minutes.
+    assert!(home.contains("About 3 minutes of reading."), "{home}");
+    // Read: nothing to estimate.
+    send(&h, get(&format!("/t/{}", short.0.id), Some(&a))).await;
+    let home = send(&h, get("/", Some(&a))).await.body;
+    assert!(!home.contains("of reading."), "{home}");
+}
+
+#[tokio::test]
 async fn identical_posts_keep_their_footnotes_apart_on_both_pages() {
     let h = h_instant().await;
     let admin = h.admin().await;

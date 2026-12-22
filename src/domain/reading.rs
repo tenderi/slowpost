@@ -17,9 +17,32 @@ pub fn fold(len: usize, first_unread: Option<usize>) -> Option<Range<usize>> {
     (end > FOLD_MIN).then_some(1..end)
 }
 
+/// Words a minute for the reading estimate. Finnish words are long, so
+/// this is a little below the usual figure for English.
+pub const WORDS_PER_MINUTE: usize = 180;
+
+/// Minutes to read `words`, rounded up; 0 means less than a minute.
+pub fn minutes(words: usize) -> usize {
+    if words < WORDS_PER_MINUTE / 2 {
+        0
+    } else {
+        words.div_ceil(WORDS_PER_MINUTE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_minutes() {
+        assert_eq!(minutes(0), 0);
+        assert_eq!(minutes(89), 0);
+        assert_eq!(minutes(90), 1);
+        assert_eq!(minutes(180), 1);
+        assert_eq!(minutes(181), 2);
+        assert_eq!(minutes(1800), 10);
+    }
 
     #[test]
     fn folds_the_middle_of_a_long_read_run() {

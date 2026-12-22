@@ -51,8 +51,9 @@ days, L a week or more, or a new dependency.
   book contains only the intended posts and images, including a thread that
   spans New Year. Build it into Slowpost only if that trial shows a gap.
   *Size: none, then M.*
-- **6. Reading time estimate.** Show "about 12 minutes" on Home for the unread
-  posts, so a member can decide whether to read now or later. *Size S.*
+- **6. Reading time estimate.** Show "about 12 minutes" on Home for the
+  unread posts, so a member can decide whether to read now or later.
+  *Built (December 2026).*
 - **7. "A year ago" in the weekly digest.** One thread from a year earlier, as
   the last item of the weekly digest email, never on Home. *Changed in
   review:* on Home it would give readers another task after "caught up".

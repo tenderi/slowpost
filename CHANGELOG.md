@@ -18,6 +18,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Changed
 
+- The two layouts show the same things. The classic Home can mark the listed threads as read and says who wrote the new posts; cards say when a thread was started and who wrote last.
+- When you're caught up, Home names the next delivery once.
+- The classic layout gives writing the whole window, and a theme's density works in all of it.
 - Boards and threads show the way back above and below: Home › Boards › the board. A thread you can answer has "Write a reply" under its title, which jumps to the writing box.
 - The front page is called Home everywhere (it was New in the cards layout), and boards are "Keskustelualueet" in Finnish.
 - The classic layout takes every colour from your theme. Its own green table headings and tinted rows are gone; `headings = bars` and `rows = stripes` in a theme bring them back in that theme's colours. With a dark theme on a light device, or the reverse, titles on every other row were unreadable. A theme's menu style now works in the classic layout too.
@@ -26,6 +29,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Fixed
 
+- In the classic layout on a wide window, the line about the next delivery lines up with the rest of the masthead.
 - Enter follows the keyboard focus. After choosing a row with `j` and then moving to a link with Tab, Enter opened the row's thread, and marked it read, instead of the link. Moving the focus now clears the chosen row, and `j` and `k` go on from the focused control.
 
 ## 0.2.0 (2026-12-22)

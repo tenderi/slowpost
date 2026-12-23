@@ -3898,3 +3898,72 @@ async fn boards_and_threads_lead_back_from_top_and_bottom() {
     assert!(!page.contains("href=\"#reply\""));
     assert_eq!(page.matches(&to_board).count(), 2);
 }
+
+/// The two layouts are compared on how they show things, so they have to
+/// show the same things.
+#[tokio::test]
+async fn both_layouts_tell_the_reader_the_same() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ben = h.join(Some(&admin), "Ben", "member").await;
+    let c = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "Travel").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Trip", "When?", true, h.now())
+        .await
+        .unwrap();
+    h.advance(chrono::Duration::days(1));
+    h.deliver().await;
+    posts::reply_now(&h.app, &ben, t.id, "In May", h.now())
+        .await
+        .unwrap();
+    h.advance(chrono::Duration::days(1));
+    h.deliver().await;
+    let mut listed = String::new();
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let home = send(&h, get("/", Some(&c))).await.body;
+        // Who started it, how much is new, and who wrote last.
+        assert!(
+            home.contains("New thread by Admin, 1 more post"),
+            "{layout}"
+        );
+        assert!(home.contains("Ben"), "{layout}");
+        assert!(home.contains("Mark listed threads as read"), "{layout}");
+        let at = home.find("name=\"listed\" value=\"").unwrap() + 21;
+        listed = home[at..].split('"').next().unwrap().to_string();
+        let page = send(&h, get("/b/travel", Some(&c))).await.body;
+        assert!(page.contains("2 new posts"), "{layout}");
+        assert!(page.contains("Admin") && page.contains("Ben"), "{layout}");
+    }
+
+    // Caught up: the next delivery is named once, by the page itself.
+    send(&h, form("/read-all", Some(&c), &format!("listed={listed}"))).await;
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let home = send(&h, get("/", Some(&c))).await.body;
+        assert!(home.contains("all caught up"), "{layout}");
+        assert_eq!(
+            home.to_lowercase().matches("next delivery").count(),
+            1,
+            "{layout}"
+        );
+        assert_eq!(home.matches("Nothing waiting yet.").count(), 1, "{layout}");
+        let boards = send(&h, get("/boards", Some(&c))).await.body;
+        assert_eq!(
+            boards.to_lowercase().matches("next delivery").count(),
+            1,
+            "{layout}"
+        );
+    }
+}

@@ -505,6 +505,8 @@ pub struct Ctx {
     pub overview: crate::service::posts::Overview,
     /// Set by board and thread pages to highlight the board in the sidebar.
     pub board_id: Option<i64>,
+    /// The page itself says when the next delivery is, so the frame doesn't.
+    pub shows_delivery: bool,
     pub search: String,
     /// The reading round the page belongs to, carried through its links.
     pub round: Option<i64>,
@@ -520,6 +522,7 @@ impl Ctx {
             boards: crate::service::boards::list(app).await?,
             overview: crate::service::posts::overview(app, &me).await?,
             board_id: None,
+            shows_delivery: false,
             search: String::new(),
             round: None,
             theme: layout::current_theme(),
@@ -545,7 +548,7 @@ impl Ctx {
                 queue: self.queue,
                 boards: &self.boards,
                 overview: &self.overview,
-                next_delivery: self.settings.batched.then(|| {
+                next_delivery: (self.settings.batched && !self.shows_delivery).then(|| {
                     layout::slot_label(
                         crate::domain::schedule::next_slot(
                             self.now,

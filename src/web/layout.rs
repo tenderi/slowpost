@@ -70,6 +70,15 @@ fn head(title: &str, site: &str, theme: Option<&str>) -> Html {
     }
 }
 
+/// How many posts wait for the next delivery, from everyone.
+pub fn waiting_total(o: &crate::service::posts::Overview) -> String {
+    match o.waiting_total {
+        0 => t("Nothing waiting yet.").to_string(),
+        1 => t("1 post waiting.").to_string(),
+        n => tf("{} posts waiting.", &[&n]),
+    }
+}
+
 /// The path from Home to where the reader is: (address, name) pairs, then the
 /// page itself. The same in both layouts, and the way back to the board for
 /// someone who came by email. Long pages repeat it at the end.
@@ -167,11 +176,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                                 h3 { (t("Next delivery")) }
                                 p.big-time { (next) }
                                 p.small.muted {
-                                    @match f.overview.waiting_total {
-                                        0 => (t("Nothing waiting yet.")),
-                                        1 => (t("1 post waiting.")),
-                                        n => (tf("{} posts waiting.", &[&n]))
-                                    }
+                                    (waiting_total(f.overview))
                                 }
                             }
                         }
@@ -253,11 +258,7 @@ fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     @if let Some(next) = &f.next_delivery {
                         p.delivery-line.small.muted {
                             (tf("Next delivery {}.", &[next])) " "
-                            @match f.overview.waiting_total {
-                                0 => (t("Nothing waiting yet.")),
-                                1 => (t("1 post waiting.")),
-                                n => (tf("{} posts waiting.", &[&n]))
-                            }
+                            (waiting_total(f.overview))
                         }
                     }
                 }

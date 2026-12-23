@@ -210,7 +210,8 @@ Etusivu › Keskustelualueet › Kulttuuri › Hyviä kirjoja talveksi
 ```
 
 Keep posts in delivery order. Give each author a narrow column with a
-roughly 72 px avatar and linked display name. Keep the writing column aligned
+roughly 72 px avatar, linked display name and post count. Show the optional
+signature below the message, above the actions. Keep the writing column aligned
 from one post to the next. Use a short timestamp header with a permanent
 post link. Keep edit markers, deletion placeholders and permitted actions
 next to the relevant post.

@@ -1400,9 +1400,20 @@ pub static TABLE: &[(&str, &str)] = &[
         "Olet vaihtanut tunnusta sivun avaamisen jälkeen, joten mitään ei tallennettu. Palaa takaisin, lataa sivu uudelleen ja yritä uudestaan.",
     ),
     (
-        "You've switched accounts since you opened this page. You're now {}: send this only if it should be under that name.",
-        "Olet vaihtanut tunnusta sivun avaamisen jälkeen. Käytät nyt tunnusta {}: lähetä tämä vain, jos sen kuuluu olla sillä nimellä.",
+        "You've switched accounts since you opened this page, so nothing was saved. This was written as {}, and you're now {}. Switch back in another tab and send it again, or continue under the new name.",
+        "Olet vaihtanut tunnusta sivun avaamisen jälkeen, joten mitään ei tallennettu. Tämä on kirjoitettu tunnuksella {}, ja käytät nyt tunnusta {}. Vaihda takaisin toisessa välilehdessä ja lähetä uudelleen, tai jatka uudella nimellä.",
     ),
+    (
+        "You're writing as {} now. Nothing has been saved or sent yet.",
+        "Kirjoitat nyt tunnuksella {}. Mitään ei ole vielä tallennettu tai lähetetty.",
+    ),
+    ("Continue as {}", "Jatka tunnuksella {}"),
+    ("Posting as {}", "Kirjoittajana {}"),
+    (
+        "Nothing is saved or sent until you choose.",
+        "Mitään ei tallenneta tai lähetetä ennen kuin valitset.",
+    ),
+    ("Draft not saved", "Luonnosta ei tallennettu"),
     (
         "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
         "Olet vaihtanut tunnusta sivun avaamisen jälkeen. Vaihda toisessa välilehdessä takaisin tunnukseen, joka kirjoitti tämän, ja tallenna sitten.",

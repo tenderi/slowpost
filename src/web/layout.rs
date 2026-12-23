@@ -478,7 +478,10 @@ pub struct Composer<'a> {
     pub autosave: bool,
     /// The member the form is for. The handler refuses it from another
     /// account and gives the text back.
-    pub author: i64,
+    pub author: &'a Member,
+    /// On a form given back after a switch between accounts: the account in
+    /// use now. The form stays its author's until the writer chooses.
+    pub switched: Option<&'a Member>,
 }
 
 pub fn composer(c: &Composer<'_>) -> Html {
@@ -486,7 +489,7 @@ pub fn composer(c: &Composer<'_>) -> Html {
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
             data-compose="" data-autosave=[c.autosave.then_some("on")] {
-            input type="hidden" name="as" value=(c.author);
+            input type="hidden" name="as" value=(c.author.id);
             @if let Some(title) = c.title {
                 label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required lang=(i18n::content().code()); }
             }
@@ -503,7 +506,17 @@ pub fn composer(c: &Composer<'_>) -> Html {
                 label.check { input type="checkbox" name="full_quality"; " " (t("Keep full quality (for art and photography; uses more space)")) }
                 button type="submit" name="action" value="upload" { (t("Upload")) }
             }
+            @if let (Some(now), "new") = (c.switched, c.status) {
+                div.row {
+                    button type="submit" name="action" value={"continue-" (now.id)} formnovalidate { (tf("Continue as {}", &[&now.display_name])) }
+                    span.muted.small { (t("Nothing is saved or sent until you choose.")) }
+                }
+            }
             div.row {
+                // Beside the button: the band may have scrolled out of sight.
+                @if c.switched.is_some() || behind().is_some() {
+                    b.posting-as { (tf("Posting as {}", &[&c.author.display_name])) }
+                }
                 @if sending {
                     button.primary type="submit" name="action" value="send" { (t("Send")) }
                     button type="submit" name="action" value="draft" { (t("Save draft")) }
@@ -512,7 +525,7 @@ pub fn composer(c: &Composer<'_>) -> Html {
                     button.primary type="submit" name="action" value="save" { (t("Save changes")) }
                     @if c.status == "delivered" { span.muted.small { (t("The post will be marked as edited.")) } }
                 }
-                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) {}
+                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved")) {}
             }
         }
     }

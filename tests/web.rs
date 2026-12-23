@@ -3367,6 +3367,91 @@ async fn only_admins_and_the_member_can_see_a_link() {
     assert!(page.contains("Admin mode started by"));
 }
 
+/// A form given back after a switch stays its author's, with autosave off.
+fn still_written_by(page: &str, author: i64) -> bool {
+    page.contains(&format!("name=\"as\" value=\"{author}\"")) && !page.contains("data-autosave")
+}
+
+/// Going on with the form that came back must not hand the text to the other
+/// account either, in whichever direction the switch went.
+#[tokio::test]
+async fn text_changes_hands_only_when_the_writer_chooses() {
+    let h = h_instant().await;
+    let (admin, inka, c) = linked(&h).await;
+    let b = h.board(&admin, "General").await;
+    let (th, _) = posts::new_thread(&h.app, &inka, b.id, "T", "First", true, h.now())
+        .await
+        .unwrap();
+    let paths = [format!("/b/{}/new", b.slug), format!("/t/{}/reply", th.id)];
+    let count = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM posts")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap()
+    };
+    let post = async |path: &str, author: i64, action: &str| {
+        let author = author.to_string();
+        let fields = [
+            ("as", author.as_str()),
+            ("title", "Mine"),
+            ("body", "Some words"),
+            ("action", action),
+        ];
+        send(&h, multipart(path, &c, &fields, None)).await
+    };
+
+    // First Inka's tab in admin mode, then the admin's once it timed out.
+    for to_admin in [true, false] {
+        start_admin_mode(&h, &admin, &c).await;
+        let (from, to) = if to_admin {
+            (&inka, &admin)
+        } else {
+            h.advance(chrono::Duration::minutes(61));
+            (&admin, &inka)
+        };
+        for path in &paths {
+            let before = count().await;
+            // Sent, then edited and sent again: refused every time.
+            for action in ["send", "autosave", "draft", "send"] {
+                let r = post(path, from.id, action).await;
+                assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path} {action}");
+                assert!(still_written_by(&r.body, from.id), "{path} {action}");
+                assert!(
+                    r.body
+                        .contains(&format!("Posting as {}", from.display_name))
+                );
+                assert!(r.body.contains(&format!("value=\"continue-{}\"", to.id)));
+            }
+            // A choice made for an account no longer in use counts for nothing.
+            let r = post(path, from.id, &format!("continue-{}", from.id)).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST);
+            assert!(still_written_by(&r.body, from.id));
+            // Choosing hands the form over and still saves nothing.
+            let r = post(path, from.id, &format!("continue-{}", to.id)).await;
+            assert_eq!(r.status, StatusCode::OK);
+            assert!(r.body.contains(&format!("name=\"as\" value=\"{}\"", to.id)));
+            assert!(r.body.contains("data-autosave") && r.body.contains("Some words"));
+            assert_eq!(count().await, before, "{path}");
+            // Now it may be saved, under the chosen name.
+            let r = post(path, to.id, "autosave").await;
+            assert_eq!(r.status, StatusCode::NO_CONTENT);
+            let author: i64 =
+                sqlx::query_scalar("SELECT author_id FROM posts ORDER BY id DESC LIMIT 1")
+                    .fetch_one(&h.app.db)
+                    .await
+                    .unwrap();
+            assert_eq!((count().await, author), (before + 1, to.id));
+        }
+    }
+
+    // The name stands beside Send in admin mode, and only then.
+    let page = send(&h, get(&paths[0], Some(&c))).await.body;
+    assert!(!page.contains("Posting as"));
+    start_admin_mode(&h, &admin, &c).await;
+    let page = send(&h, get(&paths[0], Some(&c))).await.body;
+    assert!(page.contains("Posting as Keeper"));
+}
+
 /// A tab opened as one account and sent as the other would show everyone
 /// that they belong together.
 #[tokio::test]
@@ -3393,6 +3478,7 @@ async fn a_tab_from_before_the_switch_saves_nothing_under_the_other_name() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{action}");
         assert!(r.body.contains("As Inka"), "the text comes back");
         assert!(r.body.contains("now Keeper"));
+        assert!(still_written_by(&r.body, inka.id), "{action}");
     }
     // A reply too, and a post the other account wrote.
     let (t, p) = posts::new_thread(&h.app, &inka, b.id, "T", "First", true, h.now())

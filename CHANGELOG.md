@@ -6,6 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
+- Admin powers only when needed: an admin can let an ordinary member act as their admin account. The member switches to it from the profile and back; meanwhile the pages turn red and white and posts carry the admin account's name. Only admins can see who is behind it, and every switch is in the admin log. Adds migration 0008.
 - A text size in the profile: Normal, Large or Larger. It makes posts, thread notes, the writing box and its preview bigger, code and footnotes included, while the columns keep their widths, which the browser's zoom doesn't.
 - A day before an unused invite expires, the member who made it gets one email saying so, so they can nudge the person while the link still works or make a new invite. Several invites lapsing together make one email. Invites made on the command line aren't reminded.
 - Releases carry a `SHA256SUMS` file and a signed build attestation, so operators can check that an archive is intact and was built by the project's release workflow (`gh attestation verify`). The deployment guide shows how.
@@ -17,6 +18,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Changed
 
+- The classic layout takes every colour from your theme. Its own green table headings and tinted rows are gone; `headings = bars` and `rows = stripes` in a theme bring them back in that theme's colours. With a dark theme on a light device, or the reverse, titles on every other row were unreadable. A theme's menu style now works in the classic layout too.
 - Quoting no longer reloads the page, so writing that wasn't saved yet stays in the box. If the quote can't be fetched, a message beside the post offers to try again. A quote of selected text holds only the part from that post. New quotes are introduced in the forum's language ("Anna kirjoitti:").
 
 ## 0.2.0 (2026-12-22)

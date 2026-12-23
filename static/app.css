@@ -258,9 +258,8 @@ table.mod-log th, table.mod-log td { text-align: left; padding: 6px 10px; border
 .search-big .filters select { width: auto; padding: 4px 8px; font-size: 14px; margin-left: 4px; }
 
 /* Classic layout (issue #3): a masthead that scrolls away, rows and tables,
-   no sidebar. Same colours and theme variables as the cards. */
-body.classic { --muted: #68685f; }
-@media (prefers-color-scheme: dark) { body.classic { --muted: #a39b8a; } }
+   no sidebar. Only structure here: every colour comes from the theme, so no
+   colour values and no colour variables of its own. */
 body.classic header.masthead { background: var(--surface); border-bottom: var(--bw, 1px) solid var(--line); }
 body.classic .mast, body.classic nav.main, body.classic .delivery-line, body.classic main.classic-main { max-width: 1400px; margin: 0 auto; padding-inline: clamp(20px, 2vw, 40px); }
 body.classic .mast { display: flex; align-items: center; gap: 24px; padding-block: 14px 6px; }
@@ -279,9 +278,6 @@ body.classic main.classic-main { padding-block: 22px 64px; }
 body.classic h1 { font-size: 28px; }
 body.classic h2 { font-family: var(--sans); font-size: 17px; font-weight: 650; }
 /* Index tables: one aligned column of titles, dense rows. */
-body.classic .forum-index thead th { background: var(--section, #394b46); color: #fffdf8; }
-body.classic .forum-index tbody tr:nth-child(even) { background: var(--row-alt, #f8f6f0); }
-@media (prefers-color-scheme: dark) { body.classic .forum-index tbody tr:nth-child(even) { background: var(--row-alt, #262320); } }
 body.classic .forum-index td { padding: 10px 14px; }
 body.classic .forum-index col.board { width: 18%; }
 body.classic .forum-index col.who { width: 16%; }
@@ -327,4 +323,3 @@ main.print .post .body { color: #111; }
    The colours are fixed, and the stripes are something no theme can draw. */
 .admin-band { display: flex; align-items: center; gap: 16px; padding: 8px clamp(20px, 2vw, 40px) 16px; background: repeating-linear-gradient(-45deg, #b3121d 0 12px, #fff 12px 24px) bottom / 100% 8px no-repeat #b3121d; color: #fff; font-weight: 600; font-size: 15px; }
 .admin-band button { background: #fff; color: #b3121d; border-color: #fff; }
-body.classic.admin-mode { --muted: #74464a; }

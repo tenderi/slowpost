@@ -5,7 +5,7 @@ use super::{Ctx, Flash, MultiForm, UPLOAD_LIMIT, Viewer, WebResult, allow_body, 
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, auth, away, digest, export, members};
+use crate::service::{App, AppError, alter_egos, auth, away, digest, export, members};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::header;
@@ -51,9 +51,17 @@ async fn members_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let all = members::list(&app).await?;
-    let name_of = |id: Option<i64>| {
-        id.and_then(|i| all.iter().find(|m| m.id == i))
-            .map(|m| m.display_name.clone())
+    // Who invited whom would give an alter ego away, so between linked
+    // accounts it is left out, for everyone. Admins have the invite tree.
+    let secret = alter_egos::secret_pairs(&app).await?;
+    let inviter = |m: &members::Member| {
+        let by = m.invited_by?;
+        if secret.contains(&(m.id, by)) || secret.contains(&(by, m.id)) {
+            return None;
+        }
+        all.iter()
+            .find(|x| x.id == by)
+            .map(|x| x.display_name.clone())
     };
     let body = html! {
         h1 { (t("Members")) }
@@ -68,7 +76,7 @@ async fn members_page(
                         br;
                         span.small.muted {
                             (tf("Joined {}", &[&i18n::month_year(i18n::current(), parse_ts(&m.created_at), cx.tz())]))
-                            @if let Some(n) = name_of(m.invited_by) { (tf(", invited by {}", &[&n])) }
+                            @if let Some(n) = inviter(m) { (tf(", invited by {}", &[&n])) }
                         }
                         @if !m.bio.is_empty() { p.bio { (m.bio) } }
                     }
@@ -87,6 +95,7 @@ async fn profile_page(
     let cx = Ctx::new(&app, me).await?;
     let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
     let keys = crate::service::passkeys::list(&app, &cx.me).await?;
+    let egos = alter_egos::available(&app, &cx.me).await?;
     let m = &cx.me;
     let today = cx.now.with_timezone(&cx.tz()).date_naive();
     let digest_opt = |v: &str, label: &str| {
@@ -96,7 +105,21 @@ async fn profile_page(
     };
     let body = html! {
         h1 { (t("Your profile")) }
-        form.stack method="post" action="/profile" {
+        @if !egos.is_empty() && layout::behind().is_none() {
+            section.card #admin-mode {
+                h2 { (t("Admin mode")) }
+                p { (t("Use an admin account only while you need it. What you write then is posted under its name. Admin mode ends when you leave it, or after an hour without use.")) }
+                p.small.muted { (t("Other members can't see that the accounts are linked. Admins can, and each switch is written to the admin log.")) }
+                div.row {
+                    @for e in &egos {
+                        form.inline method="post" action={"/admin-mode/" (e.id)} {
+                            button type="submit" { (layout::avatar(&e.display_name, e.avatar_upload_id, "tiny")) " " (tf("Act as {}", &[&e.display_name])) }
+                        }
+                    }
+                }
+            }
+        }
+        form.stack method="post" action=(layout::as_me("/profile", m)) {
             label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
             label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
                 textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
@@ -152,7 +175,7 @@ async fn profile_page(
         }
         h2 { (t("Email address")) }
         p { (m.email) span.small.muted { " · " (t("only admins see it")) } }
-        form.row method="post" action="/profile/email" {
+        form.row method="post" action=(layout::as_me("/profile/email", m)) {
             input.grow type="email" name="email" placeholder="new@example.org" required aria-label=(t("New address"));
             button type="submit" { (t("Change address")) }
         }
@@ -160,12 +183,12 @@ async fn profile_page(
         h2 { (t("Picture")) }
         div.row {
             (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
-            form.inline method="post" action="/profile/avatar" enctype="multipart/form-data" {
+            form.inline method="post" action=(layout::as_me("/profile/avatar", m)) enctype="multipart/form-data" {
                 input type="file" name="image" accept="image/jpeg,image/png,image/webp" required;
                 " " button type="submit" { (t("Upload")) }
             }
             @if m.avatar_upload_id.is_some() {
-                form.inline method="post" action="/profile/avatar/remove" { button.link type="submit" { (t("Remove")) } }
+                form.inline method="post" action=(layout::as_me("/profile/avatar/remove", m)) { button.link type="submit" { (t("Remove")) } }
             }
         }
         @if app.cfg.passkeys_possible() || !keys.is_empty() {
@@ -230,7 +253,7 @@ async fn profile_page(
         h2 { (t("Leave the forum")) }
         details.confirm {
             summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
-            form.stack method="post" action="/profile/leave" {
+            form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
                 p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
                 label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture and my bio")) }
                 label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
@@ -383,7 +406,7 @@ async fn render_invites(
                 input.copy type="text" readonly value=(auth::invite_url(app, raw)) data-select-on-focus="";
             }
         }
-        form method="post" action="/invites" {
+        form method="post" action=(layout::as_me("/invites", &cx.me)) {
             @if cx.me.is_admin() {
                 label.check { input type="checkbox" name="admin"; " " (t("Make the new member an admin")) }
             }

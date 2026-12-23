@@ -1337,4 +1337,85 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Large", "Suuri"),
     ("Larger", "Suurempi"),
+    ("Admin mode", "Ylläpitotila"),
+    ("Act as {}", "Vaihda tunnukseen {}"),
+    ("Back to {}", "Takaisin tunnukseen {}"),
+    ("You're now {}.", "Käytät nyt tunnusta {}."),
+    ("You've left admin mode.", "Poistuit ylläpitotilasta."),
+    (
+        "Admin mode: you're {}. Everything you write is posted under that name.",
+        "Ylläpitotila: käytät tunnusta {}. Kaikki, mitä kirjoitat, julkaistaan sillä nimellä.",
+    ),
+    (
+        "Use an admin account only while you need it. What you write then is posted under its name. Admin mode ends when you leave it, or after an hour without use.",
+        "Käytä ylläpitotunnusta vain silloin, kun tarvitset sitä. Silloin kirjoittamasi julkaistaan sen nimellä. Ylläpitotila päättyy, kun poistut siitä tai kun se on ollut tunnin käyttämättä.",
+    ),
+    (
+        "Other members can't see that the accounts are linked. Admins can, and each switch is written to the admin log.",
+        "Muut jäsenet eivät näe, että tunnukset on yhdistetty. Ylläpitäjät näkevät sen, ja jokainen vaihto kirjataan ylläpidon lokiin.",
+    ),
+    (
+        "Admin mode always uses its own theme. A choice made here shows when someone signs in to this account directly.",
+        "Ylläpitotilalla on aina oma teemansa. Tässä tehty valinta näkyy, kun tälle tunnukselle kirjaudutaan suoraan.",
+    ),
+    (
+        "Those colours are reserved for admin mode.",
+        "Nuo värit on varattu ylläpitotilalle.",
+    ),
+    (
+        "Can act as {}. Only admins and they see this.",
+        "Voi käyttää tunnusta {}. Tämän näkevät vain ylläpitäjät ja jäsen itse.",
+    ),
+    ("Stop them acting as {}", "Estä tunnuksen {} käyttö"),
+    (
+        "Let them act as {} (this account)",
+        "Anna käyttää tunnusta {} (tämä tunnus)",
+    ),
+    (
+        "Linked. They can switch to this account from their profile.",
+        "Yhdistetty. Jäsen voi vaihtaa tähän tunnukseen profiilistaan.",
+    ),
+    ("The link was ended.", "Yhdistäminen purettiin."),
+    (
+        "Let a member act as an admin account",
+        "Antoi jäsenen käyttää ylläpitotunnusta",
+    ),
+    (
+        "Ended a member's use of an admin account",
+        "Lopetti jäsenen ylläpitotunnuksen käytön",
+    ),
+    ("Admin mode started by", "Ylläpitotilan aloitti"),
+    (
+        "That's the account you're using.",
+        "Se on tunnus, jota käytät nyt.",
+    ),
+    ("That member isn't active.", "Jäsen ei ole aktiivinen."),
+    ("You're not signed in.", "Et ole kirjautunut sisään."),
+    (
+        "You can't use that account.",
+        "Et voi käyttää sitä tunnusta.",
+    ),
+    (
+        "You've switched accounts since you opened that page, so nothing was saved. Go back, reload the page and try again.",
+        "Olet vaihtanut tunnusta sivun avaamisen jälkeen, joten mitään ei tallennettu. Palaa takaisin, lataa sivu uudelleen ja yritä uudestaan.",
+    ),
+    (
+        "You've switched accounts since you opened this page, so nothing was saved. This was written as {}, and you're now {}. Switch back in another tab and send it again, or continue under the new name.",
+        "Olet vaihtanut tunnusta sivun avaamisen jälkeen, joten mitään ei tallennettu. Tämä on kirjoitettu tunnuksella {}, ja käytät nyt tunnusta {}. Vaihda takaisin toisessa välilehdessä ja lähetä uudelleen, tai jatka uudella nimellä.",
+    ),
+    (
+        "You're writing as {} now. Nothing has been saved or sent yet.",
+        "Kirjoitat nyt tunnuksella {}. Mitään ei ole vielä tallennettu tai lähetetty.",
+    ),
+    ("Continue as {}", "Jatka tunnuksella {}"),
+    ("Posting as {}", "Kirjoittajana {}"),
+    (
+        "Nothing is saved or sent until you choose.",
+        "Mitään ei tallenneta tai lähetetä ennen kuin valitset.",
+    ),
+    ("Draft not saved", "Luonnosta ei tallennettu"),
+    (
+        "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
+        "Olet vaihtanut tunnusta sivun avaamisen jälkeen. Vaihda toisessa välilehdessä takaisin tunnukseen, joka kirjoitti tämän, ja tallenna sitten.",
+    ),
 ];

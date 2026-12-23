@@ -115,6 +115,16 @@ Open the printed link, choose a name and give your email address, then confirm f
 2. **Admin → Settings**: name the forum, choose its language (Finnish by default; members can switch to the other with the button in the header), and write the About page (the community's norms) in Finnish, English or both. Under **Pace**, posts appear at once by default; switch to batches at set times if the forum gets busy.
 3. **Invite** your friends. Each invite link works once, for 7 days; send it however you like.
 
+### Keep your admin powers in a separate account
+
+You can take part as an ordinary member and use an admin account only when you need it:
+
+1. You need two accounts with different email addresses. To make the second one, sign in as an admin and create an invite under **Invite** (tick **Make the new member an admin** if the new one is to be the admin account). Open the link in a private window.
+2. Signed in as the admin account, go to **Admin → Members**, find the ordinary account, and choose **Manage → Let them act as …**. This gives away the account you're using, so do it only for people who should have all its powers.
+3. If the ordinary account is an admin too, choose **Make a regular member** there.
+
+From then on, sign in as the ordinary member. **Profile → Admin mode** switches to the admin account, and the red band at the top switches back; an hour without use does the same. Other members can't see the link. Admins can, and the admin log records every switch. Any admin can end a link from the same menu.
+
 ## 5. Backups to S3
 
 Two tools, both from Debian/Ubuntu packages or their release pages:

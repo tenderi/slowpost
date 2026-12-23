@@ -6,7 +6,9 @@ use crate::db::parse_ts;
 use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
-use crate::service::{App, AppError, auth, boards, members, moderation, posts, uploads};
+use crate::service::{
+    App, AppError, alter_egos, auth, boards, members, moderation, posts, uploads,
+};
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
 use axum::routing::{get, post};
@@ -37,6 +39,8 @@ pub fn routes() -> Router<App> {
         .route("/admin/log", get(log_page))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
+        .route("/admin/members/{id}/alter-ego", post(ego_grant))
+        .route("/admin/members/{id}/alter-ego/end", post(ego_revoke))
         .route(
             "/admin/members/{id}/delete-posts",
             post(member_delete_posts),
@@ -266,6 +270,13 @@ async fn members_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let tree = auth::invite_tree(&app).await?;
+    let links = alter_egos::links(&app).await?;
+    let egos_of = |id: i64| {
+        tree.iter()
+            .map(|(m, _)| m)
+            .filter(|m| links.contains(&(id, m.id)))
+            .collect::<Vec<_>>()
+    };
     let body = html! {
         h1 { (t("Admin")) }
         (tabs("members"))
@@ -281,11 +292,23 @@ async fn members_page(
                             @if !m.is_active() { " " span.badge { (status_label(&m.status)) } }
                             br;
                             span.small.muted { (m.email) " · " (tf("joined {}", &[&layout::when(parse_ts(&m.created_at), cx.now, cx.tz())])) }
+                            @for ego in egos_of(m.id) { br; span.small.muted { (tf("Can act as {}. Only admins and they see this.", &[&ego.display_name])) } }
                         }
                         @if m.id != cx.me.id {
                             details.menu {
                                 summary { (t("Manage")) }
                                 div.stack {
+                                    @for ego in egos_of(m.id) {
+                                        form method="post" action={"/admin/members/" (m.id) "/alter-ego/end"} {
+                                            input type="hidden" name="value" value=(ego.id);
+                                            button type="submit" { (tf("Stop them acting as {}", &[&ego.display_name])) }
+                                        }
+                                    }
+                                    @if m.is_active() && !links.contains(&(m.id, cx.me.id)) {
+                                        form method="post" action=(layout::as_me(&format!("/admin/members/{}/alter-ego", m.id), &cx.me)) {
+                                            button type="submit" { (tf("Let them act as {} (this account)", &[&cx.me.display_name])) }
+                                        }
+                                    }
                                     @for (st, label) in [("active", t("Reactivate")), ("suspended", t("Suspend")), ("removed", t("Remove"))] {
                                         @if m.status != st {
                                             form method="post" action={"/admin/members/" (m.id) "/status"} {
@@ -357,6 +380,30 @@ async fn member_role(
             .await
             .map(|_| t("Role changed.").into()),
     )
+}
+
+/// Lets the member act as the account the admin is using.
+async fn ego_grant(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
+    back_members(
+        alter_egos::grant(&app, &me, id)
+            .await
+            .map(|_| t("Linked. They can switch to this account from their profile.").into()),
+    )
+}
+
+async fn ego_revoke(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Path(id): Path<i64>,
+    Form(f): Form<ValueForm>,
+) -> WebResult {
+    let ego = f.value.parse().map_err(|_| AppError::NotFound)?;
+    // Ending one's own admin mode this way leaves no right to the admin pages.
+    let r = alter_egos::revoke(&app, &me, id, ego).await;
+    if r.is_ok() && ego == me.id && layout::behind().is_some() {
+        return Ok(go("/", Some("The link was ended.")));
+    }
+    back_members(r.map(|_| t("The link was ended.").into()))
 }
 
 async fn member_delete_posts(
@@ -438,6 +485,9 @@ async fn log_page(
         a::UNLOCK => t("Reopened a thread"),
         a::STATUS => t("Changed a member's status"),
         a::ROLE => t("Changed a member's role"),
+        a::EGO_GRANT => t("Let a member act as an admin account"),
+        a::EGO_REVOKE => t("Ended a member's use of an admin account"),
+        a::EGO_USE => t("Admin mode started by"),
         _ => t("Other"),
     };
     let detail = |e: &moderation::Entry| -> String {
@@ -447,6 +497,7 @@ async fn log_page(
             a::STATUS => status_label(&e.detail).to_string(),
             a::ROLE if e.detail == "admin" => t("admin").to_string(),
             a::ROLE => t("member").to_string(),
+            a::EGO_GRANT | a::EGO_REVOKE => e.detail.clone(),
             a::DELETE_ALL_POSTS => tf("{} posts", &[&e.detail]),
             _ => String::new(),
         }

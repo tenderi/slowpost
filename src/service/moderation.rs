@@ -19,6 +19,10 @@ pub mod action {
     pub const UNLOCK: &str = "unlock";
     pub const STATUS: &str = "status";
     pub const ROLE: &str = "role";
+    /// Linking a member to an admin account, ending that, and each switch.
+    pub const EGO_GRANT: &str = "ego_grant";
+    pub const EGO_REVOKE: &str = "ego_revoke";
+    pub const EGO_USE: &str = "ego_use";
 }
 
 /// Who and what an entry is about. Leave out what doesn't apply.
@@ -39,8 +43,8 @@ pub struct Entry {
     pub thread_id: Option<i64>,
     pub thread_title: Option<String>,
     pub post_id: Option<i64>,
-    /// The old title, the board moved from, the new status or role, or a
-    /// count. Never post text.
+    /// The old title, the board moved from, the new status or role, the admin
+    /// account of a link, or a count. Never post text.
     pub detail: String,
 }
 

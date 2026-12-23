@@ -21,6 +21,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The classic layout takes every colour from your theme. Its own green table headings and tinted rows are gone; `headings = bars` and `rows = stripes` in a theme bring them back in that theme's colours. With a dark theme on a light device, or the reverse, titles on every other row were unreadable. A theme's menu style now works in the classic layout too.
 - A thread opened from a board page starts at the first post you haven't read, as it does from New, and the board says how many posts are new.
 
+### Fixed
+
+- Enter follows the keyboard focus. After choosing a row with `j` and then moving to a link with Tab, Enter opened the row's thread, and marked it read, instead of the link. Moving the focus now clears the chosen row, and `j` and `k` go on from the focused control.
+
 ## 0.2.0 (2026-12-22)
 
 A security release: fixes from a review of the code, the deployment and the server. Upgrading is a binary swap, with no new migrations. To get the tighter systemd sandbox, also install the new unit, as the systemd item below explains.

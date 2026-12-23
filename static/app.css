@@ -161,6 +161,7 @@ form.compose .editor textarea { min-height: 380px; height: 100%; }
 form.compose .editor .preview { margin-top: 26px; min-height: 380px; max-height: 70vh; overflow-y: auto; }
 form.compose .editor .preview:empty::after { content: attr(data-empty); color: var(--muted); font-family: var(--sans); font-size: 15px; }
 form.compose.dragging textarea { outline: 3px dashed var(--accent); }
+.saved.failed { color: var(--bad); font-weight: 600; }
 .title-row { align-items: flex-start; }
 form.segmented { display: inline-flex; border: var(--bw, 1px) solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }
 form.segmented button { border: none; border-radius: 0; padding: 6px 12px; font-size: 14px; font-weight: 500; color: var(--muted); }
@@ -320,3 +321,9 @@ main.print .post .body { color: #111; }
   main.print .body table { table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
   main.print a { color: inherit; text-decoration: none; }
 }
+
+/* Admin mode (service::alter_egos): a red and white band above every page.
+   The colours are fixed, and the stripes are something no theme can draw. */
+.admin-band { display: flex; align-items: center; gap: 16px; padding: 8px clamp(20px, 2vw, 40px) 16px; background: repeating-linear-gradient(-45deg, #b3121d 0 12px, #fff 12px 24px) bottom / 100% 8px no-repeat #b3121d; color: #fff; font-weight: 600; font-size: 15px; }
+.admin-band button { background: #fff; color: #b3121d; border-color: #fff; }
+body.classic.admin-mode { --muted: #74464a; }

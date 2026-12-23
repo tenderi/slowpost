@@ -2,6 +2,7 @@
 //! SHA-256 hashes of tokens are stored, so a copy of the database can't be
 //! used to sign in or to join.
 
+use super::alter_egos;
 use super::members::{self, Member};
 use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
 use crate::db::{parse_ts, ts};
@@ -455,17 +456,47 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
     })
 }
 
-/// The member behind a session cookie, if the session is live and the
-/// member active. Using a session keeps it alive for another SESSION_TTL.
+/// A live session: who it acts as, and who signed in if that's someone else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionState {
+    pub me: Member,
+    /// The member behind an admin account in use (see `alter_egos`).
+    pub behind: Option<Member>,
+}
+
+impl SessionState {
+    /// The member who signed in.
+    pub fn person(&self) -> &Member {
+        self.behind.as_ref().unwrap_or(&self.me)
+    }
+}
+
+/// The member a session acts as; see `session_state`.
 pub async fn session(app: &App, raw_id: &str, now: DateTime<Utc>) -> Result<Option<Member>> {
+    Ok(session_state(app, raw_id, now).await?.map(|s| s.me))
+}
+
+/// Who is behind a session cookie, if the session is live and the member
+/// active. Using a session keeps it alive for another SESSION_TTL. In admin
+/// mode every condition is checked again on each request, so ending the
+/// link, or demoting or suspending either account, takes effect at once.
+pub async fn session_state(
+    app: &App,
+    raw_id: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<SessionState>> {
+    type Row = (i64, String, String, Option<i64>, Option<String>, bool);
     let hash = sha256_hex(raw_id);
-    let row: Option<(i64, String, String)> = sqlx::query_as(
-        "SELECT member_id, last_seen_at, expires_at FROM sessions WHERE id_hash = ?",
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT s.member_id, s.last_seen_at, s.expires_at, s.acting_as, s.acting_until,
+                EXISTS (SELECT 1 FROM alter_egos e WHERE e.member_id = s.member_id
+                        AND e.admin_id = s.acting_as AND e.ended_at IS NULL)
+         FROM sessions s WHERE s.id_hash = ?",
     )
     .bind(&hash)
     .fetch_optional(&app.db)
     .await?;
-    let Some((member_id, seen, expires)) = row else {
+    let Some((member_id, seen, expires, acting_as, acting_until, linked)) = row else {
         return Ok(None);
     };
     if parse_ts(&expires) <= now {
@@ -485,7 +516,34 @@ pub async fn session(app: &App, raw_id: &str, now: DateTime<Utc>) -> Result<Opti
             .execute(&app.db)
             .await?;
     }
-    Ok(Some(m))
+    let Some(admin_id) = acting_as else {
+        return Ok(Some(SessionState {
+            me: m,
+            behind: None,
+        }));
+    };
+    let until = acting_until.as_deref().map(parse_ts).unwrap_or(now);
+    let ego = members::get(app, admin_id).await?;
+    if !linked || until <= now || !ego.is_active() || !ego.is_admin() {
+        alter_egos::step_back(app, raw_id).await?;
+        return Ok(Some(SessionState {
+            me: m,
+            behind: None,
+        }));
+    }
+    // At most one write every five minutes.
+    if now + alter_egos::ACTING_TTL - until >= Duration::minutes(5) {
+        sqlx::query("UPDATE sessions SET acting_until = ? WHERE id_hash = ? AND acting_as = ?")
+            .bind(ts(now + alter_egos::ACTING_TTL))
+            .bind(&hash)
+            .bind(admin_id)
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(Some(SessionState {
+        me: ego,
+        behind: Some(m),
+    }))
 }
 
 pub async fn logout(app: &App, raw_id: &str) -> Result<()> {
@@ -678,18 +736,20 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
 }
 
 pub async fn session_count(app: &App, me: &Member, now: DateTime<Utc>) -> Result<i64> {
-    Ok(
-        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE member_id = ? AND expires_at > ?")
-            .bind(me.id)
-            .bind(ts(now))
-            .fetch_one(&app.db)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM sessions
+             WHERE (member_id = ?1 OR (acting_as = ?1 AND acting_until > ?2)) AND expires_at > ?2",
     )
+    .bind(me.id)
+    .bind(ts(now))
+    .fetch_one(&app.db)
+    .await?)
 }
 
-/// Signs the member out on every device.
+/// Signs the member out on every device. For an admin account, that includes
+/// everyone acting as it.
 pub async fn logout_everywhere(app: &App, me: &Member) -> Result<()> {
-    sqlx::query("DELETE FROM sessions WHERE member_id = ?")
+    sqlx::query("DELETE FROM sessions WHERE member_id = ?1 OR acting_as = ?1")
         .bind(me.id)
         .execute(&app.db)
         .await?;

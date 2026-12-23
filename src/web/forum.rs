@@ -628,81 +628,83 @@ async fn thread(
         }
     };
     let body = html! {
-        p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
-        div.row.title-row {
-            h1.grow { (tp.thread.title) }
-            @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
-        }
-        @if tp.thread.is_delivered() {
-            p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
-        }
-        (note_box(tp.thread.id, &note, may, round))
-        @if cx.me.is_admin() && tp.thread.is_delivered() {
-            details.menu.admin-thread {
-                summary.small { (t("Admin: rename, move or close")) }
-                div {
-                    form.row method="post" action=(with_v(&format!("/t/{}/lock", tp.thread.id), round)) {
-                        @if tp.thread.is_locked() {
-                            input type="hidden" name="locked" value="0";
-                            button type="submit" { (t("Reopen for replies")) }
-                        } @else {
-                            input type="hidden" name="locked" value="1";
-                            button type="submit" { (t("Close to new replies")) }
-                        }
-                    }
-                    form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
-                        input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
-                        select name="board_id" aria-label=(t("Board")) {
-                            @for b in &cx.boards {
-                                option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
+            p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
+            div.row.title-row {
+                h1.grow { (tp.thread.title) }
+                @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
+            }
+            @if tp.thread.is_delivered() {
+                p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
+            }
+            (note_box(&cx.me, tp.thread.id, &note, may, round))
+            @if cx.me.is_admin() && tp.thread.is_delivered() {
+                details.menu.admin-thread {
+                    summary.small { (t("Admin: rename, move or close")) }
+                    div {
+                        form.row method="post" action=(with_v(&format!("/t/{}/lock", tp.thread.id), round)) {
+                            @if tp.thread.is_locked() {
+                                input type="hidden" name="locked" value="0";
+                                button type="submit" { (t("Reopen for replies")) }
+                            } @else {
+                                input type="hidden" name="locked" value="1";
+                                button type="submit" { (t("Close to new replies")) }
                             }
                         }
-                        button type="submit" { (t("Save")) }
+                        form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
+                            input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
+                            select name="board_id" aria-label=(t("Board")) {
+                                @for b in &cx.boards {
+                                    option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
+                                }
+                            }
+                            button type="submit" { (t("Save")) }
+                        }
                     }
                 }
             }
-        }
-        div.thread {
-            (show(&tp.posts[..fold.start]))
-            @if !fold.is_empty() {
-                details.fold {
-                    summary { (tf("Show {} earlier posts", &[&fold.len()])) }
-                    (show(&tp.posts[fold.clone()]))
-                }
-            }
-            (show(&tp.posts[fold.end..]))
-            @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
-        }
-        @if let Some(next) = &next { (round_box(next, round)) }
-        @if tp.thread.is_locked() {
-            p.closed-note { (t("An admin closed this thread to new replies.")) }
-        }
-        @if tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin()) {
-            section #reply {
-                h2 { (t("Reply")) }
-                (layout::composer(&Composer {
-                    action: &with_v(&format!("/t/{}/reply", tp.thread.id), round),
-                    title: None,
-                    body: &reply_body,
-                    eta: cx.eta_label(),
-                    status: "new",
-                    autosave: true,
-                }))
-                @if let Some(a) = &reply_addr {
-                    p.small.muted.email-addr {
-                        (t("Or reply by email:")) " " a href={"mailto:" (a)} { (a) } " "
-                        (tf("(private to you; send it from {})", &[&cx.me.email]))
+            div.thread {
+                (show(&tp.posts[..fold.start]))
+                @if !fold.is_empty() {
+                    details.fold {
+                        summary { (tf("Show {} earlier posts", &[&fold.len()])) }
+                        (show(&tp.posts[fold.clone()]))
                     }
                 }
-                @if let Some(d) = &tp.draft {
-                    details.confirm {
-                        summary.small { (t("Discard this draft")) }
-                        form method="post" action=(with_v(&format!("/p/{}/discard", d.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                (show(&tp.posts[fold.end..]))
+                @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
+            }
+            @if let Some(next) = &next { (round_box(next, round)) }
+            @if tp.thread.is_locked() {
+                p.closed-note { (t("An admin closed this thread to new replies.")) }
+            }
+            @if tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin()) {
+                section #reply {
+                    h2 { (t("Reply")) }
+                    (layout::composer(&Composer {
+                        action: &with_v(&format!("/t/{}/reply", tp.thread.id), round),
+                        title: None,
+                        body: &reply_body,
+                        eta: cx.eta_label(),
+                        status: "new",
+                        autosave: true,
+                        author: &cx.me,
+    switched: None,
+                    }))
+                    @if let Some(a) = &reply_addr {
+                        p.small.muted.email-addr {
+                            (t("Or reply by email:")) " " a href={"mailto:" (a)} { (a) } " "
+                            (tf("(private to you; send it from {})", &[&cx.me.email]))
+                        }
+                    }
+                    @if let Some(d) = &tp.draft {
+                        details.confirm {
+                            summary.small { (t("Discard this draft")) }
+                            form method="post" action=(with_v(&format!("/p/{}/discard", d.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                        }
                     }
                 }
             }
-        }
-    };
+        };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
 }
 
@@ -771,7 +773,13 @@ fn round_box(next: &posts::RoundNext, round: Option<i64>) -> Html {
 
 /// The thread note, if the viewer may see it, and its form, if they may
 /// edit it.
-fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Option<i64>) -> Html {
+fn note_box(
+    me: &crate::service::members::Member,
+    thread_id: i64,
+    note: &notes::Note,
+    may: notes::Rights,
+    round: Option<i64>,
+) -> Html {
     let lang = crate::i18n::content().code();
     html! {
         @if may.see {
@@ -790,7 +798,7 @@ fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Optio
                 summary.small {
                     @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
                 }
-                form.stack method="post" action=(with_v(&format!("/t/{thread_id}/note"), round)) {
+                form.stack method="post" action=(layout::as_me(&with_v(&format!("/t/{thread_id}/note"), round), me)) {
                     textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
                     p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
                     @if may.reveal {
@@ -1049,6 +1057,75 @@ async fn add_image(
     })
 }
 
+/// Whether a writing form was opened under another account than the one
+/// sending it (see `alter_egos`). Nothing may be saved then, not even a
+/// draft: it would go out under the wrong name.
+fn written_as_another(f: &MultiForm, me: &crate::service::members::Member) -> bool {
+    f.fields.get("as").is_some_and(|v| *v != me.id.to_string())
+}
+
+/// The account a writer chose to continue as, on a form given back after a
+/// switch. It's named, so a second switch can't redirect the choice.
+fn continue_as(f: &MultiForm) -> Option<i64> {
+    f.get("action").strip_prefix("continue-")?.parse().ok()
+}
+
+/// The answer to a new post written under another account, or to the choice
+/// that follows; `None` when the form is simply its sender's. Saves nothing.
+/// The form stays its author's, without autosave, until the writer chooses
+/// the account they're using now.
+async fn after_switch(
+    app: &App,
+    cx: &Ctx,
+    f: &MultiForm,
+    heading: &str,
+    action: &str,
+    title: Option<&str>,
+) -> WebResult<Option<Response>> {
+    let choice = continue_as(f);
+    if choice.is_none() && !written_as_another(f, &cx.me) {
+        return Ok(None);
+    }
+    let chosen = choice == Some(cx.me.id);
+    let author = if chosen {
+        cx.me.clone()
+    } else {
+        form_author(app, f).await?
+    };
+    let c = Composer {
+        action,
+        title,
+        body: f.get("body"),
+        eta: cx.eta_label(),
+        status: "new",
+        autosave: chosen,
+        author: &author,
+        switched: (!chosen).then_some(&cx.me),
+    };
+    if chosen {
+        let flash = Flash {
+            notice: Some(tf(
+                "You're writing as {} now. Nothing has been saved or sent yet.",
+                &[&cx.me.display_name],
+            )),
+            error: None,
+        };
+        let body = html! { h1 { (heading) } (layout::composer(&c)) };
+        return Ok(Some(cx.page(heading, "boards", &flash, body)));
+    }
+    let why = tf(
+        "You've switched accounts since you opened this page, so nothing was saved. This was written as {}, and you're now {}. Switch back in another tab and send it again, or continue under the new name.",
+        &[&author.display_name, &cx.me.display_name],
+    );
+    Ok(Some(compose_again(cx, heading, c, &why)))
+}
+
+/// The member a writing form was drawn for.
+async fn form_author(app: &App, f: &MultiForm) -> WebResult<crate::service::members::Member> {
+    let id = f.get("as").parse().map_err(|_| AppError::NotFound)?;
+    Ok(crate::service::members::get(app, id).await?)
+}
+
 fn saved_silently() -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1079,17 +1156,19 @@ async fn new_thread_page(
     let b = boards::by_slug(&app, &slug).await?;
     cx.board_id = Some(b.id);
     let body = html! {
-        p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
-        h1 { (t("Start a thread")) }
-        (layout::composer(&Composer {
-            action: &format!("/b/{}/new", b.slug),
-            title: Some(""),
-            body: "",
-            eta: cx.eta_label(),
-            status: "new",
-            autosave: true,
-        }))
-    };
+            p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
+            h1 { (t("Start a thread")) }
+            (layout::composer(&Composer {
+                action: &format!("/b/{}/new", b.slug),
+                title: Some(""),
+                body: "",
+                eta: cx.eta_label(),
+                status: "new",
+                autosave: true,
+                author: &cx.me,
+    switched: None,
+            }))
+        };
     Ok(cx.page(t("Start a thread"), "boards", &flash, body))
 }
 
@@ -1119,10 +1198,15 @@ async fn new_thread(
                 eta: cx.eta_label(),
                 status: "new",
                 autosave: true,
+                author: &cx.me,
+                switched: None,
             },
             msg,
         )
     };
+    if let Some(r) = after_switch(&app, &cx, &f, t("Start a thread"), &action, Some(title)).await? {
+        return Ok(r);
+    }
     if a == Act::Send && title.trim().is_empty() {
         return Ok(again("The thread needs a title."));
     }
@@ -1175,6 +1259,7 @@ async fn reply(
     }
     if a == Act::Autosave
         && body.trim().is_empty()
+        && !written_as_another(&f, &me)
         && posts::reply_draft(&app, &me, id).await?.is_none()
     {
         return Ok(saved_silently());
@@ -1183,10 +1268,13 @@ async fn reply(
     let round = r.get();
     // Every way back keeps the round's cutoff: `back` before its fragment.
     let back_to = |frag: &str| with_v(&format!("/t/{id}{frag}"), round);
+    let action = with_v(&format!("/t/{id}/reply"), round);
+    if let Some(r) = after_switch(&app, &cx, &f, t("Reply"), &action, None).await? {
+        return Ok(r);
+    }
     let draft = match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
         Ok(d) => d,
         Err(AppError::Invalid(m)) => {
-            let action = with_v(&format!("/t/{id}/reply"), round);
             return Ok(compose_again(
                 &cx,
                 t("Reply"),
@@ -1197,6 +1285,8 @@ async fn reply(
                     eta: cx.eta_label(),
                     status: "new",
                     autosave: false,
+                    author: &cx.me,
+                    switched: None,
                 },
                 &m,
             ));
@@ -1270,39 +1360,41 @@ async fn edit_page(
         _ => None,
     };
     let body = html! {
-        p.small.muted {
-            a href={"/b/" (b.slug)} { (b.name) } " › "
-            @if th.is_delivered() { a href=(with_v(&format!("/t/{}", th.id), round)) { (th.title) } } @else { (th.title) }
-        }
-        h1 { (heading) }
-        @if p.status == "waiting" {
-            @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }
-        }
-        div #compose {
-            (layout::composer(&Composer {
-                action: &with_v(&format!("/p/{}/edit", p.id), round),
-                title: is_first.then_some(th.title.as_str()),
-                body: &p.body_md,
-                eta,
-                status: &p.status,
-                autosave: p.status == "draft",
-            }))
-        }
-        div.row {
+            p.small.muted {
+                a href={"/b/" (b.slug)} { (b.name) } " › "
+                @if th.is_delivered() { a href=(with_v(&format!("/t/{}", th.id), round)) { (th.title) } } @else { (th.title) }
+            }
+            h1 { (heading) }
             @if p.status == "waiting" {
-                form.inline method="post" action=(with_v(&format!("/p/{}/withdraw", p.id), round)) { button type="submit" { (t("Withdraw to drafts")) } }
-                @if cx.me.is_admin() {
-                    form.inline method="post" action=(with_v(&format!("/p/{}/deliver-now", p.id), round)) { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
+                @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }
+            }
+            div #compose {
+                (layout::composer(&Composer {
+                    action: &with_v(&format!("/p/{}/edit", p.id), round),
+                    title: is_first.then_some(th.title.as_str()),
+                    body: &p.body_md,
+                    eta,
+                    status: &p.status,
+                    autosave: p.status == "draft",
+                    author: &cx.me,
+    switched: None,
+                }))
+            }
+            div.row {
+                @if p.status == "waiting" {
+                    form.inline method="post" action=(with_v(&format!("/p/{}/withdraw", p.id), round)) { button type="submit" { (t("Withdraw to drafts")) } }
+                    @if cx.me.is_admin() {
+                        form.inline method="post" action=(with_v(&format!("/p/{}/deliver-now", p.id), round)) { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
+                    }
+                }
+                @if p.status == "draft" {
+                    details.confirm {
+                        summary { (t("Discard draft")) }
+                        form method="post" action=(with_v(&format!("/p/{}/discard", p.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                    }
                 }
             }
-            @if p.status == "draft" {
-                details.confirm {
-                    summary { (t("Discard draft")) }
-                    form method="post" action=(with_v(&format!("/p/{}/discard", p.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
-                }
-            }
-        }
-    };
+        };
     Ok(cx.page(heading, "mine", &flash, body))
 }
 
@@ -1317,6 +1409,30 @@ async fn edit(
     let a = act(&f);
     let cx = Ctx::new(&app, me).await?;
     let round = r.get();
+    if written_as_another(&f, &cx.me) {
+        // Only its author can save it, so the form stays theirs: it works
+        // once they've switched back in another tab.
+        let author = form_author(&app, &f).await?;
+        return Ok(compose_again(
+            &cx,
+            t("Edit post"),
+            Composer {
+                action: &with_v(&format!("/p/{id}/edit"), round),
+                title: f.fields.get("title").map(String::as_str),
+                body: f.get("body"),
+                eta: None,
+                status: if f.get("action") == "save" {
+                    "delivered"
+                } else {
+                    "draft"
+                },
+                autosave: false,
+                author: &author,
+                switched: Some(&cx.me),
+            },
+            "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
+        ));
+    }
     let p = own_post(&app, &cx.me, id).await?;
     if a == Act::Autosave && p.status != "draft" {
         return Ok(saved_silently());
@@ -1343,6 +1459,8 @@ async fn edit(
                     eta: None,
                     status: &p.status,
                     autosave: false,
+                    author: &cx.me,
+                    switched: None,
                 },
                 &m,
             ));

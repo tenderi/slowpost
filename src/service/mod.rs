@@ -32,6 +32,8 @@ use tokio::sync::Semaphore;
 
 pub use mail::{Email, Mailer};
 
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct App {
     pub db: SqlitePool,
@@ -40,28 +42,36 @@ pub struct App {
     /// Image decoding is the one memory-hungry thing the app does; one at a
     /// time keeps a 1 GB server safe.
     pub image_permits: Arc<Semaphore>,
-    /// Wall time for the edges. Tests swap this for a fixed clock.
-    pub clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// Wall time for the edges. Tests pass a fixed clock instead.
+    clock: Clock,
     /// When this run of the program began, and how its jobs are doing.
-    pub started: DateTime<Utc>,
+    started: DateTime<Utc>,
     pub jobs: Arc<health::Jobs>,
 }
 
 impl App {
     pub fn new(db: SqlitePool, cfg: Config, mailer: Arc<dyn Mailer>) -> App {
+        App::with_clock(db, cfg, mailer, Arc::new(Utc::now))
+    }
+
+    pub fn with_clock(db: SqlitePool, cfg: Config, mailer: Arc<dyn Mailer>, clock: Clock) -> App {
         App {
             db,
             cfg: Arc::new(cfg),
             mailer,
             image_permits: Arc::new(Semaphore::new(1)),
-            clock: Arc::new(Utc::now),
-            started: Utc::now(),
+            started: clock(),
+            clock,
             jobs: Arc::default(),
         }
     }
 
     pub fn now(&self) -> DateTime<Utc> {
         (self.clock)()
+    }
+
+    pub fn started(&self) -> DateTime<Utc> {
+        self.started
     }
 
     /// Sends an email, and remembers whether that worked for the health page.

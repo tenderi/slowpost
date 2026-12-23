@@ -74,12 +74,10 @@ pub async fn h_with(tweak: impl FnOnce(&mut Config)) -> H {
     tweak(&mut cfg);
     let mail = Arc::new(FakeMailer::default());
     let db = slowpost::db::memory().await.unwrap();
-    let mut app = App::new(db, cfg, mail.clone());
     // Saturday 19 Dec 2026, noon in Helsinki.
     let clock = Arc::new(Mutex::new(hel(2026, 12, 19, 12, 0)));
     let c = clock.clone();
-    app.clock = Arc::new(move || *c.lock().unwrap());
-    app.started = app.now();
+    let app = App::with_clock(db, cfg, mail.clone(), Arc::new(move || *c.lock().unwrap()));
     // Most tests are about batched delivery, and read English pages.
     let s = slowpost::service::settings::Settings {
         batched: true,

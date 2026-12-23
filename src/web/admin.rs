@@ -587,7 +587,7 @@ async fn health_page(
             p.small.muted { (t("The mail relay refused these. Emails that come back later are shown under Members.")) }
             ul { @for (at, e) in &failures { li { (when(parse_ts(at))) ": " (e) } } }
         }
-        p.small.muted { (tf("Slowpost {}, running since {}.", &[&env!("CARGO_PKG_VERSION"), &when(app.started)])) }
+        p.small.muted { (tf("Slowpost {}, running since {}.", &[&env!("CARGO_PKG_VERSION"), &when(app.started())])) }
     };
     Ok(cx.page(t("Admin: health"), "admin", &flash, body))
 }

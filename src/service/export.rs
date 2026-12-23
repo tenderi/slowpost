@@ -204,14 +204,15 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             files.push((
                 "profile.md".into(),
                 format!(
-                    "# {}\n\nEmail: {}\nJoined: {}\nDigest: {}\n\n{}\n",
+                    "# {}\n\nEmail: {}\nJoined: {}\nDigest: {}\n\n{}\n\n## Signature\n\n{}\n",
                     m.display_name,
                     m.email,
                     parse_ts(&m.created_at)
                         .with_timezone(&tz)
                         .format("%Y-%m-%d"),
                     m.digest,
-                    m.bio
+                    m.bio,
+                    m.signature
                 ),
             ));
             for th in super::themes::own_all(app, m.id).await? {

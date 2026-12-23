@@ -672,7 +672,22 @@ macro_rules! view_select {
     };
 }
 
+/// What a thread shows about someone beside their posts.
+#[derive(sqlx::FromRow)]
+pub struct ThreadAuthor {
+    pub id: i64,
+    pub signature: String,
+    /// Delivered posts on the whole forum. Drafts, waiting and deleted
+    /// posts don't count: nobody else may know of them.
+    pub post_count: i64,
+    /// Still on the members page.
+    pub listed: bool,
+}
+
+pub type ThreadAuthors = std::collections::HashMap<i64, ThreadAuthor>;
+
 pub struct ThreadPage {
+    pub authors: ThreadAuthors,
     pub thread: Thread,
     pub board: Board,
     /// Delivered (and deleted) posts in delivery order.
@@ -754,6 +769,21 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
             (v, eta(app, &s, me.hold_minutes, sent))
         })
         .collect();
+    // Counted once per author, however often they write in the thread.
+    let authors = sqlx::query_as::<_, ThreadAuthor>(
+        "SELECT m.id, m.signature, m.status != 'removed' AS listed,
+                (SELECT count(*) FROM posts WHERE author_id = m.id AND status = 'delivered') AS post_count
+         FROM members m WHERE m.id IN (
+             SELECT author_id FROM posts WHERE thread_id = ?
+             AND (status = 'delivered' OR (author_id = ? AND status = 'waiting')))",
+    )
+    .bind(thread_id)
+    .bind(me.id)
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .map(|a| (a.id, a))
+    .collect();
     let read = read_position(app, me, thread_id).await?;
     let first_unread_id = posts
         .iter()
@@ -761,6 +791,7 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
         .map(|v| v.post.id);
     mark_read(app, me, thread_id, thread.last_seq).await?;
     Ok(ThreadPage {
+        authors,
         draft: reply_draft(app, me, thread_id).await?,
         first_post_id: first_post_id(app, thread_id).await?,
         thread,

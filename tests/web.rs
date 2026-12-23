@@ -3967,3 +3967,96 @@ async fn both_layouts_tell_the_reader_the_same() {
         );
     }
 }
+
+/// Beside a post: its author's name, post count and signature, the same in
+/// both layouts. The count gives away nothing that isn't public.
+#[tokio::test]
+async fn posts_show_the_authors_signature_and_post_count() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let ca = sign_in(&h, &admin).await;
+    let c = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "General").await;
+    let new = async |title: &str, send: bool| {
+        posts::new_thread(&h.app, &admin, board.id, title, "Text", send, h.now())
+            .await
+            .unwrap()
+    };
+    let save = |signature: &str| {
+        form(
+            "/profile",
+            Some(&ca),
+            &format!("display_name=Admin&digest=daily&signature={signature}"),
+        )
+    };
+    let (t, first) = new("Books", true).await;
+    let path = format!("/t/{}", t.id);
+    send(&h, save("Happy+reading%0D%0A%3CAdmin%3E")).await;
+    let signature = "Happy reading\n&lt;Admin&gt;";
+    let profile = send(&h, get("/profile", Some(&ca))).await.body;
+    assert!(profile.contains(signature));
+
+    // A waiting post counts for nothing yet, even to its author.
+    let waiting = send(&h, get(&path, Some(&ca))).await.body;
+    assert!(waiting.contains(">0 posts<") && waiting.contains(signature));
+
+    posts::deliver_now(&h.app, &admin, first.id, h.now())
+        .await
+        .unwrap();
+    let (_, other) = new("Music", true).await;
+    posts::deliver_now(&h.app, &admin, other.id, h.now())
+        .await
+        .unwrap();
+    new("A draft", false).await;
+    posts::reply_now(&h.app, &admin, t.id, "Not yet", h.now())
+        .await
+        .unwrap();
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let quoting = format!("{path}?quote={}", first.id);
+        let page = send(&h, get(&quoting, Some(&c))).await.body;
+        assert!(page.contains(">2 posts<"), "{layout}");
+        assert!(page.contains(&format!("href=\"/members#member-{}\"", admin.id)));
+        // Once under the post, and not in the quote.
+        assert_eq!(page.matches(signature).count(), 1, "{layout}");
+    }
+    let members = send(&h, get("/members", Some(&c))).await.body;
+    assert!(members.contains(&format!("id=\"member-{}\"", admin.id)));
+
+    // Too long: refused, and the old one stays.
+    send(&h, save("1%0A2%0A3%0A4")).await;
+    assert!(
+        send(&h, get(&path, Some(&c)))
+            .await
+            .body
+            .contains(signature)
+    );
+
+    // Cleared everywhere at once; a deleted post no longer counts.
+    posts::delete(&h.app, &admin, other.id).await.unwrap();
+    send(&h, save("")).await;
+    let page = send(&h, get(&path, Some(&c))).await.body;
+    assert!(page.contains(">1 post<"));
+    assert!(!page.contains("class=\"signature\""));
+}
+
+#[tokio::test]
+async fn leaving_and_erasing_clears_the_signature() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let c = sign_in(&h, &anna).await;
+    let body = "display_name=Anna&digest=daily&signature=Best+wishes";
+    send(&h, form("/profile", Some(&c), body)).await;
+    assert_eq!(h.reload(&anna).await.signature, "Best wishes");
+    slowpost::service::members::leave(&h.app, &h.reload(&anna).await, true)
+        .await
+        .unwrap();
+    assert!(h.reload(&anna).await.signature.is_empty());
+}

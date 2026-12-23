@@ -45,8 +45,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("A few words about you", "Muutama sana sinusta"),
     (
-        "Also delete all my posts, my picture and my bio",
-        "Poista myös kaikki viestini, kuvani ja esittelyni",
+        "Also delete all my posts, my picture, my bio and my signature",
+        "Poista myös kaikki viestini, kuvani, esittelyni ja allekirjoitukseni",
     ),
     ("and", "ja"),
     (
@@ -1423,4 +1423,14 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("You are here", "Sijaintisi"),
     ("Write a reply", "Kirjoita vastaus"),
+    ("Signature", "Allekirjoitus"),
+    (
+        "Optional plain text below all your posts, including earlier ones. Up to 200 characters on 3 lines.",
+        "Vapaaehtoinen teksti ilman muotoiluja. Näkyy myös aiempien viestiesi alla. Enintään 200 merkkiä ja 3 riviä.",
+    ),
+    (
+        "Use at most {} characters and 3 lines for your signature.",
+        "Allekirjoituksessa saa olla enintään {} merkkiä ja 3 riviä.",
+    ),
+    ("1 post", "1 viesti"),
 ];

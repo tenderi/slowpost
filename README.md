@@ -6,7 +6,8 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **Humans only.** Members join by invitation, and the forum remembers who vouched for whom. No passwords: sign in with an emailed link or a passkey.
 - **Light moderation, on the record.** Admins can delete a post, close a thread to new replies, rename or move it, and suspend a member. Each of those is written to a log the admins can read.
 - **Admin powers only when needed.** A member can be linked to an admin account and switch to it from their profile, then back. Meanwhile the pages turn red and white and posts carry the admin account's name. Only admins can see who is behind it.
-- **No metrics.** No likes, view counts, read receipts or online indicators. A reply is the only reaction.
+- **No popularity scores.** No likes, view counts, read receipts or online indicators. A reply is the only reaction. The one number beside a name is how many posts that member has written.
+- **Signatures, if you want one.** A few lines of plain text under your posts, set in your profile. It stays out of quotes and emails.
 - **Chronological, with an end.** The front page shows what's new since your last visit, and then says you're all caught up. Each thread you open from it leads to the next one, until the list you started with is done, even if more arrives meanwhile.
 - **Private by default.** Nothing is visible without signing in, and search engines and AI crawlers are asked to stay out. Location data is stripped from every photo.
 - **A bookmark for interruptions.** Stopped halfway through a long thread? Leave your one private bookmark there and Home offers the way back. It never changes what counts as read.

@@ -10,7 +10,7 @@ A small, self-hosted, open-source forum for a closed circle of friends, built fo
 
 1. **Slow by design.** Calm is a rule of the system, not just a mood: notifications come as digests, there is nothing to refresh for, and threads reward thought over speed. Posts appear as soon as they're sent; when there is a lot to read, an admin can switch to delivery in batches (see “Pace”).
 2. **Humans only.** Every member is vouched for by another member. Trust comes from people, not from bot detection.
-3. **No metrics.** No likes, upvotes, view counts, follower counts, read receipts or online indicators. A reply is the only reaction.
+3. **No popularity scores.** No likes, upvotes, view counts, follower counts, read receipts or online indicators. A reply is the only reaction. A member's post count is the one statistic shown.
 4. **Chronological, with an end.** No feed algorithm. You see what is new since your last visit, and then you are caught up.
 5. **Private by default.** Nothing is visible without logging in. No search-engine or AI-crawler indexing.
 6. **No economic interest.** No ads, tracking, analytics or paid tiers. The project exists for community, not growth.
@@ -34,7 +34,7 @@ The structure is the classic forum: boards hold threads, threads hold posts. Eve
 | Concept | What it is |
 | --- | --- |
 | Instance | One deployment for one community, with its own members and settings |
-| Member | A vouched-for person with a display name, an avatar and an optional short bio |
+| Member | A vouched-for person with a display name, an avatar, an optional short bio and an optional signature |
 | Board | A topic area (“General”, “Games”, “Food”); an admin creates them, there are few |
 | Thread | A titled conversation inside a board, started by a member |
 | Post | One message in a thread; Markdown text plus optional images |
@@ -334,6 +334,8 @@ Made while building v0.1 (December 2026). Each can be revisited; this records wh
 - **One place on the page answers Enter (December 2026).** The `j`/`k` selection and the browser's focus are separate, and Enter used to open the selected thread even with a link in focus. Opening a thread marks it read, so a wrong one costs the reader their place. Whichever moved last wins: moving the focus to a control clears the selection, and `j` or `k` takes the focus off the control and goes on from there. A text field keeps the selection, so `q`, Esc, `j` still works through a thread.
 - **The way back is on the page, in both layouts (December 2026).** Boards and threads have the same breadcrumbs above and below, after the writing box on a thread, because a reader who comes by email has never seen the board and the classic layout has no sidebar. Breadcrumbs lead to live pages: going back to a board ends the reading round, and Home starts a new one. Each place has one name in both layouts: Home (Etusivu) and Boards (Keskustelualueet).
 - **Both layouts say the same things (December 2026).** The trial compares cards with rows, so neither may leave something out: both name who started a thread and when, who wrote last and how much is new, and both end Home with “Mark listed threads as read”. On a caught-up Home the page names the next delivery, so the sidebar or masthead doesn’t. Classic keeps lists and reading within 1400 px, but the writing box and preview use the whole window as in cards. `docs/COMPARISON.md` describes the comparison.
+- **A post count, and no other statistic (December 2026).** Beside each name a thread shows how many posts that member has written on the whole forum. The layout discussion (issue #3) had agreed to keep statistics off posts; the maintainer allows this one. Drafts, waiting and deleted posts don’t count, so the number gives away nothing private. The join date stays on the members page.
+- **Signatures follow the profile (December 2026).** Up to 200 characters on three lines of plain text, under the author’s posts in threads. It is not part of the post, so changing or clearing it applies everywhere at once, and it stays out of quotes, search, print, digests and follow emails.
 - **The header scrolls away.** A sticky header hid linked posts and the unread divider and reduced reading space. The sidebar stays visible, and `/`, `g n` and `?` work mid-thread. Revisit a sticky header only if readers miss it in the prototype.
 - **Quoting never costs the writer anything (December 2026).** The Quote link and `q` used to load the page again, which dropped writing that wasn't saved yet. Now both ask the server for the quotation (`/p/{id}/quote`, which moves no read mark) and add it to the end of the reply as it is when the answer arrives. The reply's own text isn't changed, not even spaces at its end. If the quotation doesn't come, a message beside the post says so and offers to try again, and the page is never left. Without scripting the link still loads the page with the quotation added to the saved draft. The introduction ("Anna wrote:") is in the forum's language, not the reader's, because it becomes part of a post.
 - **Follow means email per delivery; mute means silence.** A followed thread is emailed after each delivery and kept out of the digest; a muted one is kept out of “New” and the digest but stays on its board. Following starts from the moment you follow, never from the backlog.
@@ -395,4 +397,5 @@ Schema differences from the sketch above:
 - `away_spans` (member, started_at, until): each time a member was away, kept until their digest cursor and the follow cursor have both passed it.
 - `invites.reminded_at`: when the inviter was told the invite expires soon unused (set before the email goes out).
 - `alter_egos` (member, admin account, created, ended) and `sessions.acting_as` and `acting_until`: which admin account a session is using, and until when.
+- `members.signature`: plain text under the member's posts, empty for none.
 - `members.text_size` (`normal`, `large` or `larger`): the reading text size.

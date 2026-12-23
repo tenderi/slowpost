@@ -3,6 +3,7 @@
 pub const MAX_TITLE: usize = 150;
 pub const MAX_NAME: usize = 40;
 pub const MAX_BIO: usize = 500;
+pub const MAX_SIGNATURE: usize = 200;
 pub const MAX_BODY: usize = 100_000;
 
 fn chars(s: &str) -> usize {
@@ -51,6 +52,17 @@ pub fn note(s: &str) -> Result<String, String> {
     let s = s.trim().replace("\r\n", "\n");
     if chars(&s) > MAX_NOTE {
         return Err(format!("Keep the note under {MAX_NOTE} characters."));
+    }
+    Ok(s)
+}
+
+/// A signature: short plain text, at most three lines.
+pub fn signature(s: &str) -> Result<String, String> {
+    let s = s.trim().replace("\r\n", "\n").replace('\r', "\n");
+    if chars(&s) > MAX_SIGNATURE || s.lines().count() > 3 {
+        return Err(format!(
+            "Use at most {MAX_SIGNATURE} characters and 3 lines for your signature."
+        ));
     }
     Ok(s)
 }
@@ -153,6 +165,10 @@ mod tests {
         assert!(title(&"ä".repeat(151)).is_err());
         assert_eq!(bio(" hi\r\nthere ").unwrap(), "hi\nthere");
         assert!(bio(&"x".repeat(501)).is_err());
+        assert_eq!(signature("  hi\r\nthere ").unwrap(), "hi\nthere");
+        assert!(signature(&"ä".repeat(200)).is_ok());
+        assert!(signature(&"ä".repeat(201)).is_err());
+        assert!(signature("1\n2\n3\n4").is_err());
     }
 
     #[test]

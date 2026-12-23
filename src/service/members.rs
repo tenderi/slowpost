@@ -9,6 +9,8 @@ pub struct Member {
     pub email: String,
     pub display_name: String,
     pub bio: String,
+    /// Plain text under the member's posts; "" for none.
+    pub signature: String,
     pub avatar_upload_id: Option<i64>,
     pub role: String,
     pub invited_by: Option<i64>,
@@ -77,7 +79,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout, text_size"
+        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout, text_size"
     };
 }
 
@@ -154,6 +156,7 @@ pub async fn set_hold(app: &App, me: &Member, minutes: i64) -> Result<()> {
 pub struct ProfileForm<'a> {
     pub display_name: &'a str,
     pub bio: &'a str,
+    pub signature: &'a str,
     pub digest: &'a str,
     pub language: &'a str,
     pub hold_minutes: i64,
@@ -176,6 +179,7 @@ pub const TEXT_SIZES: [&str; 3] = ["normal", "large", "larger"];
 pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result<Member> {
     let name = text::display_name(f.display_name).map_err(AppError::Invalid)?;
     let bio = text::bio(f.bio).map_err(AppError::Invalid)?;
+    let signature = text::signature(f.signature).map_err(AppError::Invalid)?;
     if !matches!(f.digest, "daily" | "weekly" | "off") {
         return invalid("Choose daily, weekly or no digest.");
     }
@@ -203,10 +207,11 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
         _ => return invalid("Choose a text size."),
     };
     sqlx::query(
-        "UPDATE members SET display_name = ?, bio = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",
+        "UPDATE members SET display_name = ?, bio = ?, signature = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",
     )
     .bind(name)
     .bind(bio)
+    .bind(signature)
     .bind(f.digest)
     .bind(f.language)
     .bind(f.hold_minutes)
@@ -296,7 +301,7 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         if me.avatar_upload_id.is_some() {
             set_avatar(app, me, None).await?;
         }
-        sqlx::query("UPDATE members SET bio = '' WHERE id = ?")
+        sqlx::query("UPDATE members SET bio = '', signature = '' WHERE id = ?")
             .bind(me.id)
             .execute(&app.db)
             .await?;

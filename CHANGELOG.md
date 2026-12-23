@@ -15,6 +15,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - A print view for every thread ("Print view" under the title): the whole conversation in one column, with full dates and no buttons, for paper or a PDF. Opening it doesn't mark anything read.
 - A private bookmark. "Bookmark here" under any post marks where you stopped; New then offers "Continue from your bookmark", and the thread shows "You stopped here" at that post. Each member has one, and moving it replaces the old one. It doesn't change what counts as read or what goes into your emails. Adds migration 0005.
 
+### Fixed
+
+- Enter follows the keyboard focus. After choosing a row with `j` and then moving to a link with Tab, Enter opened the row's thread, and marked it read, instead of the link. Moving the focus now clears the chosen row, and `j` and `k` go on from the focused control.
+
 ## 0.2.0 (2026-12-22)
 
 A security release: fixes from a review of the code, the deployment and the server. Upgrading is a binary swap, with no new migrations. To get the tighter systemd sandbox, also install the new unit, as the systemd item below explains.

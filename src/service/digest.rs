@@ -4,7 +4,7 @@
 
 use super::members::Member;
 use super::settings::{self, Settings};
-use super::{App, Email, Result, email_tokens};
+use super::{App, Email, Result, email_tokens, undeliverable};
 use crate::db::{parse_ts, ts};
 use crate::domain::markdown::{self, Target};
 use crate::domain::schedule;
@@ -259,6 +259,10 @@ pub async fn send_all(app: &App, at: DateTime<Utc>) -> Result<usize> {
     // what was delivered while they were away (see `build`).
     let mut sent = 0;
     for m in members.into_iter().filter(|m| !m.is_away(at)) {
+        // They keep their place, as with a failed email.
+        if undeliverable::get(app, &m).await?.is_some() {
+            continue;
+        }
         let (email, upto) = build(app, &m, &s).await?;
         if let Some(email) = email {
             if let Err(e) = app.mailer.send(email).await {
@@ -330,7 +334,7 @@ pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
     for id in followers {
         let m = super::members::get(app, id).await?;
         // Away members miss these for good; Home sums them up later.
-        if !m.is_active() || m.is_away(now) {
+        if !m.is_active() || m.is_away(now) || undeliverable::get(app, &m).await?.is_some() {
             continue;
         }
         let rows: Vec<Row> = sqlx::query_as(

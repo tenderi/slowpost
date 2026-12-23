@@ -122,7 +122,7 @@ days, L a week or more, or a new dependency.
 - **30. Monthly digest.** For members who visit rarely. *Size S.*
 - **31. Plain-text-only email option.** Some people prefer it. *Size S.*
 - **33. Bounce handling.** SES reports bounces and complaints; stop mailing an
-  address that bounces and tell the admin. *Size M.*
+  address that bounces and tell the admin. *Built (December 2026).*
 
 ## Admin and moderation
 

@@ -47,6 +47,7 @@ pub fn router(app: App) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/robots.txt", get(robots))
         .route("/language", axum::routing::post(switch_language))
+        .route("/hooks/ses/{secret}", axum::routing::post(ses_report))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
         .merge(auth::routes())
@@ -175,6 +176,33 @@ async fn language(
     let lang = mine.or(chosen).unwrap_or(forum);
     let page = crate::i18n::scope(lang, forum, next.run(req));
     layout::page_scope(theme, behind.map(|m| m.display_name), page).await
+}
+
+/// The longest message Amazon SNS sends.
+const SNS_LIMIT: usize = 256 * 1024;
+
+/// Bounces and complaints from Amazon SES, by way of SNS. The secret in the
+/// path is the whole authorisation, so it is checked before the body is read.
+async fn ses_report(
+    axum::extract::State(app): axum::extract::State<App>,
+    axum::extract::Path(secret): axum::extract::Path<String>,
+    req: Request,
+) -> Result<Response, WebError> {
+    use crate::service::undeliverable;
+    if !undeliverable::is_secret(&app, &secret) {
+        return Err(AppError::NotFound.into());
+    }
+    let body = axum::body::to_bytes(req.into_body(), SNS_LIMIT).await.ok();
+    let notice = body
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(crate::domain::ses::parse);
+    let Some(notice) = notice else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    // An error here makes SNS try again later.
+    undeliverable::receive(&app, notice, app.now()).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -503,6 +531,8 @@ pub struct Ctx {
     pub now: chrono::DateTime<chrono::Utc>,
     pub boards: Vec<crate::service::boards::Board>,
     pub overview: crate::service::posts::Overview,
+    /// Why their digests and other emails have stopped, if they have.
+    pub mail_stopped: Option<crate::service::undeliverable::Stopped>,
     /// Set by board and thread pages to highlight the board in the sidebar.
     pub board_id: Option<i64>,
     /// The page itself says when the next delivery is, so the frame doesn't.
@@ -521,6 +551,7 @@ impl Ctx {
             queue: crate::service::posts::queue_counts(app, &me).await?,
             boards: crate::service::boards::list(app).await?,
             overview: crate::service::posts::overview(app, &me).await?,
+            mail_stopped: crate::service::undeliverable::get(app, &me).await?,
             board_id: None,
             shows_delivery: false,
             search: String::new(),
@@ -537,6 +568,10 @@ impl Ctx {
     }
 
     pub fn page(&self, title: &str, active: &str, flash: &Flash, body: maud::Html) -> Response {
+        let body = match &self.mail_stopped {
+            Some(s) => html! { (layout::mail_stopped(s, &self.me)) (body) },
+            None => body,
+        };
         layout::page(
             title,
             layout::Frame {

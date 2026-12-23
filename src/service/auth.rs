@@ -156,6 +156,10 @@ pub async fn remind_unused_invites(app: &App, now: DateTime<Utc>) -> Result<usiz
     let s = settings::load(app).await?;
     let mut sent = 0;
     for member_id in inviters {
+        let m = members::get(app, member_id).await?;
+        if super::undeliverable::get(app, &m).await?.is_some() {
+            continue;
+        }
         let at = app.now().max(now);
         let mut claimed: Vec<(String, String)> = sqlx::query_as(concat!(
             "UPDATE invites AS i SET reminded_at = ?1 WHERE i.created_by = ?3 AND ",
@@ -171,7 +175,6 @@ pub async fn remind_unused_invites(app: &App, now: DateTime<Utc>) -> Result<usiz
             continue;
         }
         claimed.sort_by(|a, b| a.1.cmp(&b.1));
-        let m = members::get(app, member_id).await?;
         let lang = m.lang(s.language);
         let link = app.cfg.url("/invites");
         let when = |t: &str| crate::i18n::when(lang, parse_ts(t), at, app.cfg.tz);
@@ -386,6 +389,16 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
             if status.as_deref() != Some("active") {
                 return forbidden("This account isn't active.");
             }
+            // The link came by email, so email arrives after all.
+            sqlx::query(
+                "DELETE FROM undeliverable WHERE reason = 'bounce'
+                 AND email = (SELECT email FROM members WHERE id = ?)
+                 AND at <= (SELECT created_at FROM login_tokens WHERE token_hash = ?)",
+            )
+            .bind(id)
+            .bind(sha256_hex(raw))
+            .execute(&mut *tx)
+            .await?;
             (id, false)
         }
         (None, Some(invite_id)) => {
@@ -715,6 +728,10 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
     if changed.rows_affected() == 0 {
         return forbidden("This account isn't active.");
     }
+    sqlx::query("DELETE FROM undeliverable WHERE email = ?")
+        .bind(&old.email)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     // Tell the old address, in case this wasn't them.
     let s = settings::load(app).await?;

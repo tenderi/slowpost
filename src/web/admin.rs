@@ -7,7 +7,7 @@ use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
 use crate::service::{
-    App, AppError, alter_egos, auth, boards, members, moderation, posts, uploads,
+    App, AppError, alter_egos, auth, boards, members, moderation, posts, undeliverable, uploads,
 };
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
@@ -39,6 +39,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/log", get(log_page))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
+        .route("/admin/members/{id}/mail", post(member_mail))
         .route("/admin/members/{id}/alter-ego", post(ego_grant))
         .route("/admin/members/{id}/alter-ego/end", post(ego_revoke))
         .route(
@@ -271,6 +272,13 @@ async fn members_page(
     let cx = Ctx::new(&app, me).await?;
     let tree = auth::invite_tree(&app).await?;
     let links = alter_egos::links(&app).await?;
+    let stopped = undeliverable::all(&app).await?;
+    let stopped = |m: &members::Member| {
+        stopped
+            .iter()
+            .find(|s| s.email.eq_ignore_ascii_case(&m.email))
+    };
+    let confirm = undeliverable::confirm_url(&app).await?;
     let egos_of = |id: i64| {
         tree.iter()
             .map(|(m, _)| m)
@@ -280,6 +288,12 @@ async fn members_page(
     let body = html! {
         h1 { (t("Admin")) }
         (tabs("members"))
+        @if let Some(url) = &confirm {
+            p.notice {
+                (t("Amazon wants to know if the forum may be told about emails that don't arrive.")) " "
+                a href=(url) target="_blank" rel="noopener noreferrer" { (t("Allow it")) }
+            }
+        }
         p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).")) }
         ul.tree {
             @for (m, path) in &tree {
@@ -292,6 +306,14 @@ async fn members_page(
                             @if !m.is_active() { " " span.badge { (status_label(&m.status)) } }
                             br;
                             span.small.muted { (m.email) " · " (tf("joined {}", &[&layout::when(parse_ts(&m.created_at), cx.now, cx.tz())])) }
+                            @if let Some(s) = stopped(m) {
+                                br;
+                                span.small.error {
+                                    @if s.complaint() { (tf("An email was marked as spam {}. Digests and other emails have stopped.", &[&layout::when(parse_ts(&s.at), cx.now, cx.tz())])) }
+                                    @else { (tf("Email comes back since {}. Digests and other emails have stopped.", &[&layout::when(parse_ts(&s.at), cx.now, cx.tz())])) }
+                                    @if !s.detail.is_empty() { " (" (s.detail) ")" }
+                                }
+                            }
                             @for ego in egos_of(m.id) { br; span.small.muted { (tf("Can act as {}. Only admins and they see this.", &[&ego.display_name])) } }
                         }
                         @if m.id != cx.me.id {
@@ -307,6 +329,11 @@ async fn members_page(
                                     @if m.is_active() && !links.contains(&(m.id, cx.me.id)) {
                                         form method="post" action=(layout::as_me(&format!("/admin/members/{}/alter-ego", m.id), &cx.me)) {
                                             button type="submit" { (tf("Let them act as {} (this account)", &[&cx.me.display_name])) }
+                                        }
+                                    }
+                                    @if stopped(m).is_some() {
+                                        form method="post" action={"/admin/members/" (m.id) "/mail"} {
+                                            button type="submit" { (t("Start their emails again")) }
                                         }
                                     }
                                     @for (st, label) in [("active", t("Reactivate")), ("suspended", t("Suspend")), ("removed", t("Remove"))] {
@@ -379,6 +406,15 @@ async fn member_role(
         members::set_role(&app, &me, id, &f.value)
             .await
             .map(|_| t("Role changed.").into()),
+    )
+}
+
+async fn member_mail(State(app): State<App>, Admin(_me): Admin, Path(id): Path<i64>) -> WebResult {
+    let m = members::get(&app, id).await?;
+    back_members(
+        undeliverable::resume(&app, &m)
+            .await
+            .map(|_| t("Their emails have started again.").into()),
     )
 }
 

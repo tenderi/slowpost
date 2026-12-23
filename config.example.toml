@@ -27,6 +27,11 @@ timezone = "Europe/Helsinki"
 #smtp_username = "..."
 #smtp_password = "..."        # or set SLOWPOST_SMTP_PASSWORD in the environment
 
+# Lets Amazon SES tell the forum which addresses don't work, so it stops
+# writing to them. Make one with "openssl rand -hex 32"; docs/DEPLOYMENT.md
+# has the rest.
+#bounce_secret = "..."        # or set SLOWPOST_BOUNCE_SECRET in the environment
+
 # Replies by email (optional). Members get private addresses like
 # forum+3f9c...@example.org in their emails; the forum reads this mailbox over
 # IMAP (TLS) every minute and turns messages into posts. The mailbox must

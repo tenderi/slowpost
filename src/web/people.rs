@@ -5,7 +5,9 @@ use super::{Ctx, Flash, MultiForm, UPLOAD_LIMIT, Viewer, WebResult, allow_body, 
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, alter_egos, auth, away, digest, export, members};
+use crate::service::{
+    App, AppError, alter_egos, auth, away, digest, export, members, undeliverable,
+};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::header;
@@ -27,6 +29,7 @@ pub fn routes() -> Router<App> {
         )
         .route("/profile/avatar/remove", post(avatar_remove))
         .route("/profile/email", post(email_change))
+        .route("/profile/email/resume", post(email_resume))
         .route("/profile/sessions", post(sign_out_everywhere))
         .route("/profile/export", get(export_mine))
         .route("/profile/leave", post(leave))
@@ -42,6 +45,14 @@ pub fn routes() -> Router<App> {
         .route("/invites", get(invites_page).post(invite_create))
         .route("/invites/{id}/revoke", post(invite_revoke))
         .route("/about", get(about))
+}
+
+async fn email_resume(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
+    undeliverable::resume(&app, &me).await?;
+    Ok(go(
+        "/profile#email",
+        Some("Emails to you have started again. If they don't arrive, change your address here."),
+    ))
 }
 
 async fn members_page(
@@ -175,7 +186,7 @@ async fn profile_page(
             }
             div { button.primary type="submit" { (t("Save")) } }
         }
-        h2 { (t("Email address")) }
+        h2 #email { (t("Email address")) }
         p { (m.email) span.small.muted { " · " (t("only admins see it")) } }
         form.row method="post" action=(layout::as_me("/profile/email", m)) {
             input.grow type="email" name="email" placeholder="new@example.org" required aria-label=(t("New address"));

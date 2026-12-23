@@ -583,10 +583,22 @@ pub fn quote(author: &str, wrote: &str, text: &str) -> String {
     out
 }
 
-/// `text` as a spoiler.
+/// `text` as a spoiler. A line of it that looks like a marker (selected from
+/// an example in code, say) is escaped, or it would end the spoiler early.
 pub fn hide(title: &str, text: &str) -> String {
     let title = super::text::one_line(title);
-    format!(":::spoiler {title}\n{}\n:::\n", text.trim())
+    let mut out = format!(":::spoiler {title}\n");
+    for line in text.trim().lines() {
+        let rest = line.trim_start();
+        if rest.starts_with(":::") {
+            out.push('\\');
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out + ":::\n"
 }
 
 /// What goes between a reply begun earlier and a quotation added after it,
@@ -665,6 +677,15 @@ mod tests {
             }
         }
         assert_eq!(word_count("One two.\n:::spoiler\nThree four.\n:::\n"), 4);
+    }
+
+    #[test]
+    fn a_marker_in_hidden_text_does_not_end_it() {
+        let q = quote("Anna", "{} wrote:", &hide("T", "a\n  :::\nThe butler"));
+        assert!(!plain_text(&q, "Spoiler").contains("butler"), "{q}");
+        let h = web(&q);
+        assert!(h.contains(":::\nThe butler"), "{h}");
+        assert_eq!(h.matches("<details").count(), 1);
     }
 
     #[test]

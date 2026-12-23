@@ -115,11 +115,16 @@ fn marker(line: &str) -> Option<Marker<'_>> {
         .then_some(Marker::Open(title.trim()))
 }
 
-/// The byte ranges of `md` that are code, where a marker is only an example.
-fn code_ranges(md: &str) -> Vec<Range<usize>> {
+/// The byte ranges of `md` that are code, where a marker is only an example,
+/// and whether each is a block of code rather than a part of a paragraph.
+fn code_ranges(md: &str) -> Vec<(Range<usize>, bool)> {
     Parser::new_ext(md, options())
         .into_offset_iter()
-        .filter_map(|(e, r)| matches!(e, Event::Start(Tag::CodeBlock(_))).then_some(r))
+        .filter_map(|(e, r)| match e {
+            Event::Start(Tag::CodeBlock(_)) => Some((r, true)),
+            Event::Code(_) => Some((r, false)),
+            _ => None,
+        })
         .collect()
 }
 
@@ -151,18 +156,22 @@ pub fn split(md: &str) -> Option<Split> {
     for full in md.split_inclusive('\n') {
         let start = at;
         at += full.len();
-        while code.next_if(|r| r.end <= start).is_some() {}
-        // Up to the end of the line: a quoted block of code begins after
-        // the quote marks.
-        let is_code = code.peek().is_some_and(|r| r.start < at);
+        while code.next_if(|(r, _)| r.end <= start).is_some() {}
         let line = full.trim_end_matches(['\n', '\r']);
+        // Whether `rest`, the end of this line, begins inside code.
+        let code_at = |rest: &str, block_only: bool| {
+            let at = start + line.len() - rest.len();
+            code.clone()
+                .take_while(|(r, _)| r.start <= at)
+                .any(|(r, block)| r.contains(&at) && (*block || !block_only))
+        };
 
         if let Some(o) = open.as_mut() {
             let (quotes, rest) = unquote(line, o.quotes);
             if quotes == o.quotes {
                 let (_, rest) = unindent(rest, o.indent);
-                let found = (!is_code).then(|| marker(unindent(rest, 3).1)).flatten();
-                match found {
+                let from = unindent(rest, 3).1;
+                match marker(from).filter(|_| !code_at(from, false)) {
                     Some(Marker::Close) if o.inner > 0 => o.inner -= 1,
                     Some(Marker::Close) if spoilers.len() + 1 < MAX => {
                         let o = open.take().expect("a spoiler is open");
@@ -185,6 +194,12 @@ pub fn split(md: &str) -> Option<Split> {
                 }
                 continue;
             }
+            if spoilers.len() + 1 >= MAX {
+                o.quotes = 0;
+                o.md.push_str(line);
+                o.md.push('\n');
+                continue;
+            }
             // The quotation ended, and the spoiler in it.
             let o = open.take().expect("a spoiler is open");
             spoilers.push(Spoiler {
@@ -195,7 +210,11 @@ pub fn split(md: &str) -> Option<Split> {
 
         let (quotes, rest) = unquote(line, usize::MAX);
         let (indent, rest) = unindent(rest, 3);
-        if !is_code && let Some(Marker::Open(title)) = marker(rest) {
+        // Only a block of code makes this an example: two stray backticks,
+        // one before the spoiler and one in it, must not open it.
+        if let Some(Marker::Open(title)) = marker(rest)
+            && !code_at(rest, true)
+        {
             // The line up to the marker keeps the place in quotes and lists.
             outer.push_str(&line[..line.len() - rest.len()]);
             outer.push_str(&placeholder(spoilers.len()));
@@ -384,6 +403,21 @@ mod tests {
     }
 
     #[test]
+    fn backticks_never_show_what_is_hidden() {
+        // The end marker in a code span is an example.
+        let (text, sp) = shown(":::spoiler E\n`literal\n:::\nX\n`\n:::\nout\n");
+        assert_eq!(text, "[E]\nout\n");
+        assert!(sp[0].md.contains('X'));
+        // A backtick on each side of the beginning doesn't undo it.
+        let (text, _) = shown("It`s\n:::spoiler\nHe`s X\n:::\n");
+        assert!(!text.contains('X'), "{text}");
+        // Nor does code in the title.
+        let (text, sp) = shown(":::spoiler `a`\nX\n:::\nout\n");
+        assert_eq!(text, "[`a`]\nout\n");
+        assert_eq!(sp[0].md, "X\n");
+    }
+
+    #[test]
     fn in_quotes_and_lists() {
         let (text, sp) = shown("> A:\n> :::spoiler T\n> X\n>\n> Y\n> :::\n> b\n\nc\n");
         assert_eq!(text, "> A:\n> [T]\n> b\n\nc\n");
@@ -427,6 +461,11 @@ mod tests {
     #[test]
     fn a_great_many_spoilers_stay_hidden_and_quick() {
         let md = ":::spoiler\nX[^1]\n:::\n".repeat(4000) + "[^1]: note\n";
+        let s = split(&md).unwrap();
+        assert_eq!(s.spoilers.len(), MAX);
+        assert!(!s.outer.contains('X'));
+        // The same when quotations end them.
+        let md = "> :::spoiler\n> X[^1]\n\n".repeat(4000) + "[^1]: note\n";
         let s = split(&md).unwrap();
         assert_eq!(s.spoilers.len(), MAX);
         assert!(!s.outer.contains('X'));

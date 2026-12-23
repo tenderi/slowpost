@@ -3836,3 +3836,65 @@ async fn quotes_come_in_the_forums_language_and_mark_nothing_read() {
     let r = send(&h, get(&path, Some(&c))).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+/// The way back is on the page itself in both layouts: readers who come by
+/// email never saw the board, and the classic layout has no sidebar.
+#[tokio::test]
+async fn boards_and_threads_lead_back_from_top_and_bottom() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let c = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "Travel").await;
+    let (t, _) = posts::new_thread(&h.app, &anna, board.id, "Trip", "When?", true, h.now())
+        .await
+        .unwrap();
+    let thread = format!("/t/{}", t.id);
+    let home = "<a href=\"/\">Home</a> › <a href=\"/boards\">Boards</a> › ";
+    let to_board = format!("{home}<a href=\"/b/travel\">Travel</a> › ");
+    let here = |name: &str| format!("<span aria-current=\"page\">{name}</span>");
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let page = async |path: &str| send(&h, get(path, Some(&c))).await.body;
+        // One name for the front page.
+        let front = page("/").await;
+        assert!(front.contains("<title>Home · "), "{layout}");
+        assert!(front.contains("class=\"on\">Home"), "{layout}");
+
+        let on_board = page("/b/travel").await;
+        let trail = format!("{home}{}", here("Travel"));
+        assert_eq!(on_board.matches(&trail).count(), 2, "{layout}");
+
+        let on_thread = page(&thread).await;
+        let trail = format!("{to_board}{}", here("Trip"));
+        let ends: Vec<_> = on_thread.match_indices(&trail).map(|(i, _)| i).collect();
+        let box_at = on_thread.find("<section id=\"reply\">").unwrap();
+        assert_eq!(ends.len(), 2, "{layout}");
+        assert!(ends[0] < on_thread.find("<h1").unwrap(), "{layout}");
+        assert!(ends[1] > box_at, "after the writing box: {layout}");
+        assert!(on_thread.contains("<a href=\"#reply\">Write a reply</a>"));
+
+        let writing = page("/b/travel/new").await;
+        assert!(writing.contains(&format!("{to_board}{}", here("Start a thread"))));
+        let post = posts::first_post_id(&h.app, t.id).await.unwrap().unwrap();
+        let editing = page(&format!("/p/{post}/edit")).await;
+        let trail = format!(
+            "{to_board}<a href=\"{thread}\">Trip</a> › {}",
+            here("Edit post")
+        );
+        assert!(editing.contains(&trail), "{layout}");
+    }
+
+    // Closed: no jump to a writing box that isn't there, but still a way back.
+    let ca = sign_in(&h, &admin).await;
+    let r = send(&h, form(&format!("{thread}/lock"), Some(&ca), "locked=1")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let page = send(&h, get(&thread, Some(&c))).await.body;
+    assert!(!page.contains("href=\"#reply\""));
+    assert_eq!(page.matches(&to_board).count(), 2);
+}

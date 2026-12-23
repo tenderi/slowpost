@@ -70,6 +70,19 @@ fn head(title: &str, site: &str, theme: Option<&str>) -> Html {
     }
 }
 
+/// The path from Home to where the reader is: (address, name) pairs, then the
+/// page itself. The same in both layouts, and the way back to the board for
+/// someone who came by email. Long pages repeat it at the end.
+pub fn crumbs(path: &[(&str, &str)], here: &str) -> Html {
+    html! {
+        nav.crumbs.small.muted aria-label=(t("You are here")) {
+            a href="/" { (t("Home")) } " › "
+            @for (href, name) in path { a href=(href) { (name) } " › " }
+            span aria-current="page" { (here) }
+        }
+    }
+}
+
 /// What every signed-in page needs to draw its frame.
 pub struct Frame<'a> {
     pub me: &'a Member,
@@ -109,7 +122,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     a.brand href="/" { (f.site) }
                     nav {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            (t("New")) @if total_unread > 0 { " " span.count { (total_unread) } }
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
                         }
                         (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
@@ -276,7 +289,7 @@ fn shortcuts_help() -> Html {
                 tr { td { kbd { "o" } " / " kbd { "Enter" } } td { (t("Open the selected thread")) } }
                 tr { td { kbd { "r" } } td { (t("Reply (in a thread)")) } }
                 tr { td { kbd { "q" } } td { (t("Quote the selected post")) } }
-                tr { td { kbd { "g" } " " kbd { "n" } } td { (t("Go to New")) } }
+                tr { td { kbd { "g" } " " kbd { "n" } } td { (t("Go to Home")) } }
                 tr { td { kbd { "g" } " " kbd { "b" } } td { (t("Go to Boards")) } }
                 tr { td { kbd { "g" } " " kbd { "y" } } td { (t("Go to Yours")) } }
                 tr { td { kbd { "Ctrl" } " " kbd { "Enter" } } td { (t("Send, while writing")) } }

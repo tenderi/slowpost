@@ -141,7 +141,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         h2 #alueet tabindex="-1" { (t("Boards")) }
         (index)
     };
-    Ok(cx.page(t("New"), "new", &flash, body))
+    Ok(cx.page(t("Home"), "new", &flash, body))
 }
 
 /// Where a thread's title leads in a list: to the first post the reader
@@ -476,8 +476,9 @@ async fn board(
         notice: q.notice,
         error: q.error,
     };
+    let crumbs = layout::crumbs(&[("/boards", t("Boards"))], &b.name);
     let body = html! {
-        p.small.muted { a href="/boards" { (t("Boards")) } " ›" }
+        (crumbs)
         div.row {
             h1.grow { (b.name) }
             a.button.primary href={"/b/" (b.slug) "/new"} { (t("Start a thread")) }
@@ -520,6 +521,7 @@ async fn board(
             @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { (t("← Newer")) } }
             @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { (t("Older →")) } }
         }
+        @if !rows.is_empty() { (crumbs) }
         @if let Some(a) = &board_addr {
             p.small.muted.email-addr {
                 (t("Start a thread by email:")) " " a href={"mailto:" (a)} { (a) } " "
@@ -645,14 +647,23 @@ async fn thread(
             }
         }
     };
+    let board_href = format!("/b/{}", tp.board.slug);
+    let crumbs = layout::crumbs(
+        &[("/boards", t("Boards")), (&board_href, &tp.board.name)],
+        &tp.thread.title,
+    );
+    let may_reply = tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin());
     let body = html! {
-            p.small.muted { a href={"/b/" (tp.board.slug)} { (tp.board.name) } " ›" }
+            (crumbs)
             div.row.title-row {
                 h1.grow { (tp.thread.title) }
                 @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
             }
             @if tp.thread.is_delivered() {
-                p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
+                p.small.print-link {
+                    @if may_reply { a href="#reply" { (t("Write a reply")) } " · " }
+                    a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) }
+                }
             }
             (note_box(&cx.me, tp.thread.id, &note, may, round))
             @if cx.me.is_admin() && tp.thread.is_delivered() {
@@ -702,7 +713,7 @@ async fn thread(
             @if tp.thread.is_locked() {
                 p.closed-note { (t("An admin closed this thread to new replies.")) }
             }
-            @if tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin()) {
+            @if may_reply {
                 section #reply {
                     h2 { (t("Reply")) }
                     (layout::composer(&Composer {
@@ -729,6 +740,7 @@ async fn thread(
                     }
                 }
             }
+            (crumbs)
         };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
 }
@@ -868,9 +880,9 @@ fn pref_form(thread_id: i64, pref: prefs::Mode, round: Option<i64>) -> Html {
     };
     html! {
         form.segmented method="post" action=(with_v(&format!("/t/{thread_id}/pref"), round)) {
-            (opt(prefs::Mode::Normal, t("Normal"), t("In New and in your digest")))
+            (opt(prefs::Mode::Normal, t("Normal"), t("On Home and in your digest")))
             (opt(prefs::Mode::Followed, t("Follow"), t("Email me after each delivery in this thread")))
-            (opt(prefs::Mode::Muted, t("Mute"), t("Keep this thread out of New and the digest")))
+            (opt(prefs::Mode::Muted, t("Mute"), t("Keep this thread off Home and out of the digest")))
         }
     }
 }
@@ -901,7 +913,7 @@ async fn thread_pref(
         prefs::Mode::Muted => go(
             &to,
             Some(
-                "Muted: this thread stays out of New and your digest. You can still open it from its board.",
+                "Muted: this thread stays off Home and out of your digest. You can still open it from its board.",
             ),
         ),
     })
@@ -1020,7 +1032,7 @@ async fn bookmark_set(
     bookmarks::set(&app, &me, id, app.now()).await?;
     Ok(go(
         "/",
-        Some("Bookmark saved. It's here on New when you come back."),
+        Some("Bookmark saved. It's here on Home when you come back."),
     ))
 }
 
@@ -1223,7 +1235,7 @@ async fn new_thread_page(
     let b = boards::by_slug(&app, &slug).await?;
     cx.board_id = Some(b.id);
     let body = html! {
-            p.small.muted { a href={"/b/" (b.slug)} { (b.name) } " ›" }
+            (layout::crumbs(&[("/boards", t("Boards")), (&format!("/b/{}", b.slug), &b.name)], t("Start a thread")))
             h1 { (t("Start a thread")) }
             (layout::composer(&Composer {
                 action: &format!("/b/{}/new", b.slug),
@@ -1426,11 +1438,15 @@ async fn edit_page(
         ("draft", _) => cx.eta_label(),
         _ => None,
     };
+    let board_href = format!("/b/{}", b.slug);
+    let thread_href = with_v(&format!("/t/{}", th.id), round);
+    let mut path = vec![("/boards", t("Boards")), (&board_href, &b.name)];
+    // A thread nobody else can see yet has no page to go to.
+    if th.is_delivered() {
+        path.push((&thread_href, &th.title));
+    }
     let body = html! {
-            p.small.muted {
-                a href={"/b/" (b.slug)} { (b.name) } " › "
-                @if th.is_delivered() { a href=(with_v(&format!("/t/{}", th.id), round)) { (th.title) } } @else { (th.title) }
-            }
+            (layout::crumbs(&path, heading))
             h1 { (heading) }
             @if p.status == "waiting" {
                 @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }

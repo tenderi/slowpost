@@ -309,6 +309,8 @@ main.print .post { border: none; border-bottom: 1px solid #ccc; border-radius: 0
 main.print .post > header { margin-bottom: 6px; font-family: var(--sans); font-size: 15px; }
 main.print .post .body { color: #111; }
 .print-link { margin: -6px 0 12px; }
+nav.crumbs { margin: 0 0 14px; overflow-wrap: anywhere; }
+nav.crumbs:not(:first-child) { margin: 28px 0 0; }
 @media print {
   main.print { padding: 0; max-width: none; }
   main.print .back { display: none; }

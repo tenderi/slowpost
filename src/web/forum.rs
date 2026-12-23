@@ -67,7 +67,7 @@ pub fn routes() -> Router<App> {
 // ---------------------------------------------------------------- reading
 
 async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Flash>) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    let mut cx = Ctx::new(&app, me).await?;
     // This visit's finish line, taken before the list so both agree:
     // titles opened from here lead on to the next unread thread up to it,
     // and no further.
@@ -84,6 +84,8 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         .as_ref()
         .filter(|b| unread.iter().any(|u| u.thread.id == b.thread_id));
     let lone_bookmark = bookmark.as_ref().filter(|_| listed_bookmark.is_none());
+    // Caught up, the page itself says when more can come.
+    cx.shows_delivery = unread.is_empty();
     let body = html! {
         (away_box)
         h1 { (t("New since your last visit")) }
@@ -103,7 +105,10 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
         @if unread.is_empty() {
             div.caught-up {
                 p.big { (t("You're all caught up.")) }
-                @if let Some(next) = &next { p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[next])) } }
+                @if let Some(next) = &next {
+                    p.muted { (tf("The next delivery is at {}. Nothing new will appear before then.", &[next])) }
+                    p.small.muted { (layout::waiting_total(&cx.overview)) }
+                }
             }
         } @else if cx.me.classic() {
             (unread_table(&cx, &unread, round, listed_bookmark))
@@ -113,20 +118,16 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                     p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
                     h2 { a data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) } }
                     p.small {
-                        @if u.is_new_thread {
-                            (tf("New thread by {}", &[&u.first_unread.author_name]))
-                            @if u.new_posts == 2 { (t(", 1 more post")) }
-                            @if u.new_posts > 2 { (tf(", {} more posts", &[&(u.new_posts - 1)])) }
-                        } @else {
-                            @let who = crate::domain::text::name_list(&u.authors);
-                            @if u.new_posts == 1 { (tf("1 new post from {}", &[&who])) }
-                            @else { (tf("{} new posts from {}", &[&u.new_posts, &who])) }
-                        }
+                        (whats_new(u))
+                        " · " (latest_post(&cx, u))
                     }
                     p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
                     @if let Some(b) = listed_bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                 }
             } }
+        }
+        // The end of the list, whichever layout drew it.
+        @if !unread.is_empty() {
             div.caught-up {
                 p { (t("That's everything. You're all caught up once you've read these.")) }
                 form method="post" action="/read-all" {
@@ -187,7 +188,7 @@ fn unread_table(
                     td {
                         span.mark aria-hidden="true" { "●" }
                         a.name data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) }
-                        @if u.is_new_thread { " " span.badge.new { (t("new thread")) } }
+                        div.small { (whats_new(u)) }
                         div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160)) }
                         @if let Some(b) = bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                     }
@@ -197,13 +198,36 @@ fn unread_table(
                         @if let Some(at) = u.latest.post.delivered_at.as_deref() {
                             " · " (layout::when(crate::db::parse_ts(at), cx.now, cx.tz()))
                         }
-                        br;
-                        span.muted {
-                            @if u.new_posts == 1 { (t("1 new post")) } @else { (tf("{} new posts", &[&u.new_posts])) }
-                        }
                     }
                 }
             } }
+        }
+    }
+}
+
+/// Who wrote what the reader hasn't read in a thread.
+fn whats_new(u: &posts::Unread) -> Html {
+    html! {
+        @if u.is_new_thread {
+            (tf("New thread by {}", &[&u.first_unread.author_name]))
+            @if u.new_posts == 2 { (t(", 1 more post")) }
+            @if u.new_posts > 2 { (tf(", {} more posts", &[&(u.new_posts - 1)])) }
+        } @else {
+            @let who = crate::domain::text::name_list(&u.authors);
+            @if u.new_posts == 1 { (tf("1 new post from {}", &[&who])) }
+            @else { (tf("{} new posts from {}", &[&u.new_posts, &who])) }
+        }
+    }
+}
+
+/// The newest unread post in a thread: who and when.
+fn latest_post(cx: &Ctx, u: &posts::Unread) -> Html {
+    html! {
+        span.muted {
+            @match u.latest.post.delivered_at.as_deref() {
+                Some(at) => (tf("last post by {}, {}", &[&u.latest.author_name, &layout::when(crate::db::parse_ts(at), cx.now, cx.tz())])),
+                None => (u.latest.author_name)
+            }
         }
     }
 }
@@ -509,9 +533,12 @@ async fn board(
                     }
                     br;
                     span.small.muted {
-                        (tf("Started by {}", &[&r.started_by]))
+                        @let started = crate::db::parse_ts(r.started_at.as_deref().unwrap_or(&r.thread.created_at));
+                        (tf("Started by {}, {}", &[&r.started_by, &layout::when(started, cx.now, cx.tz())]))
                         @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
                             " · " (tf("last post by {}, {}", &[a, &layout::when(crate::db::parse_ts(at), cx.now, cx.tz())]))
+                        } @else {
+                            " · " (t("Not delivered yet"))
                         }
                     }
                 }

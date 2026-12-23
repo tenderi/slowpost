@@ -273,23 +273,25 @@ body.classic nav.main details.account { position: relative; }
 body.classic nav.main details.account > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 body.classic nav.main details.account > div { position: absolute; right: 0; z-index: 5; display: grid; gap: 8px; min-width: 220px; box-shadow: 0 2px 6px rgb(0 0 0 / 0.08); }
 body.classic nav.main details.account > div a { text-decoration: none; }
-body.classic .delivery-line { margin: 0; padding-block: 0 8px; }
+body.classic .delivery-line { margin-block: 0; padding-block: 0 8px; }
 body.classic main.classic-main { padding-block: 22px 64px; }
 body.classic h1 { font-size: 28px; }
 body.classic h2 { font-family: var(--sans); font-size: 17px; font-weight: 650; }
 /* Index tables: one aligned column of titles, dense rows. */
-body.classic .forum-index td { padding: 10px 14px; }
+/* Paddings carry no weight of their own, so a theme's density can change them. */
+:where(body.classic) .forum-index td { padding: 10px 14px; }
 body.classic .forum-index col.board { width: 18%; }
 body.classic .forum-index col.who { width: 16%; }
 body.classic .forum-index col.latest { width: 22%; }
 body.classic .forum-index .name { font-size: 17px; }
 /* The unread mark sits in a fixed gutter, so every line of every title starts at one edge. */
 body.classic .unread-list td:first-child, body.classic .thread-list td:first-child { position: relative; padding-left: 32px; }
-body.classic .forum-index .mark { position: absolute; left: 14px; top: 13px; color: var(--accent); font-size: 11px; }
+body.classic .forum-index .mark { position: absolute; left: 14px; margin-top: 3px; color: var(--accent); font-size: 11px; }
 body.classic .thread-list tr:not(.unread) .name { font-weight: 500; }
 body.classic .excerpt.one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 /* A thread: authors in a narrow column, the writing aligned beside it. */
-body.classic .post:not(.waiting):not(.deleted) { display: grid; grid-template-columns: 96px minmax(0, 1fr); column-gap: 22px; padding: 14px 18px 8px; border-radius: 4px; }
+body.classic .post:not(.waiting):not(.deleted) { display: grid; grid-template-columns: 96px minmax(0, 1fr); column-gap: 22px; border-radius: 4px; }
+:where(body.classic) .post:where(:not(.waiting):not(.deleted)) { padding: 14px 18px 8px; }
 body.classic .post:not(.waiting):not(.deleted) > header { display: contents; }
 body.classic .post:not(.waiting):not(.deleted) > header .avatar { grid-column: 1; grid-row: 1 / span 2; justify-self: center; width: 72px; height: 72px; font-size: 24px; }
 body.classic .post:not(.waiting):not(.deleted) > header .author { grid-column: 1; grid-row: 3; text-align: center; overflow-wrap: anywhere; font-size: 15px; align-self: start; }
@@ -299,6 +301,10 @@ body.classic .post:not(.waiting):not(.deleted) > .body { grid-column: 2; grid-ro
 body.classic .post:not(.waiting):not(.deleted) > footer.actions { grid-column: 2; }
 body.classic .post:not(.waiting):not(.deleted) > :not(header):not(.body):not(footer) { grid-column: 1 / -1; }
 body.classic .body a { text-decoration: underline; }
+/* Reading keeps to 1400 px, but writing gets the whole window, as with cards. */
+@media (min-width: 1481px) {
+  body.classic main.classic-main > :is(#reply, #compose) > form.compose, body.classic main.classic-main > form.compose { margin-inline: calc(50% - 50vw + clamp(20px, 2vw, 40px)); }
+}
 
 /* Print view: one column for paper or PDF. */
 body.print { min-width: 0; background: #fff; color: #111; }

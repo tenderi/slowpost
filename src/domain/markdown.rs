@@ -424,9 +424,11 @@ pub fn excerpt(md: &str, max: usize) -> String {
 }
 
 /// A quotation of `text` (a whole post, or the part a reader selected) for
-/// the start of a reply.
-pub fn quote(author: &str, text: &str) -> String {
-    let mut out = format!("> **{}** wrote:\n>\n", author.replace(['*', '\n'], ""));
+/// the start of a reply. `wrote` introduces it, with `{}` for the author:
+/// "{} wrote:" in the language the forum's posts are in.
+pub fn quote(author: &str, wrote: &str, text: &str) -> String {
+    let author = format!("**{}**", author.replace(['*', '\n'], ""));
+    let mut out = format!("> {}\n>\n", wrote.replacen("{}", &author, 1));
     for line in text.trim().lines() {
         if line.trim().is_empty() {
             out.push_str(">\n");
@@ -438,6 +440,19 @@ pub fn quote(author: &str, text: &str) -> String {
     }
     out.push('\n');
     out
+}
+
+/// What goes between a reply begun earlier and a quotation added after it,
+/// so the quotation starts a paragraph of its own. The reply itself is never
+/// changed, not even spaces at its end. `app.js` (`addQuote`) does the same.
+pub fn quote_gap(reply: &str) -> &'static str {
+    if reply.is_empty() || reply.ends_with("\n\n") {
+        ""
+    } else if reply.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    }
 }
 
 #[cfg(test)]
@@ -720,9 +735,24 @@ mod tests {
     #[test]
     fn quoting() {
         assert_eq!(
-            quote("Anna", "first line\n\nsecond"),
+            quote("Anna", "{} wrote:", "first line\n\nsecond"),
             "> **Anna** wrote:\n>\n> first line\n>\n> second\n\n"
         );
-        assert!(quote("A*n*na", "x").starts_with("> **Anna**"));
+        assert!(quote("A*n*na", "{} wrote:", "x").starts_with("> **Anna** wrote:"));
+        // A name is never taken for the placeholder.
+        assert!(quote("{}", "{} wrote:", "x").starts_with("> **{}** wrote:"));
+    }
+
+    #[test]
+    fn a_quote_starts_its_own_paragraph() {
+        for (reply, gap) in [
+            ("", ""),
+            ("Hi", "\n\n"),
+            ("Hi  ", "\n\n"),
+            ("Hi\n", "\n"),
+            ("Hi\n\n", ""),
+        ] {
+            assert_eq!(quote_gap(reply), gap, "{reply:?}");
+        }
     }
 }

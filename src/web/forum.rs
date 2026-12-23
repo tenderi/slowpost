@@ -7,12 +7,12 @@ use super::{
     allow_body, go, go_error, with_v,
 };
 use crate::domain::markdown;
-use crate::i18n::{t, tf};
+use crate::i18n::{self, t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
 use crate::service::{App, AppError, away, boards, bookmarks, email_tokens, notes, prefs, search};
 use axum::Router;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -44,6 +44,10 @@ pub fn routes() -> Router<App> {
         .route("/t/{id}/print", get(thread_print))
         .route("/search", get(search_page))
         .route("/p/{id}", get(permalink))
+        .route(
+            "/p/{id}/quote",
+            get(quote).post(quote_part).layer(allow_body(TEXT_LIMIT)),
+        )
         .route(
             "/p/{id}/edit",
             get(edit_page).post(edit).layer(allow_body(UPLOAD_LIMIT)),
@@ -582,10 +586,8 @@ async fn thread(
             .iter()
             .find(|v| v.post.id == qid && v.post.status == "delivered")
     {
-        if !reply_body.trim().is_empty() {
-            reply_body = format!("{}\n\n", reply_body.trim_end());
-        }
-        reply_body.push_str(&markdown::quote(&v.author_name, &v.post.body_md));
+        reply_body.push_str(markdown::quote_gap(&reply_body));
+        reply_body.push_str(&quotation(v, &v.post.body_md));
     }
     let saved = bookmarks::get(&app, &cx.me).await?;
     // Posts are offered "Move bookmark here" wherever the bookmark is; the
@@ -672,6 +674,13 @@ async fn thread(
             }
             (show(&tp.posts[fold.end..]))
             @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
+        }
+        // Shown by the script beside a post whose quote didn't arrive.
+        template #quote-failed {
+            p.quote-failed role="alert" {
+                (t("Couldn't get the quote. Your reply is as you left it.")) " "
+                button.link type="button" { (t("Try again")) }
+            }
         }
         @if let Some(next) = &next { (round_box(next, round)) }
         @if tp.thread.is_locked() {
@@ -935,6 +944,48 @@ async fn permalink(
         return Err(AppError::NotFound.into());
     }
     Ok(Redirect::to(&format!("/t/{}#p-{}", p.thread_id, p.id)).into_response())
+}
+
+/// `text`, from the post `v`, as a quotation in the language of the forum's
+/// posts: it becomes part of one.
+fn quotation(v: &posts::PostView, text: &str) -> String {
+    markdown::quote(&v.author_name, i18n::tr(i18n::content(), "{} wrote:"), text)
+}
+
+/// Quotations for the reply box, as Markdown. The script adds them to a reply
+/// being written without leaving the page. Reading one changes nothing: no
+/// read mark moves.
+async fn quote(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) -> WebResult {
+    let v = posts::quotable(&app, &me, id).await?;
+    Ok(markdown_text(quotation(&v, &v.post.body_md)))
+}
+
+#[derive(Deserialize)]
+struct QuotePart {
+    text: String,
+}
+
+/// The same for the part a reader selected. A POST only because a selection
+/// can be longer than an address.
+async fn quote_part(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Form(f): Form<QuotePart>,
+) -> WebResult {
+    let v = posts::quotable(&app, &me, id).await?;
+    Ok(markdown_text(quotation(&v, &f.text)))
+}
+
+fn markdown_text(md: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        md,
+    )
+        .into_response()
 }
 
 async fn bookmark_set(

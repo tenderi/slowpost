@@ -133,6 +133,7 @@ html.text-large { --text-zoom: 1.15; } html.text-larger { --text-zoom: 1.3; }
 footer.actions { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 14px; border-top: var(--bw, 1px) solid var(--line); padding-top: 6px; margin-top: 6px; }
 footer.actions a { color: var(--muted); text-decoration: none; }
 footer.actions a:hover { color: var(--text); }
+.quote-failed { flex-basis: 100%; margin: 4px 0; color: var(--bad); }
 /* The resume fragment targets the post below the divider. Allow for the
    line, the collapsed gap before the post and a little breathing room.
    This assumes block flow and a divider bottom margin no larger than --post-gap. */

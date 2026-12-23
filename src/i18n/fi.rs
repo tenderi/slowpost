@@ -1337,4 +1337,9 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Large", "Suuri"),
     ("Larger", "Suurempi"),
+    ("{} wrote:", "{} kirjoitti:"),
+    (
+        "Couldn't get the quote. Your reply is as you left it.",
+        "Lainausta ei saatu haettua. Vastauksesi on ennallaan.",
+    ),
 ];

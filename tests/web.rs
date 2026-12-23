@@ -3192,3 +3192,76 @@ async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
     let page = send(&h, get("/profile", Some(&ca))).await.body;
     assert!(page.contains("name=\"text_size\" value=\"larger\" checked"));
 }
+
+#[tokio::test]
+async fn quotes_come_in_the_forums_language_and_mark_nothing_read() {
+    use slowpost::service::settings;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let c = sign_in(&h, &anna).await;
+    // The posts are in Finnish; Anna reads the interface in English.
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.language = slowpost::i18n::Lang::Fi;
+    settings::save(&h.app, &s).await.unwrap();
+    let p = "display_name=Anna&bio=&digest=daily&language=en";
+    send(&h, form("/profile", Some(&c), p)).await;
+    let board = h.board(&admin, "General").await;
+    let (t, first) = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "Sauna",
+        "Lämmin\n\nja hiljainen",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let path = format!("/p/{}/quote", first.id);
+    let whole = "> **Admin** kirjoitti:\n>\n> Lämmin\n>\n> ja hiljainen\n\n";
+
+    let r = send(&h, get(&path, Some(&c))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, whole);
+    assert_eq!(r.headers[header::CACHE_CONTROL], "no-store");
+    let part = format!("text={}", enc("ja hiljainen"));
+    let r = send(&h, form(&path, Some(&c), &part)).await;
+    assert_eq!(r.body, "> **Admin** kirjoitti:\n>\n> ja hiljainen\n\n");
+    assert_eq!(posts::unread(&h.app, &anna).await.unwrap().len(), 1);
+
+    // Without the script, the link adds it to the draft, which stays as it was.
+    let body = "Kesken  \n  vielä";
+    posts::save_reply(&h.app, &anna, t.id, body, h.now())
+        .await
+        .unwrap();
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let link = format!("/t/{}?quote={}", t.id, first.id);
+        let page = send(&h, get(&link, Some(&c))).await.body;
+        let want = format!("{body}\n\n{whole}").replace('>', "&gt;");
+        assert!(page.contains(&want), "{layout}: {page}");
+        assert!(page.contains("<template id=\"quote-failed\">"), "{layout}");
+    }
+
+    // Only delivered posts, and only for members.
+    let draft = posts::reply_draft(&h.app, &anna, t.id)
+        .await
+        .unwrap()
+        .unwrap();
+    for who in [&anna, &admin] {
+        let c = sign_in(&h, who).await;
+        let r = send(&h, get(&format!("/p/{}/quote", draft.id), Some(&c))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+    }
+    let r = send(&h, get(&path, None)).await;
+    assert_eq!(r.location(), "/login");
+    posts::delete(&h.app, &admin, first.id).await.unwrap();
+    let r = send(&h, get(&path, Some(&c))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}

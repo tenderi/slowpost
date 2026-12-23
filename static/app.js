@@ -2,7 +2,7 @@
 // - live Markdown preview (rendered by the server, so it matches the post)
 // - draft autosave
 // - images by drag and drop or paste
-// - quoting the part of a post you selected
+// - quoting a post, or the part of it you selected, into the reply
 // - keyboard shortcuts (press ? on any page)
 "use strict";
 
@@ -136,28 +136,66 @@ function insertLink(area) {
   }
 }
 
-// Quote: with text selected inside the post, quote just that.
-function quoteSelection(post) {
+// Quote: a whole post, or the part of it that is selected, added to the end
+// of the reply. The server writes the quotation; without this script the link
+// does the same by loading the page again. Nothing here leaves the page, since
+// the reply may hold writing that isn't saved.
+const quoting = new Set(); // posts whose quotation is on its way
+
+function addQuote(reply, quote) {
+  // Read the text now, not when the quote was asked for, and leave every
+  // character of it alone. (`quote_gap` in markdown.rs is the same rule.)
+  const v = reply.value;
+  const gap = v === "" || v.endsWith("\n\n") ? "" : v.endsWith("\n") ? "\n" : "\n\n";
+  const writing = document.activeElement === reply;
+  // "preserve" keeps the cursor of someone who went on writing meanwhile.
+  reply.setRangeText(gap + quote, v.length, v.length, "preserve");
+  reply.dispatchEvent(new Event("input"));
+  if (writing) return;
+  reply.focus();
+  reply.setSelectionRange(reply.value.length, reply.value.length);
+  reply.scrollIntoView({ block: "center" });
+}
+
+async function fetchQuote(post, reply, text) {
+  const id = post.querySelector("a[data-quote]").dataset.quote;
+  if (quoting.has(id)) return; // pressed twice: once is enough
+  quoting.add(id);
+  post.querySelector(".quote-failed")?.remove();
+  try {
+    const r = await fetch("/p/" + id + "/quote", {
+      method: text ? "POST" : "GET",
+      body: text ? new URLSearchParams({ text }) : undefined,
+      credentials: "same-origin",
+      redirect: "error", // signed out: the sign-in page is no quotation
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    addQuote(reply, await r.text());
+  } catch (_) {
+    const note = document.getElementById("quote-failed").content.cloneNode(true);
+    note.querySelector("button").addEventListener("click", () => fetchQuote(post, reply, text));
+    post.querySelector("footer.actions").append(note);
+  } finally {
+    quoting.delete(id);
+  }
+}
+
+// False when there is no reply box to add to.
+function quotePost(post) {
   const reply = document.querySelector("#reply textarea[name=body]");
   if (!post || !reply) return false;
   const sel = window.getSelection();
   const text = sel && !sel.isCollapsed && post.querySelector(".body").contains(sel.anchorNode)
-    ? sel.toString() : null;
-  if (!text) return false; // the link quotes the whole post via the server
-  const author = (post.dataset.author || "").replace(/[*\n]/g, "");
-  const lines = text.trim().split("\n").map((l) => (l.trim() ? "> " + l : ">"));
-  const quote = "> **" + author + "** wrote:\n>\n" + lines.join("\n") + "\n\n";
-  reply.value = reply.value.trim() ? reply.value.replace(/\s*$/, "") + "\n\n" + quote : quote;
-  reply.dispatchEvent(new Event("input"));
-  reply.focus();
-  reply.setSelectionRange(reply.value.length, reply.value.length);
-  reply.scrollIntoView({ block: "center" });
+    ? sel.toString().trim() : "";
+  fetchQuote(post, reply, text);
   return true;
 }
 
 document.querySelectorAll("a[data-quote]").forEach((a) => {
   a.addEventListener("click", (e) => {
-    if (quoteSelection(a.closest("article.post"))) e.preventDefault();
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return; // a new tab or window
+    if (quotePost(a.closest("article.post"))) e.preventDefault();
   });
 });
 
@@ -235,11 +273,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       }
       case "q": {
         const post = selected();
-        const link = post?.querySelector("a[data-quote]");
-        if (link) {
-          e.preventDefault();
-          if (!quoteSelection(post)) location.href = link.href;
-        }
+        if (post?.querySelector("a[data-quote]") && quotePost(post)) e.preventDefault();
         break;
       }
       default: break;

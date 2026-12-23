@@ -636,7 +636,7 @@ async fn thread(
         @if tp.thread.is_delivered() {
             p.small.print-link { a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) } }
         }
-        (note_box(tp.thread.id, &note, may, round))
+        (note_box(&cx.me, tp.thread.id, &note, may, round))
         @if cx.me.is_admin() && tp.thread.is_delivered() {
             details.menu.admin-thread {
                 summary.small { (t("Admin: rename, move or close")) }
@@ -687,6 +687,7 @@ async fn thread(
                     eta: cx.eta_label(),
                     status: "new",
                     autosave: true,
+                    author: cx.me.id,
                 }))
                 @if let Some(a) = &reply_addr {
                     p.small.muted.email-addr {
@@ -771,7 +772,13 @@ fn round_box(next: &posts::RoundNext, round: Option<i64>) -> Html {
 
 /// The thread note, if the viewer may see it, and its form, if they may
 /// edit it.
-fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Option<i64>) -> Html {
+fn note_box(
+    me: &crate::service::members::Member,
+    thread_id: i64,
+    note: &notes::Note,
+    may: notes::Rights,
+    round: Option<i64>,
+) -> Html {
     let lang = crate::i18n::content().code();
     html! {
         @if may.see {
@@ -790,7 +797,7 @@ fn note_box(thread_id: i64, note: &notes::Note, may: notes::Rights, round: Optio
                 summary.small {
                     @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
                 }
-                form.stack method="post" action=(with_v(&format!("/t/{thread_id}/note"), round)) {
+                form.stack method="post" action=(layout::as_me(&with_v(&format!("/t/{thread_id}/note"), round), me)) {
                     textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
                     p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
                     @if may.reveal {
@@ -1049,8 +1056,22 @@ async fn add_image(
     })
 }
 
+/// Whether a writing form was opened under another account than the one
+/// sending it (see `alter_egos`). Nothing may be saved then, not even a
+/// draft: it would go out under the wrong name.
+fn written_as_another(f: &MultiForm, me: &crate::service::members::Member) -> bool {
+    f.fields.get("as").is_some_and(|v| *v != me.id.to_string())
+}
+
 fn saved_silently() -> Response {
     StatusCode::NO_CONTENT.into_response()
+}
+
+fn wrong_account(me: &crate::service::members::Member) -> String {
+    tf(
+        "You've switched accounts since you opened this page. You're now {}: send this only if it should be under that name.",
+        &[&me.display_name],
+    )
 }
 
 /// The writing page again, with what was typed and what went wrong.
@@ -1088,6 +1109,7 @@ async fn new_thread_page(
             eta: cx.eta_label(),
             status: "new",
             autosave: true,
+            author: cx.me.id,
         }))
     };
     Ok(cx.page(t("Start a thread"), "boards", &flash, body))
@@ -1119,10 +1141,14 @@ async fn new_thread(
                 eta: cx.eta_label(),
                 status: "new",
                 autosave: true,
+                author: cx.me.id,
             },
             msg,
         )
     };
+    if written_as_another(&f, &cx.me) {
+        return Ok(again(&wrong_account(&cx.me)));
+    }
     if a == Act::Send && title.trim().is_empty() {
         return Ok(again("The thread needs a title."));
     }
@@ -1173,8 +1199,10 @@ async fn reply(
     if !thread.visible_to(&me) {
         return Err(AppError::NotFound.into());
     }
+    let another = written_as_another(&f, &me);
     if a == Act::Autosave
         && body.trim().is_empty()
+        && !another
         && posts::reply_draft(&app, &me, id).await?.is_none()
     {
         return Ok(saved_silently());
@@ -1183,7 +1211,12 @@ async fn reply(
     let round = r.get();
     // Every way back keeps the round's cutoff: `back` before its fragment.
     let back_to = |frag: &str| with_v(&format!("/t/{id}{frag}"), round);
-    let draft = match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
+    let saved = if another {
+        Err(AppError::Invalid(wrong_account(&cx.me)))
+    } else {
+        posts::save_reply(&app, &cx.me, id, body, cx.now).await
+    };
+    let draft = match saved {
         Ok(d) => d,
         Err(AppError::Invalid(m)) => {
             let action = with_v(&format!("/t/{id}/reply"), round);
@@ -1197,6 +1230,7 @@ async fn reply(
                     eta: cx.eta_label(),
                     status: "new",
                     autosave: false,
+                    author: cx.me.id,
                 },
                 &m,
             ));
@@ -1286,6 +1320,7 @@ async fn edit_page(
                 eta,
                 status: &p.status,
                 autosave: p.status == "draft",
+                author: cx.me.id,
             }))
         }
         div.row {
@@ -1317,6 +1352,28 @@ async fn edit(
     let a = act(&f);
     let cx = Ctx::new(&app, me).await?;
     let round = r.get();
+    if written_as_another(&f, &cx.me) {
+        // Only its author can save it, so the form stays theirs: it works
+        // once they've switched back in another tab.
+        return Ok(compose_again(
+            &cx,
+            t("Edit post"),
+            Composer {
+                action: &with_v(&format!("/p/{id}/edit"), round),
+                title: f.fields.get("title").map(String::as_str),
+                body: f.get("body"),
+                eta: None,
+                status: if f.get("action") == "save" {
+                    "delivered"
+                } else {
+                    "draft"
+                },
+                autosave: false,
+                author: f.get("as").parse().unwrap_or(0),
+            },
+            "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
+        ));
+    }
     let p = own_post(&app, &cx.me, id).await?;
     if a == Act::Autosave && p.status != "draft" {
         return Ok(saved_silently());
@@ -1343,6 +1400,7 @@ async fn edit(
                     eta: None,
                     status: &p.status,
                     autosave: false,
+                    author: cx.me.id,
                 },
                 &m,
             ));

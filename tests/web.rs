@@ -1964,7 +1964,7 @@ async fn every_way_back_to_the_thread_keeps_the_round() {
     // The starter's note form.
     let sa = sign_in(&h, &admin).await;
     let page = send(&h, get(&tp, Some(&sa))).await.body;
-    assert!(page.contains(&format!("action=\"/t/{}/note?v={v}\"", t.id)));
+    assert!(page.contains(&format!("action=\"/t/{}/note?v={v}&amp;as=", t.id)));
     let r = send(
         &h,
         form(&format!("/t/{}/note?v={v}", t.id), Some(&sa), "note=Plan"),
@@ -3191,4 +3191,281 @@ async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
     }
     let page = send(&h, get("/profile", Some(&ca))).await.body;
     assert!(page.contains("name=\"text_size\" value=\"larger\" checked"));
+}
+
+/// A forum with an ordinary member, Inka, linked to the admin account. The
+/// admin account was invited by Inka, as an alter ego may well be.
+async fn linked(h: &H) -> (Member, Member, String) {
+    let admin = h.admin().await;
+    let inka = h.join(Some(&admin), "Inka", "member").await;
+    sqlx::query("UPDATE members SET display_name = 'Keeper' WHERE id = ?")
+        .bind(admin.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let ca = sign_in(h, &admin).await;
+    let r = send(
+        h,
+        form(
+            &format!("/admin/members/{}/alter-ego", inka.id),
+            Some(&ca),
+            "",
+        ),
+    )
+    .await;
+    assert!(r.location().contains("notice="), "{}", r.location());
+    let c = sign_in(h, &inka).await;
+    (h.reload(&admin).await, inka, c)
+}
+
+async fn start_admin_mode(h: &H, admin: &Member, c: &str) -> Res {
+    send(h, form(&format!("/admin-mode/{}", admin.id), Some(c), "")).await
+}
+
+#[tokio::test]
+async fn admin_powers_are_off_until_a_linked_member_switches_them_on() {
+    let h = h_instant().await;
+    let (admin, inka, c) = linked(&h).await;
+    let b = h.board(&admin, "General").await;
+    let new = format!("/b/{}/new", b.slug);
+
+    // An ordinary member until then, with the switch on the profile.
+    let page = send(&h, get("/admin/settings", Some(&c))).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let page = send(&h, get("/profile", Some(&c))).await.body;
+    assert!(page.contains("Act as Keeper"));
+    assert!(!page.contains("admin-band"));
+
+    let r = start_admin_mode(&h, &admin, &c).await;
+    assert!(r.location().starts_with("/?notice="), "{}", r.location());
+    let r = send(&h, get("/admin/settings", Some(&c))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("admin-band") && r.body.contains("Back to Inka"));
+
+    // Posts are the alter ego's.
+    let as_admin = admin.id.to_string();
+    let fields = [
+        ("as", as_admin.as_str()),
+        ("title", "News"),
+        ("body", "Hello"),
+        ("action", "send"),
+    ];
+    let r = send(&h, multipart(&new, &c, &fields, None)).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let author: i64 = sqlx::query_scalar("SELECT author_id FROM posts")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(author, admin.id);
+
+    // Leaving goes back to being Inka, in the same session.
+    let r = send(&h, form("/admin-mode/end", Some(&c), "")).await;
+    assert!(r.location().starts_with("/?notice="));
+    let me = auth::session(&h.app, &c, h.now()).await.unwrap().unwrap();
+    assert_eq!(me.id, inka.id);
+    let page = send(&h, get("/admin/settings", Some(&c))).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_mode_needs_a_live_link_and_ends_by_itself() {
+    use slowpost::service::{alter_egos, members};
+    let h = h().await;
+    let (admin, inka, c) = linked(&h).await;
+    let bob = h.join(Some(&admin), "Bob", "member").await;
+    let cb = sign_in(&h, &bob).await;
+    let who = async || {
+        let s = auth::session(&h.app, &c, h.now()).await.unwrap();
+        s.unwrap().id
+    };
+
+    // Not for others, and nobody but an admin can make or end a link.
+    let r = start_admin_mode(&h, &admin, &cb).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(alter_egos::grant(&h.app, &bob, inka.id).await.is_err());
+    let r = alter_egos::revoke(&h.app, &bob, inka.id, admin.id).await;
+    assert!(r.is_err());
+    let r = send(&h, get("/profile", Some(&cb))).await;
+    assert!(!r.body.contains("Admin mode"));
+
+    // Use keeps it alive; an hour without ends it, and Inka stays signed in.
+    start_admin_mode(&h, &admin, &c).await;
+    for _ in 0..3 {
+        h.advance(chrono::Duration::minutes(50));
+        assert_eq!(who().await, admin.id);
+    }
+    h.advance(chrono::Duration::minutes(61));
+    assert_eq!(who().await, inka.id);
+
+    // Ending the link counts at once.
+    start_admin_mode(&h, &admin, &c).await;
+    assert_eq!(who().await, admin.id);
+    alter_egos::revoke(&h.app, &admin, inka.id, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(who().await, inka.id);
+    let r = start_admin_mode(&h, &admin, &c).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // So does the account losing its role, and signing it out everywhere
+    // signs out whoever acts as it.
+    alter_egos::grant(&h.app, &admin, inka.id).await.unwrap();
+    let other = h.join(None, "Other", "admin").await;
+    start_admin_mode(&h, &admin, &c).await;
+    members::set_role(&h.app, &other, admin.id, "member")
+        .await
+        .unwrap();
+    assert_eq!(who().await, inka.id);
+    members::set_role(&h.app, &other, admin.id, "admin")
+        .await
+        .unwrap();
+    start_admin_mode(&h, &admin, &c).await;
+    // Joining, signing in, and Inka acting as it.
+    assert_eq!(
+        auth::session_count(&h.app, &admin, h.now()).await.unwrap(),
+        3
+    );
+    auth::logout_everywhere(&h.app, &admin).await.unwrap();
+    assert_eq!(auth::session(&h.app, &c, h.now()).await.unwrap(), None);
+
+    // Suspending the member ends the link for good.
+    members::set_status(&h.app, &admin, inka.id, "suspended")
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, inka.id, "active")
+        .await
+        .unwrap();
+    assert!(alter_egos::links(&h.app).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_admins_and_the_member_can_see_a_link() {
+    let h = h().await;
+    let (admin, inka, c) = linked(&h).await;
+    let bob = h.join(None, "Bob", "member").await;
+    let cb = sign_in(&h, &bob).await;
+    start_admin_mode(&h, &admin, &c).await;
+
+    // The invite between the two would give it away, in either direction.
+    let page = send(&h, get("/members", Some(&cb))).await.body;
+    assert!(page.contains("Inka") && page.contains("Keeper"));
+    assert!(!page.contains("invited by"), "{page}");
+    slowpost::service::alter_egos::revoke(&h.app, &admin, inka.id, admin.id)
+        .await
+        .unwrap();
+    let page = send(&h, get("/members", Some(&cb))).await.body;
+    assert!(!page.contains("invited by"), "still secret once ended");
+    slowpost::service::alter_egos::grant(&h.app, &admin, inka.id)
+        .await
+        .unwrap();
+
+    // Admins see the link and every switch.
+    let ca = sign_in(&h, &admin).await;
+    let page = send(&h, get("/admin/members", Some(&ca))).await.body;
+    assert!(page.contains("Can act as Keeper"));
+    let page = send(&h, get("/admin/log", Some(&ca))).await.body;
+    assert!(page.contains("Admin mode started by"));
+}
+
+/// A tab opened as one account and sent as the other would show everyone
+/// that they belong together.
+#[tokio::test]
+async fn a_tab_from_before_the_switch_saves_nothing_under_the_other_name() {
+    let h = h_instant().await;
+    let (admin, inka, c) = linked(&h).await;
+    let b = h.board(&admin, "General").await;
+    let new = format!("/b/{}/new", b.slug);
+    let page = send(&h, get(&new, Some(&c))).await.body;
+    assert!(page.contains(&format!("name=\"as\" value=\"{}\"", inka.id)));
+    let page = send(&h, get("/profile", Some(&c))).await.body;
+    assert!(page.contains(&format!("action=\"/profile?as={}\"", inka.id)));
+
+    start_admin_mode(&h, &admin, &c).await;
+    let as_inka = inka.id.to_string();
+    for action in ["send", "draft", "autosave"] {
+        let fields = [
+            ("as", as_inka.as_str()),
+            ("title", "Mine"),
+            ("body", "As Inka"),
+            ("action", action),
+        ];
+        let r = send(&h, multipart(&new, &c, &fields, None)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{action}");
+        assert!(r.body.contains("As Inka"), "the text comes back");
+        assert!(r.body.contains("now Keeper"));
+    }
+    // A reply too, and a post the other account wrote.
+    let (t, p) = posts::new_thread(&h.app, &inka, b.id, "T", "First", true, h.now())
+        .await
+        .unwrap();
+    for path in [format!("/t/{}/reply", t.id), format!("/p/{}/edit", p.id)] {
+        let fields = [
+            ("as", as_inka.as_str()),
+            ("body", "As Inka"),
+            ("action", "send"),
+        ];
+        let r = send(&h, multipart(&path, &c, &fields, None)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(r.body.contains("As Inka"));
+    }
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM posts")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+
+    let profile = "display_name=Inka&bio=&digest=daily&language=&hold_minutes=0";
+    let r = send(
+        &h,
+        form(&format!("/profile?as={}", inka.id), Some(&c), profile),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(h.reload(&admin).await.display_name, "Keeper");
+}
+
+#[tokio::test]
+async fn admin_mode_has_a_theme_nobody_can_use_or_copy() {
+    use slowpost::service::themes;
+    let h = h().await;
+    let (admin, inka, c) = linked(&h).await;
+    let ca = sign_in(&h, &admin).await;
+    themes::choose(&h.app, &admin, "forest").await.unwrap();
+
+    start_admin_mode(&h, &admin, &c).await;
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let page = send(&h, get("/", Some(&c))).await.body;
+        let href = theme_href(&page).unwrap();
+        assert!(href.starts_with("/theme/admin-"), "{layout}: {href}");
+        assert!(page.contains("admin-mode") && page.contains("admin-band"));
+    }
+    let href = themes::admin_mode_href();
+    let css = send(&h, get(&href, Some(&c))).await;
+    assert_eq!(css.status, StatusCode::OK);
+    assert!(css.body.contains("--accent:#b3121d"));
+
+    // The same account signed in directly keeps its own theme, and nobody
+    // outside admin mode gets the stylesheet.
+    let page = send(&h, get("/", Some(&ca))).await.body;
+    assert!(theme_href(&page).unwrap().starts_with("/theme/forest-"));
+    for cookie in [Some(ca.as_str()), None] {
+        assert_eq!(
+            send(&h, get(&href, cookie)).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    // It can't be chosen, made the default, copied or written again.
+    assert!(themes::choose(&h.app, &inka, "admin").await.is_err());
+    assert!(themes::set_forum_default(&h.app, "admin").await.is_err());
+    let page = send(&h, get("/themes/new?from=admin", Some(&c))).await.body;
+    assert!(!page.contains("#b3121d"));
+    let copy = themes::ADMIN_MODE.replace("radius = 2", "radius = 9");
+    let r = themes::create(&h.app, &inka, "Red", &copy, false, h.now()).await;
+    assert!(r.is_err());
 }

@@ -320,3 +320,9 @@ main.print .post .body { color: #111; }
   main.print .body table { table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
   main.print a { color: inherit; text-decoration: none; }
 }
+
+/* Admin mode (service::alter_egos): a red and white band above every page.
+   The colours are fixed, and the stripes are something no theme can draw. */
+.admin-band { display: flex; align-items: center; gap: 16px; padding: 8px clamp(20px, 2vw, 40px) 16px; background: repeating-linear-gradient(-45deg, #b3121d 0 12px, #fff 12px 24px) bottom / 100% 8px no-repeat #b3121d; color: #fff; font-weight: 600; font-size: 15px; }
+.admin-band button { background: #fff; color: #b3121d; border-color: #fff; }
+body.classic.admin-mode { --muted: #74464a; }

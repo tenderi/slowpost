@@ -1,0 +1,25 @@
+# Admin mode: red and white, so nobody forgets who they're writing as.
+# Reserved. It isn't a preset: it can't be chosen, copied or shared.
+scheme = light
+headings = bars
+rows = stripes
+nav = underline
+buttons = outline
+radius = 2
+
+bg = #fff4f4
+surface = #ffffff
+text = #2a0a0d
+muted = #74464a
+line = #e3a9ae
+accent = #b3121d
+accent-text = #ffffff
+ok = #1d5a33
+ok-bg = #e6f4ea
+bad = #8a0f18
+bad-bg = #ffe3e5
+waiting = #fff1dc
+chip = #fbdfe1
+bar = #b3121d
+bar-text = #ffffff
+stripe = #fff0f1

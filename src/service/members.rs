@@ -337,6 +337,12 @@ async fn apply_status(
             .bind(target_id)
             .execute(&mut *conn)
             .await?;
+        // As does their use of admin accounts; coming back needs a new link.
+        sqlx::query("UPDATE alter_egos SET ended_at = ? WHERE member_id = ? AND ended_at IS NULL")
+            .bind(crate::db::ts(now))
+            .bind(target_id)
+            .execute(&mut *conn)
+            .await?;
         // Their open invites die with their access.
         sqlx::query(
             "UPDATE invites SET revoked_at = ? WHERE created_by = ? AND used_by IS NULL AND revoked_at IS NULL",

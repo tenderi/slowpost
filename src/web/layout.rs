@@ -13,10 +13,41 @@ tokio::task_local! {
     /// The theme stylesheet for this request, resolved once by the
     /// request middleware (see `service::themes::resolve`).
     static THEME: Option<String>;
+    /// In admin mode, the name of the member behind the admin account.
+    static BEHIND: Option<String>;
 }
 
-pub async fn theme_scope<F: std::future::Future>(href: Option<String>, f: F) -> F::Output {
-    THEME.scope(href, f).await
+pub async fn page_scope<F: std::future::Future>(
+    theme: Option<String>,
+    behind: Option<String>,
+    f: F,
+) -> F::Output {
+    THEME.scope(theme, BEHIND.scope(behind, f)).await
+}
+
+/// In admin mode, the member behind the admin account.
+pub fn behind() -> Option<String> {
+    BEHIND.try_with(Clone::clone).ok().flatten()
+}
+
+/// A form's action, naming the member it was drawn for. A tab can outlive a
+/// switch between accounts (or admin mode's time limit); `Viewer` refuses a
+/// form sent under the wrong one, which could otherwise show everyone that
+/// the two belong together. For forms whose content others can see.
+pub fn as_me(action: &str, me: &Member) -> String {
+    super::with_query(action, "as", &me.id.to_string())
+}
+
+/// The red band on every page in admin mode.
+fn admin_band(me: &Member) -> Html {
+    html! {
+        @if let Some(name) = behind() {
+            div.admin-band role="status" {
+                span.grow { (tf("Admin mode: you're {}. Everything you write is posted under that name.", &[&me.display_name])) }
+                form.inline method="post" action="/admin-mode/end" { button type="submit" { (tf("Back to {}", &[&name])) } }
+            }
+        }
+    }
 }
 
 /// The theme stylesheet the current request's pages link, if any.
@@ -72,7 +103,8 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
         (DOCTYPE)
         html lang=(i18n::current().code()) class=[f.me.text_class()] {
             (head(title, f.site, f.theme))
-            body data-error-text=(t("Something went wrong.")) {
+            body class=[behind().map(|_| "admin-mode")] data-error-text=(t("Something went wrong.")) {
+                (admin_band(f.me))
                 header.top {
                     a.brand href="/" { (f.site) }
                     nav {
@@ -173,7 +205,8 @@ fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
         (DOCTYPE)
         html lang=(i18n::current().code()) class=[f.me.text_class()] {
             (head(title, f.site, f.theme))
-            body.classic data-error-text=(t("Something went wrong.")) {
+            body.classic.admin-mode[behind().is_some()] data-error-text=(t("Something went wrong.")) {
+                (admin_band(f.me))
                 header.masthead {
                     div.mast {
                         a.brand href="/" { (f.site) }
@@ -443,6 +476,9 @@ pub struct Composer<'a> {
     pub eta: Option<String>,
     pub status: &'a str,
     pub autosave: bool,
+    /// The member the form is for. The handler refuses it from another
+    /// account and gives the text back.
+    pub author: i64,
 }
 
 pub fn composer(c: &Composer<'_>) -> Html {
@@ -450,6 +486,7 @@ pub fn composer(c: &Composer<'_>) -> Html {
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
             data-compose="" data-autosave=[c.autosave.then_some("on")] {
+            input type="hidden" name="as" value=(c.author);
             @if let Some(title) = c.title {
                 label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required lang=(i18n::content().code()); }
             }

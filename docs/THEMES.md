@@ -4,6 +4,8 @@ A theme changes how the forum looks to one member: colours, fonts, the size of t
 
 Members choose a theme under **Profile → Theme** (`/themes`). The built-in themes are Paper (the default look), Dark, High contrast, Forest and Sepia; their sources are in [`themes/`](../themes). Anyone can copy one and change it, or write a theme from scratch. A theme is private to the person who wrote it until they tick **Share with the forum**. After that, everyone can use it and copy it. An admin can make a built-in or shared theme the forum's default, which also applies to the sign-in page. Members who never chose a theme get the default.
 
+Admin mode (using a linked admin account) has a red and white theme of its own, whatever the account has chosen. It isn't in the list, can't be copied or made the default, and a theme with its colours can't be saved. The striped band above the page is not something a theme can set.
+
 ## The format
 
 One setting per line, as `key = value`. Lines starting with `#` are comments. Anything left out keeps the built-in value, so an empty theme is the default look.

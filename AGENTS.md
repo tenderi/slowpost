@@ -27,6 +27,7 @@ The tests use in-memory SQLite, a fake mailer and a fake clock. There is no Dock
 - `src/web/`: axum handlers and maud pages. `layout.rs` has the page frame and shared pieces. `Ctx` (in `mod.rs`) loads what every page needs. The `Viewer` and `Admin` extractors require a session.
 - `src/i18n/`: translations (see below).
 - `src/scheduler.rs`: the 20-second background tick (delivery, follow emails, digests, link cleanup). `service/inbound.rs` has its own one-minute IMAP loop.
+- `examples/compare.rs`: a throwaway forum with Finnish sample threads, for comparing the layouts (`docs/COMPARISON.md`).
 - `static/`: `app.css` and `app.js`, embedded in the binary and served with a content hash.
 - `migrations/`: the schema. `0001_initial.sql` is the schema as first deployed; later changes are numbered files after it.
 

@@ -614,11 +614,12 @@ async fn keyboard_navigation_targets_the_primary_link_in_each_row() {
     let post_url = format!("/p/{}", post.id);
     let round = posts::newest_seq(&h.app).await.unwrap();
     let resume = format!("{thread_url}?v={round}#p-{}", post.id);
+    let live = format!("{thread_url}#p-{}", post.id);
     let edit = format!("/p/{}/edit", draft.id);
     for (path, expected) in [
         ("/", vec![Some(&resume), Some(&board_url)]),
         ("/boards", vec![Some(&board_url)]),
-        ("/b/general", vec![Some(&thread_url)]),
+        ("/b/general", vec![Some(&live)]),
         ("/search?q=Coffee", vec![Some(&thread_url), Some(&post_url)]),
         ("/mine", vec![Some(&edit)]),
         (thread_url.as_str(), vec![None]),
@@ -3191,4 +3192,90 @@ async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
     }
     let page = send(&h, get("/profile", Some(&ca))).await.body;
     assert!(page.contains("name=\"text_size\" value=\"larger\" checked"));
+}
+
+/// Opening a thread marks all of it read, so every list has to lead to the
+/// reader's place. Each destination is checked on its own: comparing the two
+/// layouts passes when both are wrong.
+#[tokio::test]
+async fn every_list_opens_a_thread_where_the_reader_left_off() {
+    use slowpost::service::prefs;
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let c = sign_in(&h, &anna).await;
+        let board = h.board(&admin, "Travel").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Trip", "Long", true, h.now())
+            .await
+            .unwrap();
+        posts::thread_page(&h.app, &anna, t.id).await.unwrap();
+        let reply = async |who: &Member, text: &str| {
+            posts::reply_now(&h.app, who, t.id, text, h.now())
+                .await
+                .unwrap()
+                .0
+        };
+        // Her own reply is nothing new to her, nor is one deleted since.
+        reply(&anna, "Mine").await;
+        let gone = reply(&admin, "Oops").await;
+        let first = reply(&admin, "Here").await;
+        reply(&admin, "And here").await;
+        posts::delete(&h.app, &admin, gone.id).await.unwrap();
+
+        // Every link to the thread on a page, by its title.
+        let links = async |path: &str| -> Vec<String> {
+            let page = send(&h, get(path, Some(&c))).await.body;
+            page.match_indices(">Trip</a>")
+                .map(|(at, _)| {
+                    let from = page[..at].rfind("href=\"").unwrap() + 6;
+                    page[from..at].trim_end_matches('"').to_string()
+                })
+                .collect()
+        };
+        let v = posts::newest_seq(&h.app).await.unwrap();
+        let (top, place) = (format!("/t/{}", t.id), format!("#p-{}", first.id));
+        // Home: the unread list and the board index, both in the round.
+        let home = format!("{top}?v={v}{place}");
+        assert_eq!(links("/").await, [home.clone(), home], "{layout}");
+        // Live navigation.
+        let live = format!("{top}{place}");
+        assert_eq!(
+            links("/boards").await,
+            std::slice::from_ref(&live),
+            "{layout}"
+        );
+        assert_eq!(links("/b/travel").await, [live], "{layout}, board");
+        let page = send(&h, get("/b/travel", Some(&c))).await.body;
+        assert!(page.contains("2 new posts"), "{layout}");
+
+        // Muted: nothing to go on from.
+        prefs::set(&h.app, &anna, t.id, prefs::Mode::Muted)
+            .await
+            .unwrap();
+        assert_eq!(
+            links("/b/travel").await,
+            std::slice::from_ref(&top),
+            "{layout}, muted"
+        );
+        prefs::set(&h.app, &anna, t.id, prefs::Mode::Normal)
+            .await
+            .unwrap();
+        // Read.
+        posts::thread_page(&h.app, &anna, t.id).await.unwrap();
+        assert_eq!(
+            links("/boards").await,
+            std::slice::from_ref(&top),
+            "{layout}, read"
+        );
+        assert_eq!(links("/b/travel").await, [top], "{layout}, read");
+        let page = send(&h, get("/b/travel", Some(&c))).await.body;
+        assert!(!page.contains("new post"), "{layout}, read");
+    }
 }

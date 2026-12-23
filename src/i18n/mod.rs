@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn lookups_and_templates() {
-        assert_eq!(tr(Lang::Fi, "Boards"), "Alueet");
+        assert_eq!(tr(Lang::Fi, "Boards"), "Keskustelualueet");
         assert_eq!(tr(Lang::En, "Boards"), "Boards");
         assert_eq!(tr(Lang::Fi, "No such text here"), "No such text here");
         assert_eq!(fill("{} and {}", &[&1, &"b"]), "1 and b");
@@ -352,6 +352,6 @@ mod tests {
     async fn scoped_language() {
         assert_eq!(current(), Lang::En);
         let inside = scope(Lang::Fi, Lang::En, async { (t("Boards"), content()) }).await;
-        assert_eq!(inside, ("Alueet", Lang::En));
+        assert_eq!(inside, ("Keskustelualueet", Lang::En));
     }
 }

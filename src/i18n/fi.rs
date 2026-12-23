@@ -3,7 +3,7 @@
 //! missing here.
 
 pub static TABLE: &[(&str, &str)] = &[
-    ("Boards", "Alueet"),
+    ("Boards", "Keskustelualueet"),
     ("Saved.", "Tallennettu."),
     ("{} {}", "{} {}"),
     (
@@ -202,7 +202,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Give the passkey a name.", "Anna pääsyavaimelle nimi."),
     ("Goodbye", "Näkemiin"),
     ("Go to Boards", "Siirry alueisiin"),
-    ("Go to New", "Siirry uusiin"),
+    ("Go to Home", "Siirry etusivulle"),
     ("Go to the forum", "Siirry foorumille"),
     ("Go to Yours", "Siirry omiin"),
     ("How this forum works", "Miten foorumi toimii"),
@@ -219,7 +219,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("in {}", "alueella {}"),
     ("in 1 thread", "1 ketjussa"),
     ("including here", "myös tällä laitteella"),
-    ("In New and in your digest", "Uusissa ja koosteessa"),
+    ("On Home and in your digest", "Etusivulla ja koosteessa"),
     ("in {} threads", "{} ketjussa"),
     ("Invite", "Kutsu"),
     (", invited by {}", ", kutsuja {}"),
@@ -243,8 +243,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Pidä kuvaus alle 200 merkissä.",
     ),
     (
-        "Keep this thread out of New and the digest",
-        "Pidä tämä ketju poissa uusista ja koosteesta",
+        "Keep this thread off Home and out of the digest",
+        "Pidä tämä ketju poissa etusivulta ja koosteesta",
     ),
     ("Keyboard shortcuts", "Pikanäppäimet"),
     ("Language", "Kieli"),
@@ -295,7 +295,6 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Name for the new passkey", "Uuden pääsyavaimen nimi"),
     ("Name it, e.g. “Laptop”", "Anna nimi, esim. ”Läppäri”"),
     ("new", "uusi"),
-    ("New", "Uudet"),
     ("New address", "Uusi osoite"),
     ("New board", "Uusi alue"),
     ("← Newer", "← Uudemmat"),
@@ -605,7 +604,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     (
         "There are no boards yet. An admin can create them under Admin → Boards.",
-        "Alueita ei vielä ole. Ylläpitäjä voi luoda niitä kohdassa Ylläpito → Alueet.",
+        "Alueita ei vielä ole. Ylläpitäjä voi luoda niitä kohdassa Ylläpito → Keskustelualueet.",
     ),
     ("There's nothing here.", "Täällä ei ole mitään."),
     ("This account isn't active.", "Tili ei ole aktiivinen."),
@@ -858,8 +857,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Kuva lisätty. Luonnoksesi on tallessa.",
     ),
     (
-        "Muted: this thread stays out of New and your digest. You can still open it from its board.",
-        "Mykistetty: ketju ei näy uusissa eikä koosteessasi. Voit yhä avata sen alueeltaan.",
+        "Muted: this thread stays off Home and out of your digest. You can still open it from its board.",
+        "Mykistetty: ketju ei näy etusivulla eikä koosteessasi. Voit yhä avata sen alueeltaan.",
     ),
     ("Renamed.", "Nimetty uudelleen."),
     ("The post was deleted.", "Viesti poistettiin."),
@@ -1203,7 +1202,7 @@ pub static TABLE: &[(&str, &str)] = &[
         "Aloittamani ketjut ja ne, joihin vastaan",
     ),
     ("Threads I start", "Aloittamani ketjut"),
-    ("All boards", "Kaikki alueet"),
+    ("All boards", "Kaikki keskustelualueet"),
     ("Anyone", "Kuka tahansa"),
     ("Best match", "Osuvimmat ensin"),
     ("Newest first", "Uusimmat ensin"),
@@ -1295,8 +1294,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Continue from your bookmark", "Jatka kirjanmerkistä"),
     ("Remove bookmark", "Poista kirjanmerkki"),
     (
-        "Bookmark saved. It's here on New when you come back.",
-        "Kirjanmerkki tallennettu. Löydät sen täältä Uudet-sivulta, kun palaat.",
+        "Bookmark saved. It's here on Home when you come back.",
+        "Kirjanmerkki tallennettu. Löydät sen täältä etusivulta, kun palaat.",
     ),
     ("Bookmark removed.", "Kirjanmerkki poistettu."),
     (
@@ -1423,4 +1422,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Couldn't get the quote. Your reply is as you left it.",
         "Lainausta ei saatu haettua. Vastauksesi on ennallaan.",
     ),
+    ("You are here", "Sijaintisi"),
+    ("Write a reply", "Kirjoita vastaus"),
 ];

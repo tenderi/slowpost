@@ -6,7 +6,7 @@ use super::members::Member;
 use super::settings::{self, Settings};
 use super::{App, Email, Result, email_tokens, undeliverable};
 use crate::db::{parse_ts, ts};
-use crate::domain::markdown::{self, Target};
+use crate::domain::markdown::{self, Hidden, Target};
 use crate::domain::schedule;
 use crate::i18n::{Lang, tr, trf};
 use chrono::{DateTime, Utc};
@@ -17,6 +17,7 @@ pub const MAX_POSTS: usize = 200;
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Row {
+    pub id: i64,
     pub seq: i64,
     pub thread_id: i64,
     pub title: String,
@@ -93,17 +94,23 @@ async fn render(
         ));
         for r in posts {
             let when = format_time(l, parse_ts(&r.delivered_at), tz);
+            let url = format!("{link}#p-{}", r.id);
+            let spoiler = Hidden {
+                label: tr(l, "Spoiler"),
+                read: tr(l, "Read it on the forum"),
+                url: &url,
+            };
             text.push_str(&format!(
                 "{} · {}\n\n{}\n\n----\n\n",
                 r.author,
                 when,
-                r.body_md.trim()
+                markdown::mail_text(&r.body_md, spoiler)
             ));
             html.push_str(&format!(
                 "<div style=\"border-top:1px solid #ddd;padding:10px 0\"><p style=\"margin:0 0 6px;font-size:14px\"><b>{}</b> <span style=\"color:#666\">· {}</span></p>{}</div>",
                 esc(&r.author),
                 esc(&when),
-                markdown::render(&r.body_md, Target::Email { base_url: base })
+                markdown::render(&r.body_md, Target::Email { base_url: base, spoiler })
             ));
         }
         match reply.get(thread_id) {
@@ -168,7 +175,7 @@ pub async fn build(app: &App, m: &Member, s: &Settings) -> Result<(Option<Email>
         .fetch_one(&app.db)
         .await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT p.seq, p.thread_id, t.title, b.name AS board, a.display_name AS author, p.body_md, p.delivered_at
+        "SELECT p.id, p.seq, p.thread_id, t.title, b.name AS board, a.display_name AS author, p.body_md, p.delivered_at
          FROM posts p
          JOIN threads t ON t.id = p.thread_id
          JOIN boards b ON b.id = t.board_id
@@ -338,7 +345,7 @@ pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
             continue;
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT p.seq, p.thread_id, t.title, b.name AS board, a.display_name AS author, p.body_md, p.delivered_at
+            "SELECT p.id, p.seq, p.thread_id, t.title, b.name AS board, a.display_name AS author, p.body_md, p.delivered_at
              FROM posts p
              JOIN thread_prefs tp ON tp.thread_id = p.thread_id AND tp.member_id = ? AND tp.mode = 'followed'
              JOIN threads t ON t.id = p.thread_id

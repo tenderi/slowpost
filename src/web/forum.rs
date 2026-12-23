@@ -121,7 +121,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                         (whats_new(u))
                         " · " (latest_post(&cx, u))
                     }
-                    p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220)) }
+                    p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220, t("Spoiler"))) }
                     @if let Some(b) = listed_bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                 }
             } }
@@ -189,7 +189,7 @@ fn unread_table(
                         span.mark aria-hidden="true" { "●" }
                         a.name data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) }
                         div.small { (whats_new(u)) }
-                        div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160)) }
+                        div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160, t("Spoiler"))) }
                         @if let Some(b) = bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                     }
                     td { a href={"/b/" (u.board.slug)} { (u.board.name) } }
@@ -1026,6 +1026,8 @@ async fn quote(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i64>) 
 #[derive(Deserialize)]
 struct QuotePart {
     text: String,
+    /// Some of it was in a spoiler: this is the spoiler's name.
+    spoiler: Option<String>,
 }
 
 /// The same for the part a reader selected. A POST only because a selection
@@ -1037,7 +1039,11 @@ async fn quote_part(
     Form(f): Form<QuotePart>,
 ) -> WebResult {
     let v = posts::quotable(&app, &me, id).await?;
-    Ok(markdown_text(quotation(&v, &f.text)))
+    let text = match &f.spoiler {
+        Some(title) => markdown::hide(title, &f.text),
+        None => f.text,
+    };
+    Ok(markdown_text(quotation(&v, &text)))
 }
 
 fn markdown_text(md: String) -> Response {
@@ -1078,7 +1084,7 @@ async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 a data-nav-open href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
                 span.small.muted { " " (tf("in {}", &[&x.board.name])) }
                 @if let Some(eta) = x.eta { " " span.badge { (tf("delivered at {}", &[&layout::slot_label(eta, cx.now, cx.tz())])) } }
-                @let ex = markdown::excerpt(&x.post.body_md, 140);
+                @let ex = markdown::excerpt(&x.post.body_md, 140, t("Spoiler"));
                 @if !ex.is_empty() { br; span.small { (ex) } }
             }
         }

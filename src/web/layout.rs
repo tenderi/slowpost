@@ -398,14 +398,21 @@ pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Html {
     }
 }
 
+/// "Spoiler" in the language of the text around it, which is marked with it.
+fn web() -> Target<'static> {
+    Target::Web {
+        spoiler: i18n::tr(i18n::content(), "Spoiler"),
+    }
+}
+
 pub fn render_body(md: &str) -> Html {
-    Html::from_already_escaped(markdown::render(md, Target::Web))
+    Html::from_already_escaped(markdown::render(md, web()))
 }
 
 /// A body shown among others on a page: `scope` keeps its footnote ids
 /// apart from theirs (`p12` for post 12).
 pub fn render_body_in(md: &str, scope: &str) -> Html {
-    Html::from_already_escaped(markdown::render_in(md, Target::Web, scope))
+    Html::from_already_escaped(markdown::render_in(md, web(), scope))
 }
 
 /// Who may do what to a post on the thread page.
@@ -556,7 +563,7 @@ pub fn composer(c: &Composer<'_>) -> Html {
             }
             div.editor {
                 label {
-                    span { (t("Your post")) " " span.hint { (t("Markdown: *italic*, **bold**, > quote, - list, [link](https://…)")) } }
+                    span { (t("Your post")) " " span.hint { (t("Markdown: *italic*, **bold**, > quote, - list, [link](https://…)")) br; (t("To hide a spoiler, write :::spoiler and a title on one line, and ::: on the line after it.")) } }
                     textarea name="body" rows="16" lang=(i18n::content().code()) spellcheck="true" { (c.body) }
                 }
                 div.preview aria-live="polite" data-label=(t("Preview")) data-empty=(t("What you write shows up here as it will look.")) {}

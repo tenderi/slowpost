@@ -30,7 +30,7 @@ pub const MAX_LEN: usize = 4000;
 
 /// Changes whenever the generated CSS for the same source changes, so the
 /// content-hashed stylesheet URLs move and browsers fetch the new version.
-pub const GENERATOR: &str = "1";
+pub const GENERATOR: &str = "2";
 
 /// Colour keys, in palette order. Each becomes the CSS variable `--key`.
 pub const COLORS: [&str; 16] = [
@@ -663,9 +663,10 @@ pub fn css(t: &Theme) -> String {
     if t.choice("buttons") != "classic" {
         s.push_str("button.danger{background:var(--bad-bg);border-color:var(--bad)}\n");
     }
+    // The cards' menu is in `header.top`, the classic layout's in `nav.main`.
     s.push_str(match t.choice("nav") {
-        "underline" => "header.top nav a{padding:4px 0;border-bottom:2px solid transparent}\nheader.top nav a.on{border-bottom-color:var(--accent)}\n",
-        "pills" => "header.top nav a{padding:3px 10px;border-radius:999px}\nheader.top nav a.on,header.top nav a:hover{background:var(--chip);color:var(--text)}\nnav.tabs{border-bottom:none}\nnav.tabs a{padding:4px 12px;border-radius:999px}\nnav.tabs a.on{border-bottom:none;background:var(--chip)}\n",
+        "underline" => "header.top nav a,nav.main > a{padding:4px 0;border-bottom:2px solid transparent}\nheader.top nav a.on,nav.main > a.on{border-bottom-color:var(--accent)}\n",
+        "pills" => "header.top nav a,nav.main > a{padding:3px 10px;border-radius:999px}\nheader.top nav a.on,header.top nav a:hover,nav.main > a.on,nav.main > a:hover{background:var(--chip);color:var(--text)}\nnav.tabs{border-bottom:none}\nnav.tabs a{padding:4px 12px;border-radius:999px}\nnav.tabs a.on{border-bottom:none;background:var(--chip)}\n",
         _ => "",
     });
     if t.choice("headings") == "bars" {
@@ -899,6 +900,39 @@ mod tests {
         assert!(both.contains("@media (prefers-color-scheme: dark){:root{--bg:#1b1916;"));
         // Every colour is set in every palette written.
         assert_eq!(both.matches("--stripe:").count(), 2);
+    }
+
+    #[test]
+    fn menu_styles_reach_both_layouts() {
+        for (style, on) in [
+            ("underline", "{border-bottom-color:var(--accent)}"),
+            ("pills", "{background:var(--chip);color:var(--text)}"),
+        ] {
+            let css = css_for(&format!("nav = {style}"));
+            let rule = css.lines().find(|l| l.ends_with(on)).expect(style);
+            assert!(rule.contains("header.top nav a.on"), "{rule}");
+            assert!(rule.contains("nav.main > a.on"), "{rule}");
+        }
+    }
+
+    /// A theme owns colour and a layout owns structure. A colour written into
+    /// the classic layout's rules would stay when the theme changes, as its
+    /// light row tint once did under a dark theme.
+    #[test]
+    fn the_classic_layout_has_no_colours_of_its_own() {
+        let css = include_str!("../../static/app.css");
+        let rules: Vec<&str> = css.lines().filter(|l| l.contains("body.classic")).collect();
+        assert!(rules.len() > 20, "the classic rules moved");
+        for rule in rules {
+            let (_, body) = rule.split_once('{').expect(rule);
+            assert!(!rule.contains("prefers-color-scheme"), "{rule}");
+            assert!(!body.contains('#'), "a colour: {rule}");
+            // `var(--x)` reads a variable; `--x:` would set one.
+            let sets = body
+                .split(['{', ';'])
+                .any(|d| d.trim_start().starts_with("--"));
+            assert!(!sets, "a variable: {rule}");
+        }
     }
 
     fn css_for(src: &str) -> String {

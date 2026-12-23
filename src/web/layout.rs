@@ -393,6 +393,7 @@ pub fn render_body_in(md: &str, scope: &str) -> Html {
 
 /// Who may do what to a post on the thread page.
 pub struct PostCtx<'a> {
+    pub authors: &'a crate::service::posts::ThreadAuthors,
     pub me: &'a Member,
     pub now: DateTime<Utc>,
     pub tz: Tz,
@@ -403,6 +404,35 @@ pub struct PostCtx<'a> {
     pub round: Option<i64>,
     /// The post the reader's bookmark is on, if any.
     pub bookmark: Option<i64>,
+}
+
+/// Who wrote a post, and how many they have written: the one statistic a
+/// post shows (see DESIGN.md).
+fn post_author(v: &PostView, c: &PostCtx<'_>) -> Html {
+    let author = c.authors.get(&v.post.author_id);
+    html! {
+        (avatar(&v.author_name, v.author_avatar, "small"))
+        b.author {
+            @if author.is_some_and(|a| a.listed) {
+                a href={"/members#member-" (v.post.author_id)} { (v.author_name) }
+            } @else { (v.author_name) }
+        }
+        @if let Some(a) = author {
+            span.post-count {
+                @if a.post_count == 1 { (t("1 post")) } @else { (tf("{} posts", &[&a.post_count])) }
+            }
+        }
+    }
+}
+
+/// The author's signature as it is now, apart from the post's own text, so
+/// it stays out of quotes, search and email.
+fn signature(v: &PostView, c: &PostCtx<'_>) -> Html {
+    html! {
+        @if let Some(a) = c.authors.get(&v.post.author_id) && !a.signature.is_empty() {
+            div.signature lang=(i18n::content().code()) { (a.signature) }
+        }
+    }
 }
 
 pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
@@ -419,8 +449,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
     html! {
         article.post data-nav-item id={"p-" (p.id)} {
             header {
-                (avatar(&v.author_name, v.author_avatar, "small"))
-                b.author { (v.author_name) }
+                (post_author(v, c))
                 @if let Some(d) = delivered {
                     a.time href={"#p-" (p.id)} { time datetime=(crate::db::ts(d)) { (when(d, c.now, c.tz)) } }
                 }
@@ -429,6 +458,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                 }
             }
             div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
+            (signature(v, c))
             footer.actions {
                 a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
@@ -457,11 +487,11 @@ pub fn waiting_post(v: &PostView, eta: DateTime<Utc>, c: &PostCtx<'_>) -> Html {
     html! {
         article.post.waiting data-nav-item id={"p-" (p.id)} {
             header {
-                (avatar(&v.author_name, v.author_avatar, "small"))
-                b.author { (v.author_name) }
+                (post_author(v, c))
                 span.badge { (tf("Waiting · delivered at {}", &[&slot_label(eta, c.now, c.tz)])) }
             }
             div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
+            (signature(v, c))
             footer.actions {
                 a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) }
                 form.inline method="post" action=(super::with_v(&format!("/p/{}/withdraw", p.id), c.round)) {

@@ -641,7 +641,7 @@ async fn thread(
         .as_ref()
         .filter(|b| b.thread_id == tp.thread.id)
         .map(|b| b.post_id);
-    let mut pc = cx.post_ctx();
+    let mut pc = cx.post_ctx(&tp.authors);
     pc.bookmark = saved.map(|b| b.post_id);
     let read_before = tp
         .first_unread_id

@@ -568,8 +568,12 @@ impl Ctx {
         .into_response()
     }
 
-    pub fn post_ctx(&self) -> layout::PostCtx<'_> {
+    pub fn post_ctx<'a>(
+        &'a self,
+        authors: &'a crate::service::posts::ThreadAuthors,
+    ) -> layout::PostCtx<'a> {
         layout::PostCtx {
+            authors,
             me: &self.me,
             now: self.now,
             tz: self.tz(),

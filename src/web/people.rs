@@ -67,7 +67,7 @@ async fn members_page(
         h1 { (t("Members")) }
         ul.members {
             @for m in all.iter().filter(|m| m.status != "removed") {
-                li {
+                li id={"member-" (m.id)} {
                     (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
                     div {
                         b { (m.display_name) }
@@ -123,6 +123,8 @@ async fn profile_page(
             label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
             label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
                 textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
+            label { (t("Signature")) " " span.hint { (t("Optional plain text below all your posts, including earlier ones. Up to 200 characters on 3 lines.")) }
+                textarea name="signature" lang=(i18n::content().code()) rows="3" maxlength=(crate::domain::text::MAX_SIGNATURE) { (m.signature) } }
             fieldset {
                 legend { (t("Digest email")) }
                 p.small.muted { (tf("The digest brings the posts you haven't read yet, in full, at {}. Threads you follow are emailed after each delivery instead; muted threads are left out.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
@@ -255,7 +257,7 @@ async fn profile_page(
             summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
             form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
                 p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
-                label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture and my bio")) }
+                label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture, my bio and my signature")) }
                 label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
                 div { button.danger type="submit" { (t("Leave the forum")) } }
             }
@@ -269,6 +271,8 @@ struct ProfileForm {
     display_name: String,
     #[serde(default)]
     bio: String,
+    #[serde(default)]
+    signature: String,
     digest: String,
     #[serde(default)]
     language: String,
@@ -342,6 +346,7 @@ async fn profile_save(
     let form = members::ProfileForm {
         display_name: &f.display_name,
         bio: &f.bio,
+        signature: &f.signature,
         digest: &f.digest,
         language: &f.language,
         hold_minutes: f.hold_minutes,

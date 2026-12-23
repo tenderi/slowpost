@@ -1311,6 +1311,7 @@ async fn a_failed_profile_save_leaves_the_hold_alone() {
     let bad = members::ProfileForm {
         display_name: "Anna",
         bio: "",
+        signature: "",
         digest: "hourly",
         language: "",
         hold_minutes: 0,
@@ -1754,6 +1755,7 @@ async fn set_auto_follow(h: &H, m: &Member, rule: &str) -> Member {
     let form = members::ProfileForm {
         display_name: &m.display_name,
         bio: "",
+        signature: "",
         digest: &m.digest,
         language: "",
         hold_minutes: 0,
@@ -1782,6 +1784,7 @@ async fn auto_follow_follows_once_and_respects_what_you_chose_after() {
     let form = members::ProfileForm {
         display_name: "Anna",
         bio: "",
+        signature: "",
         digest: "daily",
         language: "",
         hold_minutes: 0,

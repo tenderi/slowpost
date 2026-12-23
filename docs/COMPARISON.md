@@ -23,8 +23,8 @@ Give each reader both versions, with 3 and with 40 threads. Half start with card
 
 1. "What has happened here since you last visited?"
 2. "Continue a conversation you had already started reading." The right place is the first unread post, below the line "Uutta edellisen käyntisi jälkeen".
-3. "Read three more conversations." Watch whether they use the next-unread link or go back to the list.
-4. "Is there anything left to read? How do you know?"
+3. "Read two more conversations." Watch whether they use the next-unread link or go back to the list.
+4. "Is there anything left to read? How do you know?" With 3 threads the reader is now caught up; with 40 there are 37 left.
 
 This round says nothing about finding a board: the sidebar is there in both versions.
 

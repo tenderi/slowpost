@@ -1,5 +1,6 @@
 //! Theme pages: choosing a theme, writing one, and the theme stylesheets.
 
+use super::layout;
 use super::{Admin, COOKIE, Ctx, Flash, Viewer, WebError, WebResult, cookie_value, go, go_error};
 use crate::domain::theme::{self, LowContrast, Problem};
 use crate::i18n::{t, tf};
@@ -89,6 +90,7 @@ async fn index(
     let body = html! {
         h1 { (t("Themes")) }
         p { (t("A theme changes the forum's colours, fonts, buttons and menus for you. It never changes what you can read or do.")) }
+        @if layout::behind().is_some() { p.notice { (t("Admin mode always uses its own theme. A choice made here shows when someone signs in to this account directly.")) } }
         p { a.button.primary href="/themes/new" { (t("New theme")) } }
         ul.queue.themes {
             li {
@@ -274,7 +276,7 @@ fn editor(mut cx: Ctx, e: Editor<'_>, preview: bool) -> Response {
         @if previewing {
             p.notice role="status" { (t("This page shows the theme as a preview. It isn't saved yet.")) }
         }
-        form.stack method="post" action=(e.action) {
+        form.stack method="post" action=(layout::as_me(&e.action, &cx.me)) {
             label { (t("Name")) input type="text" name="name" value=(e.name) maxlength="60" required; }
             label { (t("Theme"))
                 textarea.theme-source name="source" rows="18" spellcheck="false" { (e.source) } }
@@ -464,11 +466,16 @@ async fn stylesheet(
     let Some((key, hash)) = file.strip_suffix(".css").and_then(|s| s.rsplit_once('-')) else {
         return Err(WebError(AppError::NotFound));
     };
-    let me = match cookie_value(&headers, COOKIE) {
-        Some(raw) => auth::session(&app, &raw, app.now()).await?,
+    let session = match cookie_value(&headers, COOKIE) {
+        Some(raw) => auth::session_state(&app, &raw, app.now()).await?,
         None => None,
     };
-    let Some((css, current)) = themes::stylesheet(&app, me.as_ref(), key).await? else {
+    let admin_mode = session.as_ref().is_some_and(|s| s.behind.is_some());
+    let found = match themes::admin_mode_css(key).filter(|_| admin_mode) {
+        Some(css) => Some(css),
+        None => themes::stylesheet(&app, session.as_ref().map(|s| &s.me), key).await?,
+    };
+    let Some((css, current)) = found else {
         return Err(WebError(AppError::NotFound));
     };
     let cache = if hash == current {

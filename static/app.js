@@ -37,21 +37,29 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   // The buttons are named "action", which hides form.action: use the attribute.
   const target = () => form.getAttribute("action");
   let dirty = false;
+  // A failure stays on screen until a save works.
+  const notSaved = () => {
+    dirty = true;
+    if (saved) { saved.textContent = saved.dataset.failed; saved.classList.add("failed"); }
+  };
   const autosave = debounce(async () => {
     if (!dirty || form.dataset.autosave !== "on") return;
     dirty = false;
     try {
       const r = await fetch(target(), { method: "POST", body: formData(form, "autosave"), credentials: "same-origin" });
+      // Refused, or sent to the sign-in page: nothing was saved.
+      if (!r.ok || r.redirected) { notSaved(); return; }
       const next = r.headers.get("x-edit-url");
       if (next) { form.setAttribute("action", next); history.replaceState(null, "", next); }
-      if (r.ok && saved) {
+      if (saved) {
+        saved.classList.remove("failed");
         const now = new Date();
         saved.textContent = (saved.dataset.label || "Draft saved {}").replace("{}", now.toTimeString().slice(0, 5));
       }
-    } catch (_) { dirty = true; }
+    } catch (_) { notSaved(); }
   }, 3000);
 
-  const onInput = () => { dirty = true; showPreview(); autosave(); if (saved) saved.textContent = ""; };
+  const onInput = () => { dirty = true; showPreview(); autosave(); if (saved && !saved.classList.contains("failed")) saved.textContent = ""; };
   body.addEventListener("input", onInput);
   const title = form.querySelector("input[name=title]");
   if (title) title.addEventListener("input", () => { dirty = true; autosave(); });

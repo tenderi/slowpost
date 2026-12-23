@@ -1,6 +1,7 @@
 //! The service layer: every state change goes through here. Functions take
 //! `now` as a parameter; only the edges (web, scheduler) read the clock.
 
+pub mod alter_egos;
 pub mod auth;
 pub mod away;
 pub mod boards;

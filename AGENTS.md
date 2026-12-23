@@ -29,7 +29,7 @@ The tests use in-memory SQLite, a fake mailer and a fake clock. There is no Dock
 - `src/web/`: axum handlers and maud pages. `layout.rs` has the page frame and shared pieces. `Ctx` (in `mod.rs`) loads what every page needs. The `Viewer` and `Admin` extractors require a session.
 - `src/i18n/`: translations (see below).
 - `src/scheduler.rs`: the 20-second background tick (delivery, follow emails, digests, link cleanup). `service/inbound.rs` has its own one-minute IMAP loop.
-- `examples/compare.rs`: a throwaway forum with Finnish sample threads, for comparing the layouts (`docs/COMPARISON.md`).
+- `examples/sample.rs`: a throwaway forum with Finnish sample threads, in either layout (`cargo run --example sample -- 3 cards`).
 - `static/`: `app.css` and `app.js`, embedded in the binary and served with a content hash.
 - `migrations/`: the schema. `0001_initial.sql` is the schema as first deployed; later changes are numbered files after it.
 
@@ -39,6 +39,7 @@ The tests use in-memory SQLite, a fake mailer and a fake clock. There is no Dock
 - **Static SQL only** (sqlx 0.9). Build queries with `concat!` and macros. A dynamic string needs `sqlx::AssertSqlSafe(...)`, and must never contain user input; bind values instead.
 - **The schema is frozen; add migrations.** An instance has run on real data since December 2026, so never edit a migration that is on `main`. sqlx checks the checksum of every applied migration and refuses to start if one changed, and deploy-on-merge would then roll the change back. Put each schema change in a new `migrations/000N_description.sql`, written so it can run on a database that has data in it. Then add its checksum to `tests/released-migrations.sha384` (`sha384sum` format); the test `released_migrations_never_change` fails if a pinned migration is edited, removed or missing from the list.
 - **CSRF protection is the `cross_origin` middleware** (Sec-Fetch-Site / Origin), not tokens. Plain HTML forms must keep working without JavaScript.
+- **Two layouts, one forum.** Members choose cards or Classic (`members.layout`), and both are here to stay. Every feature works in both and shows the same information, and router tests that touch a page run over both. A theme owns colour; a layout owns structure.
 - **Desktop only.** The layout fills the browser window and has a 960 px minimum width. There is no phone layout, and none is wanted.
 - **maud 0.28:** `Html` is the markup type, and escaped-already text goes through `Html::from_already_escaped`.
 - **Delivery has two modes.** Instant (the default) delivers a post the moment it is sent. Batches (`settings.batched`) hold it until a delivery slot. Code that talks about delivery times must handle both: `Ctx::eta_label()` returns `None` in instant mode.

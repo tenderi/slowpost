@@ -1,10 +1,10 @@
-//! A throwaway forum for comparing the two layouts (docs/COMPARISON.md):
+//! A throwaway forum with Finnish sample threads, for trying things out:
 //!
-//!     cargo run --example compare -- <3|40> <cards|classic> [port]
+//!     cargo run --example sample -- <3|40> <cards|classic> [port]
 //!
 //! It makes a new temporary database each time, never opens an existing one,
-//! and sends no email. Every start gives the reader the same threads, so each
-//! person begins from the same place.
+//! and sends no email. The reader starts with 3 or 40 unread threads, the same
+//! ones every time.
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -87,7 +87,7 @@ const REPLIES: [&str; 8] = [
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let usage = "usage: cargo run --example compare -- <3|40> <cards|classic> [port]";
+    let usage = "usage: cargo run --example sample -- <3|40> <cards|classic> [port]";
     let args: Vec<String> = std::env::args().skip(1).collect();
     let unread = match args.first().map(String::as_str) {
         Some("3") => 3,
@@ -121,9 +121,9 @@ async fn main() -> anyhow::Result<()> {
 
     auth::request_login(&app, &reader.email, app.now()).await?;
     println!("{unread} unread threads, layout: {layout}");
-    println!("Open this once, before the reader sits down:");
+    println!("Open this link to sign in:");
     println!("  {}", login_link(&mail)?);
-    println!("Stop with Ctrl-C. Start again for the next reader.");
+    println!("Stop with Ctrl-C. Start again for a fresh forum.");
     let listener = tokio::net::TcpListener::bind(&app.cfg.listen).await?;
     tokio::spawn(slowpost::scheduler::run(app.clone()));
     let router = slowpost::web::router(app);

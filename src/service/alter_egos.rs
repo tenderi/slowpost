@@ -12,7 +12,7 @@
 
 use super::members::{self, Member};
 use super::moderation::{self, Target, action};
-use super::{App, Result, auth, forbidden, invalid, sha256_hex};
+use super::{App, AppError, Result, auth, forbidden, invalid, sha256_hex};
 use crate::db::ts;
 use chrono::{DateTime, Duration, Utc};
 
@@ -35,7 +35,10 @@ pub async fn grant(app: &App, admin: &Member, member_id: i64) -> Result<()> {
     let now = app.now();
     let mut tx = app.db.begin().await?;
     let added = sqlx::query(
-        "INSERT INTO alter_egos (member_id, admin_id, created_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO alter_egos (member_id, admin_id, created_at)
+         SELECT m.id, a.id, ?3 FROM members m, members a
+         WHERE m.id = ?1 AND m.status = 'active'
+           AND a.id = ?2 AND a.status = 'active' AND a.role = 'admin'
          ON CONFLICT (member_id, admin_id) DO UPDATE SET created_at = ?3, ended_at = NULL
          WHERE ended_at IS NOT NULL",
     )
@@ -151,20 +154,33 @@ pub async fn act_as(
         return forbidden("You're not signed in.");
     };
     let person = s.person();
-    let Some(ego) = available(app, person)
-        .await?
-        .into_iter()
-        .find(|m| m.id == admin_id)
-    else {
-        return forbidden("You can't use that account.");
+    let ego = match members::get(app, admin_id).await {
+        Err(AppError::NotFound) => return forbidden("You can't use that account."),
+        r => r?,
     };
+    // The write is the check. The right could end between a check made before
+    // the transaction and the write, and what ended it would have found no
+    // admin mode to clear.
     let mut tx = app.db.begin().await?;
-    sqlx::query("UPDATE sessions SET acting_as = ?, acting_until = ? WHERE id_hash = ?")
-        .bind(ego.id)
-        .bind(ts(now + ACTING_TTL))
-        .bind(sha256_hex(raw_session))
-        .execute(&mut *tx)
-        .await?;
+    let switched = sqlx::query(
+        "UPDATE sessions SET acting_as = ?1, acting_until = ?2
+         WHERE id_hash = ?3 AND expires_at > ?4
+           AND EXISTS (SELECT 1 FROM alter_egos e
+                       JOIN members m ON m.id = e.member_id
+                       JOIN members a ON a.id = e.admin_id
+                       WHERE e.member_id = sessions.member_id AND e.admin_id = ?1
+                         AND e.ended_at IS NULL AND m.status = 'active'
+                         AND a.status = 'active' AND a.role = 'admin')",
+    )
+    .bind(ego.id)
+    .bind(ts(now + ACTING_TTL))
+    .bind(sha256_hex(raw_session))
+    .bind(ts(now))
+    .execute(&mut *tx)
+    .await?;
+    if switched.rows_affected() != 1 {
+        return forbidden("You can't use that account.");
+    }
     let who = Target {
         member: Some(person.id),
         ..Default::default()

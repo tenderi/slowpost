@@ -3393,6 +3393,61 @@ async fn admin_mode_that_was_ended_never_comes_back_by_itself() {
     assert_eq!(s.unwrap().id, admin.id);
 }
 
+/// The write that starts admin mode is also its only check of the right to it,
+/// so these refusals hold however closely the right's end precedes the switch.
+#[tokio::test]
+async fn a_refused_switch_leaves_no_trace() {
+    use slowpost::service::{alter_egos, members};
+    let h = h().await;
+    let (admin, inka, c) = linked(&h).await;
+    let other = h.join(None, "Other", "admin").await;
+    let refused = async |why: &str| {
+        let r = start_admin_mode(&h, &admin, &c).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{why}");
+        let acting: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sessions WHERE acting_as IS NOT NULL")
+                .fetch_one(&h.app.db)
+                .await
+                .unwrap();
+        let logged: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM mod_log WHERE action = 'ego_use'")
+                .fetch_one(&h.app.db)
+                .await
+                .unwrap();
+        assert_eq!((acting, logged), (0, 0), "{why}");
+    };
+
+    alter_egos::revoke(&h.app, &other, inka.id, admin.id)
+        .await
+        .unwrap();
+    refused("link ended").await;
+    alter_egos::grant(&h.app, &admin, inka.id).await.unwrap();
+    let s = auth::session(&h.app, &c, h.now()).await.unwrap();
+    assert_eq!(s.unwrap().id, inka.id);
+
+    let set_role = async |role| members::set_role(&h.app, &other, admin.id, role).await;
+    set_role("member").await.unwrap();
+    refused("no longer an admin").await;
+    // Nor can someone who has just lost the role link anyone to the account.
+    let bob = h.join(None, "Bob", "member").await;
+    alter_egos::grant(&h.app, &admin, bob.id).await.unwrap();
+    assert_eq!(alter_egos::links(&h.app).await.unwrap().len(), 1);
+    set_role("admin").await.unwrap();
+
+    members::set_status(&h.app, &other, admin.id, "suspended")
+        .await
+        .unwrap();
+    refused("account suspended").await;
+    members::set_status(&h.app, &other, admin.id, "active")
+        .await
+        .unwrap();
+
+    let r = send(&h, form("/admin-mode/9999", Some(&c), "")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = start_admin_mode(&h, &admin, &c).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+}
+
 #[tokio::test]
 async fn only_admins_and_the_member_can_see_a_link() {
     let h = h().await;

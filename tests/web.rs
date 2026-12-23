@@ -4491,6 +4491,15 @@ async fn a_forum_without_mail_is_not_all_fine() {
     );
     let r = health::report(&h.app, h.now()).await.unwrap();
     assert!(r.mail.is_none() && r.states().contains(&State::Check));
-    let p = send(&h, get("/admin/health", Some(&c))).await.body;
-    assert!(p.contains("Something needs a look."));
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let p = send(&h, get("/admin/health", Some(&c))).await.body;
+        assert!(p.contains("Something needs a look."), "{layout}");
+        let row = health_row(&p, "Outgoing email");
+        assert!(row.contains("class=\"state bad\""), "{layout}: {row}");
+    }
 }

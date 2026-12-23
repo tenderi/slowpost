@@ -3,6 +3,7 @@
 //! except sign-in needs a session: nothing is visible to the outside world.
 
 mod admin;
+mod alter_egos;
 mod auth;
 mod forum;
 mod layout;
@@ -52,6 +53,7 @@ pub fn router(app: App) -> Router {
         .merge(forum::routes())
         .merge(people::routes())
         .merge(admin::routes())
+        .merge(alter_egos::routes())
         .merge(passkeys::routes())
         .merge(themes::routes())
         .fallback(not_found)
@@ -94,10 +96,23 @@ impl FromRequestParts<App> for Viewer {
             None => None,
         };
         match session {
+            // The form was drawn for the other account; see `layout::as_me`.
+            Some(m) if parts.method == Method::POST && drawn_for_another(&parts.uri, &m) => {
+                Err(WebError(AppError::Forbidden(SWITCHED.into())).into_response())
+            }
             Some(m) => Ok(Viewer(m)),
             None => Err(Redirect::to("/login").into_response()),
         }
     }
+}
+
+/// Shown when a form was opened under one account and sent under another.
+pub const SWITCHED: &str = "You've switched accounts since you opened that page, so nothing was saved. Go back, reload the page and try again.";
+
+/// Whether the URL names (`?as=<id>`) a member other than `me`.
+fn drawn_for_another(uri: &axum::http::Uri, me: &Member) -> bool {
+    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .any(|(k, v)| k == "as" && v != me.id.to_string())
 }
 
 /// A signed-in admin.
@@ -127,12 +142,16 @@ async fn language(
         .await
         .map(|s| s.language)
         .unwrap_or_default();
-    let member = match cookie_value(req.headers(), COOKIE) {
-        Some(raw) => auth_svc::session(&app, &raw, app.now())
+    let session = match cookie_value(req.headers(), COOKIE) {
+        Some(raw) => auth_svc::session_state(&app, &raw, app.now())
             .await
             .ok()
             .flatten(),
         None => None,
+    };
+    let (member, behind) = match session {
+        Some(s) => (Some(s.me), s.behind),
+        None => (None, None),
     };
     let mine = member
         .as_ref()
@@ -141,6 +160,8 @@ async fn language(
     let path = req.uri().path();
     let theme = if path.starts_with("/static/") || path.starts_with("/theme/") {
         None
+    } else if behind.is_some() {
+        Some(crate::service::themes::admin_mode_href())
     } else {
         crate::service::themes::stylesheet_href(&app, member.as_ref())
             .await
@@ -152,7 +173,8 @@ async fn language(
     let chosen =
         cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
     let lang = mine.or(chosen).unwrap_or(forum);
-    layout::theme_scope(theme, crate::i18n::scope(lang, forum, next.run(req))).await
+    let page = crate::i18n::scope(lang, forum, next.run(req));
+    layout::page_scope(theme, behind.map(|m| m.display_name), page).await
 }
 
 #[derive(serde::Deserialize)]

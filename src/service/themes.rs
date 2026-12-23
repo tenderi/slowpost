@@ -46,6 +46,13 @@ pub const PRESETS: [Preset; 5] = [
     },
 ];
 
+/// The look of admin mode (see `alter_egos`). Not a preset: no key names it,
+/// so it can't be chosen, copied or made the forum's default, and `check`
+/// refuses its colours. The band across the top of the page is in `app.css`.
+pub const ADMIN_MODE: &str = include_str!("../../themes/admin-mode.theme");
+/// Its name in stylesheet URLs. `parse_key` doesn't know it.
+const ADMIN_KEY: &str = "admin";
+
 /// Where a new theme starts when it isn't copied from another one.
 pub const STARTER: &str = "\
 # Lines starting with # are comments. Leave out anything you don't change.
@@ -163,8 +170,16 @@ fn check(name: &str, source: &str) -> Result<String> {
     if name.is_empty() || name.chars().count() > MAX_NAME {
         return invalid("A theme needs a name of at most 60 characters.");
     }
-    if theme::parse(source).is_err() {
+    let Ok(parsed) = theme::parse(source) else {
         return invalid("The theme has mistakes. Fix them and try again.");
+    };
+    if theme::parse(ADMIN_MODE).is_ok_and(|a| {
+        parsed
+            .palettes()
+            .iter()
+            .any(|(_, colours)| **colours == a.light)
+    }) {
+        return invalid("Those colours are reserved for admin mode.");
     }
     if usable(source).is_none() {
         return invalid("Some text in this theme would be too hard to read.");
@@ -323,6 +338,19 @@ pub async fn resolve(app: &App, me: Option<&Member>) -> Result<Option<(String, S
     Ok(None)
 }
 
+/// The stylesheet of admin mode, whatever the account's own theme is.
+pub fn admin_mode_href() -> String {
+    format!("/theme/{ADMIN_KEY}-{}.css", hash(ADMIN_MODE))
+}
+
+/// Admin mode's CSS and hash, if `key` is its key.
+pub fn admin_mode_css(key: &str) -> Option<(String, String)> {
+    (key == ADMIN_KEY)
+        .then(|| usable(ADMIN_MODE))
+        .flatten()
+        .map(|t| (theme::css(&t), hash(ADMIN_MODE)))
+}
+
 /// The URL of the stylesheet a page should link, if any.
 pub async fn stylesheet_href(app: &App, me: Option<&Member>) -> Result<Option<String>> {
     Ok(resolve(app, me)
@@ -378,6 +406,9 @@ mod tests {
             assert!(low.is_empty(), "{}: {low:?}", p.slug);
         }
         assert!(usable(STARTER).is_some());
+        let admin = theme::parse(ADMIN_MODE).unwrap();
+        assert_eq!(theme::contrast_problems(&admin), []);
+        assert_eq!(parse_key(ADMIN_KEY), None);
         // Paper is the built-in look.
         assert_eq!(
             theme::css(&theme::parse(PRESETS[0].source).unwrap()),

@@ -37,21 +37,29 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   // The buttons are named "action", which hides form.action: use the attribute.
   const target = () => form.getAttribute("action");
   let dirty = false;
+  // A failure stays on screen until a save works.
+  const notSaved = () => {
+    dirty = true;
+    if (saved) { saved.textContent = saved.dataset.failed; saved.classList.add("failed"); }
+  };
   const autosave = debounce(async () => {
     if (!dirty || form.dataset.autosave !== "on") return;
     dirty = false;
     try {
       const r = await fetch(target(), { method: "POST", body: formData(form, "autosave"), credentials: "same-origin" });
+      // Refused, or sent to the sign-in page: nothing was saved.
+      if (!r.ok || r.redirected) { notSaved(); return; }
       const next = r.headers.get("x-edit-url");
       if (next) { form.setAttribute("action", next); history.replaceState(null, "", next); }
-      if (r.ok && saved) {
+      if (saved) {
+        saved.classList.remove("failed");
         const now = new Date();
         saved.textContent = (saved.dataset.label || "Draft saved {}").replace("{}", now.toTimeString().slice(0, 5));
       }
-    } catch (_) { dirty = true; }
+    } catch (_) { notSaved(); }
   }, 3000);
 
-  const onInput = () => { dirty = true; showPreview(); autosave(); if (saved) saved.textContent = ""; };
+  const onInput = () => { dirty = true; showPreview(); autosave(); if (saved && !saved.classList.contains("failed")) saved.textContent = ""; };
   body.addEventListener("input", onInput);
   const title = form.querySelector("input[name=title]");
   if (title) title.addEventListener("input", () => { dirty = true; autosave(); });
@@ -181,14 +189,28 @@ async function fetchQuote(post, reply, text) {
   }
 }
 
+// The selected text that is in this post, "" if none is. A selection can run
+// into the next post: only this one's part may be quoted under its author's
+// name.
+function selectedIn(post) {
+  const sel = window.getSelection();
+  const body = post.querySelector(".body");
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+  const range = sel.getRangeAt(0).cloneRange();
+  if (!range.intersectsNode(body)) return "";
+  if (!body.contains(range.startContainer)) range.setStart(body, 0);
+  if (!body.contains(range.endContainer)) range.setEnd(body, body.childNodes.length);
+  // The selection, unlike a range, gives the text with its line breaks.
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return sel.toString().trim();
+}
+
 // False when there is no reply box to add to.
 function quotePost(post) {
   const reply = document.querySelector("#reply textarea[name=body]");
   if (!post || !reply) return false;
-  const sel = window.getSelection();
-  const text = sel && !sel.isCollapsed && post.querySelector(".body").contains(sel.anchorNode)
-    ? sel.toString().trim() : "";
-  fetchQuote(post, reply, text);
+  fetchQuote(post, reply, selectedIn(post));
   return true;
 }
 

@@ -317,6 +317,10 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         .await?;
     let mut tx = app.db.begin().await?;
     apply_status(&mut tx, app.now(), me.id, "removed").await?;
+    sqlx::query("DELETE FROM undeliverable WHERE email = ?")
+        .bind(&me.email)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

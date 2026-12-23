@@ -173,6 +173,7 @@ mod tests {
             smtp_password: "p".into(),
             security,
             incoming: None,
+            bounce_secret: None,
         }
     }
 

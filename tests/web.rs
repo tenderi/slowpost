@@ -4061,6 +4061,196 @@ async fn leaving_and_erasing_clears_the_signature() {
     assert!(h.reload(&anna).await.signature.is_empty());
 }
 
+fn ses(path: &str, body: &str) -> Request<Body> {
+    // As Amazon SNS sends it: no cookie, no origin, JSON called plain text.
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "text/plain; charset=UTF-8")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn ses_message(message: &str) -> String {
+    let text = message.replace('"', "\\\"");
+    format!("{{\"Type\":\"Notification\",\"Message\":\"{text}\"}}")
+}
+
+fn bounced(email: &str) -> String {
+    ses_message(&format!(
+        "{{\"notificationType\":\"Bounce\",\"bounce\":{{\"bounceType\":\"Permanent\",\"bouncedRecipients\":[{{\"emailAddress\":\"{email}\",\"diagnosticCode\":\"smtp; 550 no such user\"}}]}}}}"
+    ))
+}
+
+#[tokio::test]
+async fn an_address_that_bounces_gets_only_the_mail_it_asks_for() {
+    use slowpost::service::prefs::{self, Mode};
+    use slowpost::service::{digest, undeliverable};
+    let h = h_mail().await;
+    let mut s = slowpost::service::settings::load(&h.app).await.unwrap();
+    s.batched = false;
+    slowpost::service::settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let (ca, c) = (sign_in(&h, &admin).await, sign_in(&h, &anna).await);
+    let board = h.board(&admin, "General").await;
+    let new = async |title: &str| {
+        let t = posts::new_thread(&h.app, &admin, board.id, title, "Hi", true, h.now())
+            .await
+            .unwrap()
+            .0;
+        h.deliver().await;
+        t
+    };
+    let t = new("One").await;
+    prefs::set(&h.app, &anna, t.id, Mode::Followed)
+        .await
+        .unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    auth::create_invite(&h.app, Some(&anna), "member", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    let hook = format!("/hooks/ses/{}", common::BOUNCE_SECRET);
+    // Upper case, as some mail servers give it back.
+    let report = bounced("ANNA@example.org");
+
+    // Only with the secret, and only what makes sense.
+    let r = send(&h, ses("/hooks/ses/wrong", &report)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(&h, ses(&hook, "x")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let r = send(&h, ses(&hook, &bounced("stranger@example.org"))).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(undeliverable::all(&h.app).await.unwrap().is_empty());
+    assert!(h.mail.take().is_empty());
+
+    // Told once, however often it's reported.
+    for _ in 0..2 {
+        let r = send(&h, ses(&hook, &report)).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    let told = h.mail.take();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].to, admin.email);
+    assert!(told[0].text.contains("Anna") && told[0].text.contains("550 no such user"));
+
+    // Nothing she didn't ask for; Pekka still gets his.
+    posts::reply_now(&h.app, &admin, t.id, "More", h.now())
+        .await
+        .unwrap();
+    h.deliver().await;
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
+    new("Two").await;
+    assert_eq!(digest::send_all(&h.app, h.now()).await.unwrap(), 1);
+    assert_eq!(h.mail.take()[0].to, pekka.email);
+    h.advance(chrono::Duration::hours(24 * 6 + 1));
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        0
+    );
+
+    // Both layouts tell her, and the admin sees it in the list.
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let page = send(&h, get("/", Some(&c))).await.body;
+        assert!(
+            page.contains("Email to anna@example.org comes back"),
+            "{layout}"
+        );
+        let page = send(&h, get("/admin/members", Some(&ca))).await.body;
+        assert!(page.contains("550 no such user"), "{layout}");
+        assert!(!page.contains("comes back, so"), "{layout}");
+    }
+    let r = send(&h, form("/profile/email/resume", Some(&c), "")).await;
+    assert!(r.location().starts_with("/profile?notice="));
+    assert!(
+        !send(&h, get("/", Some(&c)))
+            .await
+            .body
+            .contains("comes back")
+    );
+    assert_eq!(
+        auth::remind_unused_invites(&h.app, h.now()).await.unwrap(),
+        1
+    );
+    assert_eq!(digest::send_all(&h.app, h.now()).await.unwrap(), 1);
+
+    // The admin can start them again too, but members can't.
+    send(&h, ses(&hook, &report)).await;
+    let path = format!("/admin/members/{}/mail", anna.id);
+    let r = send(&h, form(&path, Some(&c), "")).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(undeliverable::all(&h.app).await.unwrap().len(), 1);
+    send(&h, form(&path, Some(&ca), "")).await;
+    assert!(undeliverable::all(&h.app).await.unwrap().is_empty());
+
+    // A sign-in link still goes out, and opening it proves the address works.
+    send(&h, ses(&hook, &report)).await;
+    h.advance(chrono::Duration::minutes(1));
+    sign_in(&h, &anna).await;
+    assert!(undeliverable::all(&h.app).await.unwrap().is_empty());
+
+    // A complaint outweighs a bounce, and signing in doesn't undo it.
+    send(&h, ses(&hook, &report)).await;
+    let spam = ses_message(
+        "{\"notificationType\":\"Complaint\",\"complaint\":{\"complainedRecipients\":[{\"emailAddress\":\"anna@example.org\"}]}}",
+    );
+    send(&h, ses(&hook, &spam)).await;
+    h.advance(chrono::Duration::minutes(1));
+    let c = sign_in(&h, &anna).await;
+    assert!(
+        send(&h, get("/", Some(&c)))
+            .await
+            .body
+            .contains("marked as spam")
+    );
+
+    // A new address starts afresh, and leaves nothing behind.
+    auth::request_email_change(&h.app, &anna, "anna@example.com", h.now())
+        .await
+        .unwrap();
+    let mail = h.mail.take().pop().unwrap();
+    let token = mail.text.split("/email/").nth(1).unwrap();
+    let token = token.split_whitespace().next().unwrap();
+    auth::confirm_email_change(&h.app, token, h.now())
+        .await
+        .unwrap();
+    assert!(undeliverable::all(&h.app).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_admin_confirms_the_bounce_reports() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let hook = format!("/hooks/ses/{}", common::BOUNCE_SECRET);
+    let ask =
+        |url: &str| format!("{{\"Type\":\"SubscriptionConfirmation\",\"SubscribeURL\":\"{url}\"}}");
+    let url = "https://sns.eu-north-1.amazonaws.com/?Action=ConfirmSubscription";
+    let r = send(&h, ses(&hook, &ask("https://example.org/"))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    send(&h, ses(&hook, &ask(url))).await;
+    let page = send(&h, get("/admin/members", Some(&c))).await.body;
+    assert!(page.contains(&format!("href=\"{url}\"")), "{page}");
+    // The first report shows that it worked.
+    send(&h, ses(&hook, &ses_message("hello"))).await;
+    let page = send(&h, get("/admin/members", Some(&c))).await.body;
+    assert!(!page.contains("amazonaws"));
+
+    // Without a secret in the config there is no such address.
+    let h = common::h().await;
+    let r = send(&h, ses("/hooks/ses/", "x")).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(&h, ses(&hook, "x")).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
 /// A spoiler shows on its page only when opened, and nowhere else at all.
 #[tokio::test]
 async fn spoilers_stay_hidden_everywhere_but_their_page() {

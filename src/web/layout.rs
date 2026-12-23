@@ -70,6 +70,23 @@ fn head(title: &str, site: &str, theme: Option<&str>) -> Html {
     }
 }
 
+/// On every page while the member's emails have stopped: they'd otherwise
+/// think the forum had gone quiet.
+pub fn mail_stopped(s: &crate::service::undeliverable::Stopped, me: &Member) -> Html {
+    html! {
+        div.errors.mail-stopped {
+            p {
+                @if s.complaint() { (tf("An email to {} was marked as spam, so digests, follow emails and reminders have stopped.", &[&me.email])) }
+                @else { (tf("Email to {} comes back, so digests, follow emails and reminders have stopped.", &[&me.email])) }
+            }
+            div.row {
+                form.inline method="post" action=(as_me("/profile/email/resume", me)) { button type="submit" { (t("Start them again")) } }
+                a href="/profile#email" { (t("Change address")) }
+            }
+        }
+    }
+}
+
 /// How many posts wait for the next delivery, from everyone.
 pub fn waiting_total(o: &crate::service::posts::Overview) -> String {
     match o.waiting_total {

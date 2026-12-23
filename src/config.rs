@@ -32,6 +32,8 @@ pub struct MailConfig {
     pub security: Security,
     /// Replies by email, read from an IMAP mailbox. None: email replies off.
     pub incoming: Option<IncomingConfig>,
+    /// Amazon SES reports bounces to `/hooks/ses/<this>`. None: it can't.
+    pub bounce_secret: Option<String>,
 }
 
 /// The mailbox that receives replies. Its address must accept plus
@@ -82,6 +84,8 @@ struct MailFile {
     #[serde(default = "default_security")]
     security: Security,
     incoming: Option<IncomingFile>,
+    #[serde(default)]
+    bounce_secret: String,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +119,18 @@ fn default_security() -> Security {
     Security::Starttls
 }
 
+/// It is part of an address, and all that keeps strangers from stopping
+/// members' mail, so it has to be long and plain.
+fn bounce_secret(s: String) -> anyhow::Result<Option<String>> {
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if s.len() < 32 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bail!("mail.bounce_secret needs at least 32 letters and digits: openssl rand -hex 32");
+    }
+    Ok(Some(s))
+}
+
 impl Config {
     /// Reads `path`. A relative `data_dir` is taken from the file's folder, and
     /// so is the default (the folder itself). `SLOWPOST_SMTP_PASSWORD`, when
@@ -126,8 +142,14 @@ impl Config {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        Self::parse(&text, base, std::env::var("SLOWPOST_SMTP_PASSWORD").ok())
-            .with_context(|| format!("in {}", path.display()))
+        let mut cfg = Self::parse(&text, base, std::env::var("SLOWPOST_SMTP_PASSWORD").ok())
+            .with_context(|| format!("in {}", path.display()))?;
+        if let (Some(m), Ok(s)) = (&mut cfg.mail, std::env::var("SLOWPOST_BOUNCE_SECRET"))
+            && !s.is_empty()
+        {
+            m.bounce_secret = bounce_secret(s)?;
+        }
+        Ok(cfg)
     }
 
     pub fn parse(text: &str, base: &Path, password_env: Option<String>) -> anyhow::Result<Config> {
@@ -191,6 +213,7 @@ impl Config {
                 };
                 Some(MailConfig {
                     incoming,
+                    bounce_secret: bounce_secret(m.bounce_secret)?,
                     smtp_port: m.smtp_port.unwrap_or(match m.security {
                         Security::Tls => 465,
                         Security::Starttls => 587,
@@ -323,6 +346,21 @@ mod tests {
         assert!(Config::parse_with(&plus, Path::new("/x"), None, None).is_err());
         let c = Config::parse_with(base, Path::new("/x"), None, None).unwrap();
         assert!(c.mail.unwrap().incoming.is_none());
+    }
+
+    #[test]
+    fn bounce_secrets_are_long_and_plain() {
+        let secret = |s: &str| {
+            let text = format!(
+                "base_url = \"https://f.example\"\n[mail]\nfrom = \"f@example.org\"\nsmtp_host = \"s\"\nbounce_secret = \"{s}\"\n"
+            );
+            Config::parse(&text, Path::new("/x"), None).map(|c| c.mail.unwrap().bounce_secret)
+        };
+        let good = "0123456789abcdef0123456789abcdef";
+        assert_eq!(secret(good).unwrap().as_deref(), Some(good));
+        assert_eq!(secret("").unwrap(), None);
+        assert!(secret("short").is_err());
+        assert!(secret(&good.replace('0', "/")).is_err());
     }
 
     #[test]

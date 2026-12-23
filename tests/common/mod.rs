@@ -13,6 +13,8 @@ use slowpost::service::members::{self, Member};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+pub const BOUNCE_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
 pub struct H {
     pub app: App,
     pub mail: Arc<FakeMailer>,
@@ -52,6 +54,7 @@ pub async fn h_mail() -> H {
             smtp_username: String::new(),
             smtp_password: String::new(),
             security: slowpost::config::Security::Tls,
+            bounce_secret: Some(BOUNCE_SECRET.into()),
             incoming: Some(slowpost::config::IncomingConfig {
                 address: "forum@example.org".into(),
                 imap_host: "imap.example.org".into(),

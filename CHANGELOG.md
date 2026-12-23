@@ -6,6 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
+- Admin powers only when needed: an admin can let an ordinary member act as their admin account. The member switches to it from the profile and back; meanwhile the pages turn red and white and posts carry the admin account's name. Only admins can see who is behind it, and every switch is in the admin log. Adds migration 0008.
 - A text size in the profile: Normal, Large or Larger. It makes posts, thread notes, the writing box and its preview bigger, code and footnotes included, while the columns keep their widths, which the browser's zoom doesn't.
 - A day before an unused invite expires, the member who made it gets one email saying so, so they can nudge the person while the link still works or make a new invite. Several invites lapsing together make one email. Invites made on the command line aren't reminded.
 - Releases carry a `SHA256SUMS` file and a signed build attestation, so operators can check that an archive is intact and was built by the project's release workflow (`gh attestation verify`). The deployment guide shows how.
@@ -14,6 +15,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - New says roughly how long the unread posts take to read ("About 3 minutes of reading."), so you can decide whether to read now or later.
 - A print view for every thread ("Print view" under the title): the whole conversation in one column, with full dates and no buttons, for paper or a PDF. Opening it doesn't mark anything read.
 - A private bookmark. "Bookmark here" under any post marks where you stopped; New then offers "Continue from your bookmark", and the thread shows "You stopped here" at that post. Each member has one, and moving it replaces the old one. It doesn't change what counts as read or what goes into your emails. Adds migration 0005.
+
+### Changed
+
+- The classic layout takes every colour from your theme. Its own green table headings and tinted rows are gone; `headings = bars` and `rows = stripes` in a theme bring them back in that theme's colours. With a dark theme on a light device, or the reverse, titles on every other row were unreadable. A theme's menu style now works in the classic layout too.
 
 ## 0.2.0 (2026-12-22)
 

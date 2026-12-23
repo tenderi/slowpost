@@ -1479,6 +1479,12 @@ pub static TABLE: &[(&str, &str)] = &[
         "Their emails have started again.",
         "Jäsenelle lähetetään taas sähköpostia.",
     ),
+    ("Spoiler", "Spoileri"),
+    ("Read it on the forum", "Lue se foorumilla"),
+    (
+        "To hide a spoiler, write :::spoiler and a title on one line, and ::: on the line after it.",
+        "Piilota juonipaljastus kirjoittamalla riville :::spoiler ja otsikko, ja tekstin jälkeen omalle rivilleen :::",
+    ),
     ("Health", "Kunto"),
     ("Admin: health", "Ylläpito: kunto"),
     ("Fine", "Kunnossa"),

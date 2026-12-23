@@ -950,11 +950,7 @@ pub async fn unread_through(app: &App, me: &Member, cutoff: i64) -> Result<Vec<U
             new_posts: new.len() as i64,
             words: new
                 .iter()
-                .map(|v| {
-                    crate::domain::markdown::plain_text(&v.post.body_md)
-                        .split_whitespace()
-                        .count()
-                })
+                .map(|v| crate::domain::markdown::word_count(&v.post.body_md))
                 .sum(),
             last_unread_seq,
             authors,

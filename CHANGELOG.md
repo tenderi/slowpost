@@ -7,6 +7,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Added
 
 - Admin → Health shows how the forum's machinery is doing: background work, email in and out, disk space, and how old the newest backups are. What can't be checked says "Unknown". To see the backups' age, set up the small hourly job in the deployment guide. Adds migration 0011.
+- Spoilers in posts: write `:::spoiler The ending` on a line of its own, then the text, then `:::`. Readers see "Spoiler: The ending" and open it if they want to. The hidden text stays out of Home, search results and emails, which link to the post instead, and a quotation of it is a spoiler too. (`:::spoileri` works as well.)
 - When email to a member comes back for good, or they mark it as spam, the forum stops sending them digests, follow emails and reminders. Admins get an email and see it under Admin → Members. The member sees a note on every page, where they can start the emails again or change their address. Sign-in links still go out. It needs Amazon SES and a few steps in the deployment guide. Adds migration 0010.
 - Signatures: up to three lines of plain text under your posts, set in your profile. Changing it changes it under earlier posts too, and it stays out of quotes and emails. Adds migration 0009.
 - Threads show how many posts each author has written, and the author's name leads to the members page.

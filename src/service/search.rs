@@ -2,6 +2,8 @@
 
 use super::members::Member;
 use super::{App, Result};
+use crate::domain::markdown;
+use crate::i18n::t;
 
 pub const PAGE: i64 = 20;
 
@@ -15,6 +17,9 @@ pub struct Hit {
     pub delivered_at: String,
     /// Plain text with \x02 … \x03 around the matched words.
     pub snippet: String,
+    /// The whole text of a post that may have a spoiler in it, which the
+    /// snippet would show. Taken out again by `posts`.
+    pub may_hide: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -35,6 +40,43 @@ pub fn fts_query(q: &str) -> Option<String> {
         .map(|t| format!("\"{}\"*", t.to_lowercase()))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// A snippet of a post with spoilers, from the text outside them: around the
+/// first matching word, or the beginning when the match is in a spoiler.
+fn visible_snippet(text: &str, q: &str) -> String {
+    let terms: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .take(12)
+        .map(str::to_lowercase)
+        .collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let matches = |w: &str| {
+        let w = w.to_lowercase();
+        w.split(|c: char| !c.is_alphanumeric())
+            .any(|part| terms.iter().any(|t| part.starts_with(t.as_str())))
+    };
+    let first = words.iter().position(|w| matches(w)).unwrap_or(0);
+    let from = first.saturating_sub(10);
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    for (i, w) in words[from..].iter().take(24).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if matches(w) {
+            out.push_str(&format!("\u{2}{w}\u{3}"));
+        } else {
+            out.push_str(w);
+        }
+    }
+    if words.len() > from + 24 {
+        out.push('…');
+    }
+    out
 }
 
 fn like_pattern(q: &str) -> String {
@@ -64,7 +106,8 @@ impl Filters {
 macro_rules! hit_cols {
     () => {
         "SELECT p.id AS post_id, p.thread_id, t.title AS thread_title, b.name AS board_name,
-                m.display_name AS author_name, p.delivered_at, "
+                m.display_name AS author_name, p.delivered_at,
+                CASE WHEN instr(p.body_md, ':::') THEN p.body_md END AS may_hide, "
     };
 }
 macro_rules! hit_from {
@@ -140,6 +183,15 @@ pub async fn posts(
     };
     let more = hits.len() as i64 > PAGE;
     hits.truncate(PAGE as usize);
+    for h in &mut hits {
+        if let Some(visible) = h
+            .may_hide
+            .take()
+            .and_then(|md| markdown::without_spoilers(&md, t("Spoiler")))
+        {
+            h.snippet = visible_snippet(&visible, q);
+        }
+    }
     Ok((hits, more))
 }
 

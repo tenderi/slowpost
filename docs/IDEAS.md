@@ -80,13 +80,9 @@ days, L a week or more, or a new dependency.
 - **12. Footnotes in Markdown.** Long-form writing benefits from them.
   *Built (December 2026),* with ids unique per post and plain markers in
   email.
-- **13. Spoiler blocks.** Hidden until clicked, for book, film and game threads.
-  *Changed in review:* raw HTML is shown as text, so it needs its own
-  Markdown syntax, rendered as `<details>` on the web (no JavaScript). Email
-  is the hard part: the digest's text part carries the raw Markdown, so
-  every email must replace the hidden passage with a labelled link to the
-  post. Test that the passage is in neither part of digest or follow mail.
-  *Size M.*
+- **13. Spoiler blocks.** Hidden until opened, for book, film and game
+  threads. *Built (December 2026)* as `:::spoiler`; emails link to the post
+  instead of showing it.
 - **14. Post templates per board.** A board can offer a starting text, such as
   "Book: / Author: / Thoughts:" for a reading board. *Size S.*
 ## Conversation shape

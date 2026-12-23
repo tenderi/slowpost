@@ -1418,4 +1418,9 @@ pub static TABLE: &[(&str, &str)] = &[
         "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
         "Olet vaihtanut tunnusta sivun avaamisen jälkeen. Vaihda toisessa välilehdessä takaisin tunnukseen, joka kirjoitti tämän, ja tallenna sitten.",
     ),
+    ("{} wrote:", "{} kirjoitti:"),
+    (
+        "Couldn't get the quote. Your reply is as you left it.",
+        "Lainausta ei saatu haettua. Vastauksesi on ennallaan.",
+    ),
 ];

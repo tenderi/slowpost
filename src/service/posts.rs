@@ -709,6 +709,22 @@ pub async fn thread_for_print(
     Ok((thread, board, posts))
 }
 
+/// A post to quote: delivered, in a thread `me` may read. Marks nothing read.
+pub async fn quotable(app: &App, me: &Member, post_id: i64) -> Result<PostView> {
+    let v: PostView = sqlx::query_as(concat!(
+        view_select!(),
+        " WHERE p.id = ? AND p.status = 'delivered'"
+    ))
+    .bind(post_id)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if !get_thread(app, v.post.thread_id).await?.visible_to(me) {
+        return Err(AppError::NotFound);
+    }
+    Ok(v)
+}
+
 pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<ThreadPage> {
     let thread = get_thread(app, thread_id).await?;
     if !thread.visible_to(me) {

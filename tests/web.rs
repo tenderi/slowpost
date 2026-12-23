@@ -4060,3 +4060,120 @@ async fn leaving_and_erasing_clears_the_signature() {
         .unwrap();
     assert!(h.reload(&anna).await.signature.is_empty());
 }
+
+/// A spoiler shows on its page only when opened, and nowhere else at all.
+#[tokio::test]
+async fn spoilers_stay_hidden_everywhere_but_their_page() {
+    use slowpost::service::digest;
+    use slowpost::service::prefs::{self, Mode};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let c = sign_in(&h, &anna).await;
+    let board = h.board(&admin, "Books").await;
+    let text = "Finished it.\n\n:::spoiler The ending\nThe butler did it[^h].\n:::\n\nYou?\n\n[^h]: With a candlestick.\n";
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "A mystery", "Go", true, h.now())
+        .await
+        .unwrap();
+    h.deliver().await;
+    prefs::set(&h.app, &pekka, t.id, Mode::Followed)
+        .await
+        .unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    h.mail.take();
+    let (p, _) = posts::reply_now(&h.app, &admin, t.id, text, h.now())
+        .await
+        .unwrap();
+    h.deliver().await;
+    let hidden = |what: &str, s: &str| {
+        for secret in ["butler", "candlestick"] {
+            assert!(!s.contains(secret), "{what}: {s}");
+        }
+    };
+
+    // Emails say that there is one, and where.
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 1);
+    digest::send_all(&h.app, h.now()).await.unwrap();
+    let mails = h.mail.take();
+    assert!(mails.iter().any(|m| m.to == anna.email));
+    for m in mails.iter().filter(|m| m.text.contains("You?")) {
+        let html = m.html.as_deref().unwrap();
+        let link = format!("http://forum.test/t/{}#p-{}", t.id, p.id);
+        for part in [m.text.as_str(), html] {
+            hidden("email", part);
+            assert!(part.contains("Spoiler: The ending. "), "{part}");
+            assert!(part.contains(&link), "{part}");
+        }
+    }
+
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ? WHERE id = ?")
+            .bind(layout)
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM read_marks WHERE member_id = ?")
+            .bind(anna.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO read_marks (member_id, thread_id, last_read_seq) VALUES (?, ?, 1)",
+        )
+        .bind(anna.id)
+        .bind(t.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+        for path in [
+            "/".to_string(),
+            "/boards".to_string(),
+            format!("/b/{}", board.slug),
+            "/search?q=butler".to_string(),
+            format!("/search?q=&author={}", admin.id),
+        ] {
+            let page = send(&h, get(&path, Some(&c))).await.body;
+            // The search box repeats the word that was typed.
+            let page = page
+                .replace("q=butler", "")
+                .replace("\"butler\"", "")
+                .replace("Search: butler", "");
+            hidden(&format!("{layout} {path}"), &page);
+            if path == "/" || path.starts_with("/search") {
+                assert!(
+                    page.contains("[Spoiler: The ending]"),
+                    "{layout} {path}: {page}"
+                );
+            }
+        }
+        for path in [format!("/t/{}/print", t.id), format!("/t/{}", t.id)] {
+            let page = send(&h, get(&path, Some(&c))).await.body;
+            let from = page.find("<details class=\"spoiler\">").expect("a spoiler");
+            let to = from + page[from..].find("</details>").unwrap();
+            assert!(page[from..to].contains("The butler did it"), "{layout}");
+            assert!(page[from..to].contains("candlestick"), "{layout}");
+            hidden(&path, &page[..from]);
+            hidden(&path, &page[to..]);
+        }
+    }
+
+    // A quotation of it, or of a part, still hides it.
+    let path = format!("/p/{}/quote", p.id);
+    let whole = send(&h, get(&path, Some(&c))).await.body;
+    let part = format!("text={}&spoiler={}", enc("butler"), enc("The ending"));
+    let part = send(&h, form(&path, Some(&c), &part)).await.body;
+    assert!(
+        part.contains("> :::spoiler The ending\n> butler\n> :::"),
+        "{part}"
+    );
+    for q in [whole, part] {
+        let shown = send(&h, multipart("/preview", &c, &[("body", &q)], None))
+            .await
+            .body;
+        let from = shown.find("<details").expect("a spoiler");
+        hidden("quote", &shown[..from]);
+        assert!(shown[from..].contains("butler"));
+    }
+}

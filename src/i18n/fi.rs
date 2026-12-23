@@ -1433,4 +1433,10 @@ pub static TABLE: &[(&str, &str)] = &[
         "Allekirjoituksessa saa olla enintään {} merkkiä ja 3 riviä.",
     ),
     ("1 post", "1 viesti"),
+    ("Spoiler", "Spoileri"),
+    ("Read it on the forum", "Lue se foorumilla"),
+    (
+        "To hide a spoiler, write :::spoiler and a title on one line, and ::: on the line after it.",
+        "Piilota juonipaljastus kirjoittamalla riville :::spoiler ja otsikko, ja tekstin jälkeen omalle rivilleen :::",
+    ),
 ];

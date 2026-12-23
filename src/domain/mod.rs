@@ -5,6 +5,7 @@ pub mod markdown;
 pub mod reading;
 pub mod reply;
 pub mod schedule;
+pub mod spoiler;
 pub mod text;
 pub mod theme;
 pub mod webauthn;

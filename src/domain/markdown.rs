@@ -3,6 +3,7 @@
 //! Images may only point at this forum's own uploads: a post can't make a
 //! reader's browser fetch anything from elsewhere.
 
+use super::spoiler;
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use std::sync::LazyLock;
 
@@ -14,13 +15,38 @@ type Label = unicase::UniCase<String>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
     /// A forum page: images show as thumbnails linking to the full image.
-    Web,
+    /// `spoiler` is the word on a closed spoiler.
+    Web { spoiler: &'a str },
     /// An email: links become absolute, and images become links (a mail
-    /// client can't pass the login check to load them).
-    Email { base_url: &'a str },
+    /// client can't pass the login check to load them). Spoilers are left
+    /// out: nothing in an email can be opened later.
+    Email {
+        base_url: &'a str,
+        spoiler: Hidden<'a>,
+    },
 }
 
-fn options() -> Options {
+/// What an email says in place of a spoiler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hidden<'a> {
+    /// The word "Spoiler".
+    pub label: &'a str,
+    /// "Read it on the forum".
+    pub read: &'a str,
+    /// Where it can be read.
+    pub url: &'a str,
+}
+
+/// "Spoiler: The ending", or the word alone.
+fn spoiler_label(word: &str, title: &str) -> String {
+    if title.is_empty() {
+        word.to_string()
+    } else {
+        format!("{word}: {title}")
+    }
+}
+
+pub(super) fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -112,7 +138,10 @@ const MAX_NESTING: usize = 20;
 /// The footnotes a text shows, in number order: those its body refers to,
 /// in order of first use, then those their notes refer to, each once. A
 /// note nothing reaches is left out, with whatever only it refers to.
-fn reachable(from_body: Vec<Label>, refs_in_note: impl Fn(&Label) -> Vec<Label>) -> Vec<Label> {
+pub(super) fn reachable(
+    from_body: Vec<Label>,
+    refs_in_note: impl Fn(&Label) -> Vec<Label>,
+) -> Vec<Label> {
     let mut numbers: Vec<Label> = Vec::new();
     for l in from_body {
         if !numbers.contains(&l) {
@@ -133,8 +162,14 @@ fn reachable(from_body: Vec<Label>, refs_in_note: impl Fn(&Label) -> Vec<Label>)
 
 /// Rewrites the event stream: raw HTML becomes text, images become our own
 /// markup (or text, if they point anywhere but an upload), nesting stops at
-/// `MAX_NESTING`, and footnotes are numbered and gathered at the end.
-fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>> {
+/// `MAX_NESTING`, and footnotes are numbered and gathered at the end. Where
+/// `md` has a spoiler's placeholder, its HTML from `spoilers` goes in.
+fn transform<'a>(
+    md: &'a str,
+    target: Target<'_>,
+    scope: &str,
+    spoilers: &[String],
+) -> Vec<Event<'a>> {
     let mut main = Vec::new();
     // Each definition's events by label, references inside them untouched.
     // Labels match without regard to case, as the parser matches them.
@@ -178,7 +213,12 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
             Event::Start(Tag::Image { dest_url, .. }) => {
                 image = Some((dest_url.to_string(), String::new()));
             }
-            Event::Html(h) | Event::InlineHtml(h) => out.push(Event::Text(h)),
+            Event::Html(h) | Event::InlineHtml(h) => {
+                match spoiler::placeholder_index(&h).and_then(|i| spoilers.get(i)) {
+                    Some(html) => out.push(Event::Html(CowStr::from(html.clone()))),
+                    None => out.push(Event::Text(h)),
+                }
+            }
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
@@ -227,13 +267,13 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
                     let l = Label::new(l.to_string());
                     let n = numbers.iter().position(|x| *x == l).map_or(0, |i| i + 1);
                     Event::InlineHtml(CowStr::from(match target {
-                        Target::Web if !linked.contains(&n) => {
+                        Target::Web { .. } if !linked.contains(&n) => {
                             linked.push(n);
                             format!(
                                 "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\" id=\"fnref-{scope}-{n}\">{n}</a></sup>"
                             )
                         }
-                        Target::Web => format!(
+                        Target::Web { .. } => format!(
                             "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\">{n}</a></sup>"
                         ),
                         Target::Email { .. } => format!("<sup>[{n}]</sup>"),
@@ -254,11 +294,11 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
                 .map(|pos| defs.swap_remove(pos).1)
                 .unwrap_or_default();
             main.push(Event::Html(CowStr::from(match target {
-                Target::Web => format!("<li id=\"fn-{scope}-{n}\">"),
+                Target::Web { .. } => format!("<li id=\"fn-{scope}-{n}\">"),
                 Target::Email { .. } => "<li>".to_string(),
             })));
             main.extend(render_refs(events));
-            if target == Target::Web {
+            if matches!(target, Target::Web { .. }) {
                 main.push(Event::Html(CowStr::from(format!(
                     "<a href=\"#fnref-{scope}-{n}\" class=\"fn-back\" aria-label=\"↩\">↩</a>"
                 ))));
@@ -273,10 +313,10 @@ fn transform<'a>(md: &'a str, target: Target<'_>, scope: &str) -> Vec<Event<'a>>
 fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>) -> Event<'a> {
     let alt_e = escape(alt);
     let html = match (upload_id(dest), target) {
-        (Some(id), Target::Web) => format!(
+        (Some(id), Target::Web { .. }) => format!(
             "<a class=\"img\" href=\"/uploads/{id}\"><img src=\"/uploads/{id}/thumb\" alt=\"{alt_e}\" loading=\"lazy\"></a>"
         ),
-        (Some(id), Target::Email { base_url }) => {
+        (Some(id), Target::Email { base_url, .. }) => {
             let label = if alt.trim().is_empty() {
                 "image".to_string()
             } else {
@@ -303,6 +343,7 @@ static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
         .add_tag_attributes("sup", &["class"])
         .add_tag_attributes("div", &["class"])
         .add_tag_attributes("img", &["loading"])
+        .add_tag_attributes("details", &["class"])
         .add_tag_attributes("input", &["type", "checked", "disabled"])
         .add_tags(&["input"])
         .attribute_filter(|el, attr, value| {
@@ -310,11 +351,80 @@ static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
                 || (el == "a" && attr == "class" && value != "img" && value != "fn-back")
                 || (attr == "id" && !is_footnote_id(value))
                 || (el == "sup" && attr == "class" && value != "fn-ref")
-                || (el == "div" && attr == "class" && value != "footnotes");
+                || (el == "div" && attr == "class" && value != "footnotes")
+                || (el == "details" && attr == "class" && value != "spoiler");
             if refused { None } else { Some(value.into()) }
         });
     b
 });
+
+/// HTML that still has to go through a sanitiser.
+fn unsafe_html(md: &str, target: Target<'_>, scope: &str, spoilers: &[String]) -> String {
+    let mut raw = String::with_capacity(md.len() * 3 / 2);
+    html::push_html(&mut raw, transform(md, target, scope, spoilers).into_iter());
+    raw
+}
+
+/// A spoiler as `<details>`, which opens without a script; in an email, a
+/// link to the post instead. `scope` keeps its footnotes apart from the
+/// post's own: they stay inside, since they may give it away.
+fn spoiler_html(s: &spoiler::Spoiler, target: Target<'_>, scope: &str) -> String {
+    match target {
+        Target::Web { spoiler } => {
+            // `app.js` reads the title from the <b> when it quotes a part.
+            let title = match s.title.as_str() {
+                "" => String::new(),
+                title => format!(": <b>{}</b>", escape(title)),
+            };
+            format!(
+                "<details class=\"spoiler\"><summary>{}{title}</summary>\n{}</details>\n",
+                escape(spoiler),
+                unsafe_html(&s.md, target, scope, &[])
+            )
+        }
+        Target::Email { spoiler, .. } => format!(
+            "<p>[{}. <a href=\"{}\">{}</a>]</p>\n",
+            escape(&spoiler_label(spoiler.label, &s.title)),
+            escape(spoiler.url),
+            escape(spoiler.read)
+        ),
+    }
+}
+
+/// A post's Markdown for the text part of an email, without its spoilers.
+pub fn mail_text(md: &str, spoiler: Hidden<'_>) -> String {
+    match spoiler::split(md) {
+        None => md.trim().to_string(),
+        Some(split) => split
+            .visible(|title| {
+                format!(
+                    "[{}. {}: {}]",
+                    spoiler_label(spoiler.label, title),
+                    spoiler.read,
+                    spoiler.url
+                )
+            })
+            .trim()
+            .to_string(),
+    }
+}
+
+/// The Markdown anyone may see at a glance: each spoiler is only its name.
+/// None if there are no spoilers, and so nothing to hide.
+pub fn without_spoilers(md: &str, word: &str) -> Option<String> {
+    spoiler::split(md).map(|s| s.visible(|title| format!("[{}]", spoiler_label(word, title))))
+}
+
+/// How many words there are to read, spoilers included.
+pub fn word_count(md: &str) -> usize {
+    let count = |md: &str| parsed_text(md, &[]).split_whitespace().count();
+    match spoiler::split(md) {
+        None => count(md),
+        Some(split) => {
+            count(&split.outer) + split.spoilers.iter().map(|s| count(&s.md)).sum::<usize>()
+        }
+    }
+}
 
 /// Renders text to safe HTML. Footnote ids are scoped by a hash of the
 /// text; use `render_in` for posts, which have a scope of their own.
@@ -330,11 +440,21 @@ pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
     } else {
         hash_scope(md)
     };
-    let mut raw = String::with_capacity(md.len() * 3 / 2);
-    html::push_html(&mut raw, transform(md, target, &scope).into_iter());
+    let raw = match spoiler::split(md) {
+        None => unsafe_html(md, target, &scope, &[]),
+        Some(split) => {
+            let hidden: Vec<String> = split
+                .spoilers
+                .iter()
+                .enumerate()
+                .map(|(i, s)| spoiler_html(s, target, &format!("{scope}a{i}")))
+                .collect();
+            unsafe_html(&split.outer, target, &scope, &hidden)
+        }
+    };
     match target {
-        Target::Web => WEB_CLEANER.clean(&raw).to_string(),
-        Target::Email { base_url } => {
+        Target::Web { .. } => WEB_CLEANER.clean(&raw).to_string(),
+        Target::Email { base_url, .. } => {
             let base = url::Url::parse(&format!("{base_url}/")).ok();
             let mut b = ammonia::Builder::default();
             b.link_rel(Some("noopener noreferrer nofollow"));
@@ -347,8 +467,24 @@ pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
     }
 }
 
-/// Plain text of a post, for excerpts and plain-text email.
-pub fn plain_text(md: &str) -> String {
+/// Plain text of a post, for excerpts. A spoiler is only its name in
+/// brackets, after the word `spoiler`.
+pub fn plain_text(md: &str, spoiler: &str) -> String {
+    match spoiler::split(md) {
+        None => parsed_text(md, &[]),
+        Some(split) => {
+            let names: Vec<String> = split
+                .spoilers
+                .iter()
+                .map(|s| format!("[{}] ", spoiler_label(spoiler, &s.title)))
+                .collect();
+            parsed_text(&split.outer, &names)
+        }
+    }
+}
+
+/// The plain text of `md`, with `names` for its spoilers' placeholders.
+fn parsed_text(md: &str, names: &[String]) -> String {
     // The body's text, then each note's, with the references in each, so
     // that only the notes the page would show are kept.
     let mut body = (String::new(), Vec::new());
@@ -372,6 +508,11 @@ pub fn plain_text(md: &str) -> String {
             None => (&mut body.0, &mut body.1),
         };
         match ev {
+            Event::Html(h) if spoiler::placeholder_index(&h).is_some() => {
+                if let Some(name) = spoiler::placeholder_index(&h).and_then(|i| names.get(i)) {
+                    out.push_str(name);
+                }
+            }
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
                 out.push_str(&t)
             }
@@ -410,8 +551,8 @@ pub fn plain_text(md: &str) -> String {
 }
 
 /// The first `max` characters of a post's plain text, cut at a word.
-pub fn excerpt(md: &str, max: usize) -> String {
-    let text = plain_text(md);
+pub fn excerpt(md: &str, max: usize, spoiler: &str) -> String {
+    let text = plain_text(md, spoiler);
     if text.chars().count() <= max {
         return text;
     }
@@ -442,6 +583,12 @@ pub fn quote(author: &str, wrote: &str, text: &str) -> String {
     out
 }
 
+/// `text` as a spoiler.
+pub fn hide(title: &str, text: &str) -> String {
+    let title = super::text::one_line(title);
+    format!(":::spoiler {title}\n{}\n:::\n", text.trim())
+}
+
 /// What goes between a reply begun earlier and a quotation added after it,
 /// so the quotation starts a paragraph of its own. The reply itself is never
 /// changed, not even spaces at its end. `app.js` (`addQuote`) does the same.
@@ -459,8 +606,81 @@ pub fn quote_gap(reply: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    const WEB: Target<'static> = Target::Web { spoiler: "Spoiler" };
+    const HIDDEN: Hidden<'static> = Hidden {
+        label: "Spoiler",
+        read: "Read it on the forum",
+        url: "https://forum.test/t/1#p-2",
+    };
+
+    fn email(base_url: &str) -> Target<'_> {
+        Target::Email {
+            base_url,
+            spoiler: HIDDEN,
+        }
+    }
+
+    #[test]
+    fn spoilers_open_on_the_web_and_stay_out_of_everything_else() {
+        let md = "Seen it?[^o]\n\n:::spoiler The <end>\nThe **butler**[^s] ![x](/uploads/3).\n:::\n\nBye.\n\n[^o]: Open.\n[^s]: Colonel.\n";
+        let secrets = ["butler", "Colonel", "/uploads/3"];
+        let h = render_in(md, WEB, "p7");
+        let from = h
+            .find("<details class=\"spoiler\"><summary>Spoiler: <b>The &lt;end&gt;</b></summary>")
+            .expect(&h);
+        let to = h.find("</details>").unwrap();
+        for s in secrets {
+            assert!(h[from..to].contains(s), "{s}: {h}");
+            assert!(!h[..from].contains(s) && !h[to..].contains(s), "{s}: {h}");
+        }
+        assert!(h[to..].contains("Open."), "{h}");
+        // Its footnotes link within it.
+        assert!(h[from..to].contains("href=\"#fn-p7a0-1\""), "{h}");
+        assert!(h[from..to].contains("id=\"fn-p7a0-1\""), "{h}");
+        // A post can't write the element itself.
+        assert!(!web("<details class=\"spoiler\">x</details>").contains("<details"));
+
+        let mail = render(md, email("https://forum.test"));
+        assert!(mail.contains("Spoiler: The &lt;end&gt;"), "{mail}");
+        assert!(
+            mail.contains("href=\"https://forum.test/t/1#p-2\""),
+            "{mail}"
+        );
+        let text = mail_text(md, HIDDEN);
+        assert!(
+            text.contains("[Spoiler: The <end>. Read it on the forum: https://forum.test/t/1#p-2]"),
+            "{text}"
+        );
+        let plain = plain_text(md, "Spoiler");
+        assert_eq!(plain, "Seen it?[o] [Spoiler: The <end>] Bye. Open.");
+        for (what, out) in [
+            ("email", mail),
+            ("email text", text),
+            ("plain", plain),
+            ("excerpt", excerpt(md, 200, "Spoiler")),
+            ("search", without_spoilers(md, "Spoiler").unwrap()),
+        ] {
+            for s in secrets {
+                assert!(!out.contains(s), "{what}: {out}");
+            }
+        }
+        assert_eq!(word_count("One two.\n:::spoiler\nThree four.\n:::\n"), 4);
+    }
+
+    #[test]
+    fn a_quoted_spoiler_stays_one() {
+        let q = quote("Anna", "{} wrote:", "See:\n:::spoiler\nThe butler.\n:::\n");
+        let h = web(&q);
+        assert!(h.contains("<blockquote>"), "{h}");
+        assert!(
+            h.find("<details").unwrap() < h.find("butler").unwrap(),
+            "{h}"
+        );
+        assert!(!plain_text(&q, "Spoiler").contains("butler"));
+    }
+
     fn web(md: &str) -> String {
-        render(md, Target::Web)
+        render(md, WEB)
     }
 
     #[test]
@@ -498,27 +718,19 @@ mod tests {
     #[test]
     fn footnotes_in_email_and_text_have_no_page_links() {
         let md = "Lake[^c].\n\n[^c]: Cold.\n";
-        let mail = render(
-            md,
-            Target::Email {
-                base_url: "https://forum.test",
-            },
-        );
+        let mail = render(md, email("https://forum.test"));
         assert!(mail.contains("<sup>[1]</sup>"), "{mail}");
         assert!(mail.contains("<li>"), "{mail}");
         assert!(mail.contains("Cold."));
         assert!(!mail.contains("#fn"), "{mail}");
         assert!(!mail.contains("id="), "{mail}");
-        assert_eq!(plain_text(md), "Lake[c]. Cold.");
+        assert_eq!(plain_text(md, "Spoiler"), "Lake[c]. Cold.");
     }
 
     #[test]
     fn identical_posts_on_one_page_keep_their_footnotes_apart() {
         let md = "Sauna[^h] and again[^h].\n\n[^h]: Hot.\n";
-        let (one, two) = (
-            render_in(md, Target::Web, "p1"),
-            render_in(md, Target::Web, "p2"),
-        );
+        let (one, two) = (render_in(md, WEB, "p1"), render_in(md, WEB, "p2"));
         let page = format!("{one}{two}");
         for (scope, own) in [("p1", &one), ("p2", &two)] {
             for id in [format!("fn-{scope}-1"), format!("fnref-{scope}-1")] {
@@ -539,18 +751,13 @@ mod tests {
             );
         }
         // A scope that isn't one falls back to the text's hash.
-        assert!(render_in(md, Target::Web, "x\"y").contains(&format!("fn-{}-1", hash_scope(md))));
+        assert!(render_in(md, WEB, "x\"y").contains(&format!("fn-{}-1", hash_scope(md))));
     }
 
     #[test]
     fn notes_reached_only_from_unused_notes_stay_hidden() {
         let md = "Text[^a]\n\n[^a]: Visible\n[^unused]: Hidden[^b]\n[^b]: Should stay hidden\n";
-        let mail = render(
-            md,
-            Target::Email {
-                base_url: "https://forum.test",
-            },
-        );
+        let mail = render(md, email("https://forum.test"));
         for h in [web(md), mail] {
             assert!(h.contains("Visible"), "{h}");
             assert!(!h.contains("Hidden"), "{h}");
@@ -571,12 +778,7 @@ mod tests {
             "Lake[^Cold].\n\n[^cold]: Four degrees.\n",
             "Lake[^ÄÄ].\n\n[^ää]: Four degrees.\n",
         ] {
-            let mail = render(
-                md,
-                Target::Email {
-                    base_url: "https://forum.test",
-                },
-            );
+            let mail = render(md, email("https://forum.test"));
             for h in [web(md), mail] {
                 assert_eq!(h.matches("<li").count(), 1, "{md}: {h}");
                 assert!(h.contains("Four degrees."), "{md}: {h}");
@@ -588,13 +790,13 @@ mod tests {
     #[test]
     fn excerpts_leave_out_notes_the_post_does_not_show() {
         let md = "Hello.\n\n[^unused]: Hidden[^also].\n[^also]: Also hidden.\n";
-        assert_eq!(plain_text(md), "Hello.");
-        assert_eq!(excerpt(md, 100), "Hello.");
+        assert_eq!(plain_text(md, "Spoiler"), "Hello.");
+        assert_eq!(excerpt(md, 100, "Spoiler"), "Hello.");
         // A note the text refers to is kept once, after the text, even when
         // referred to twice and defined first.
         let md = "[^n]: The note.\n\nOne[^n] two[^n].\n";
-        assert_eq!(plain_text(md), "One[n] two[n]. The note.");
-        assert_eq!(excerpt(md, 100), "One[n] two[n]. The note.");
+        assert_eq!(plain_text(md, "Spoiler"), "One[n] two[n]. The note.");
+        assert_eq!(excerpt(md, 100, "Spoiler"), "One[n] two[n]. The note.");
     }
 
     #[test]
@@ -700,15 +902,12 @@ mod tests {
     #[test]
     fn email_target() {
         let base = "https://f.example";
-        let h = render(
-            "![sunset](/uploads/3) [thread](/t/4)",
-            Target::Email { base_url: base },
-        );
+        let h = render("![sunset](/uploads/3) [thread](/t/4)", email(base));
         assert!(h.contains("href=\"https://f.example/uploads/3\""));
         assert!(h.contains("[sunset]"));
         assert!(h.contains("href=\"https://f.example/t/4\""));
         assert!(!h.contains("<img"));
-        let unnamed = render("![](/uploads/3)", Target::Email { base_url: base });
+        let unnamed = render("![](/uploads/3)", email(base));
         assert!(unnamed.contains("[image]"));
     }
 
@@ -722,14 +921,17 @@ mod tests {
     #[test]
     fn plain_text_and_excerpts() {
         assert_eq!(
-            plain_text("# Title\n\nOne *two*\nthree.\n\n![x](/uploads/1)"),
+            plain_text(
+                "# Title\n\nOne *two*\nthree.\n\n![x](/uploads/1)",
+                "Spoiler"
+            ),
             "Title One two three. [image] x"
         );
         let long = "word ".repeat(100);
-        let e = excerpt(&long, 40);
+        let e = excerpt(&long, 40, "Spoiler");
         assert!(e.ends_with('…'));
         assert!(e.chars().count() <= 41);
-        assert_eq!(excerpt("short", 40), "short");
+        assert_eq!(excerpt("short", 40, "Spoiler"), "short");
     }
 
     #[test]

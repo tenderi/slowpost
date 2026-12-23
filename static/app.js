@@ -30,7 +30,12 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     fd.set("body", body.value);
     try {
       const r = await fetch("/preview", { method: "POST", body: fd, credentials: "same-origin" });
-      if (r.ok) preview.innerHTML = await r.text();
+      if (!r.ok) return;
+      const html = await r.text();
+      // Spoilers opened in the preview stay open while the text changes.
+      const open = Array.from(preview.querySelectorAll("details.spoiler"), (d) => d.open);
+      preview.innerHTML = html;
+      preview.querySelectorAll("details.spoiler").forEach((d, i) => { d.open = open[i] || false; });
     } catch (_) { /* offline: no preview */ }
   }, 400);
 
@@ -165,7 +170,7 @@ function addQuote(reply, quote) {
   reply.scrollIntoView({ block: "center" });
 }
 
-async function fetchQuote(post, reply, text) {
+async function fetchQuote(post, reply, { text, spoiler }) {
   const id = post.querySelector("a[data-quote]").dataset.quote;
   if (quoting.has(id)) return; // pressed twice: once is enough
   quoting.add(id);
@@ -173,7 +178,7 @@ async function fetchQuote(post, reply, text) {
   try {
     const r = await fetch("/p/" + id + "/quote", {
       method: text ? "POST" : "GET",
-      body: text ? new URLSearchParams({ text }) : undefined,
+      body: text ? new URLSearchParams(spoiler === undefined ? { text } : { text, spoiler }) : undefined,
       credentials: "same-origin",
       redirect: "error", // signed out: the sign-in page is no quotation
       signal: AbortSignal.timeout(15000),
@@ -182,28 +187,30 @@ async function fetchQuote(post, reply, text) {
     addQuote(reply, await r.text());
   } catch (_) {
     const note = document.getElementById("quote-failed").content.cloneNode(true);
-    note.querySelector("button").addEventListener("click", () => fetchQuote(post, reply, text));
+    note.querySelector("button").addEventListener("click", () => fetchQuote(post, reply, { text, spoiler }));
     post.querySelector("footer.actions").append(note);
   } finally {
     quoting.delete(id);
   }
 }
 
-// The selected text that is in this post, "" if none is. A selection can run
+// The selected text that is in this post, "" if none is, and the title of the
+// open spoiler it was taken from, so that it is quoted as one. A selection can run
 // into the next post: only this one's part may be quoted under its author's
 // name.
 function selectedIn(post) {
   const sel = window.getSelection();
   const body = post.querySelector(".body");
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return { text: "" };
   const range = sel.getRangeAt(0).cloneRange();
-  if (!range.intersectsNode(body)) return "";
+  if (!range.intersectsNode(body)) return { text: "" };
   if (!body.contains(range.startContainer)) range.setStart(body, 0);
   if (!body.contains(range.endContainer)) range.setEnd(body, body.childNodes.length);
   // The selection, unlike a range, gives the text with its line breaks.
   sel.removeAllRanges();
   sel.addRange(range);
-  return sel.toString().trim();
+  const from = Array.from(body.querySelectorAll("details.spoiler[open]")).find((d) => range.intersectsNode(d));
+  return { text: sel.toString().trim(), spoiler: from && (from.querySelector("summary b")?.textContent || "") };
 }
 
 // False when there is no reply box to add to.

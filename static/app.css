@@ -132,6 +132,10 @@ html.text-large { --text-zoom: 1.15; } html.text-larger { --text-zoom: 1.3; }
 .body .footnotes ol { margin: 0; padding-left: 22px; }
 .body .footnotes li p { display: inline; margin: 0; }
 .body .footnotes li:target { color: var(--text); }
+details.spoiler { margin: 0 0 12px; padding: 6px 14px; border: 1px dashed var(--line); border-radius: var(--radius); }
+details.spoiler > summary { cursor: pointer; font-family: var(--sans); font-size: 15px; font-weight: 600; }
+details.spoiler[open] > summary { margin-bottom: 8px; }
+details.spoiler > :last-child { margin-bottom: 4px; }
 .body .fn-back { margin-left: 6px; text-decoration: none; }
 .body th, .body td { border: var(--bw, 1px) solid var(--line); padding: 4px 8px; }
 .body h1, .body h2, .body h3 { font-size: 20px; margin: 16px 0 8px; }

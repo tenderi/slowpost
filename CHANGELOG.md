@@ -6,6 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
+- Spoilers in posts: write `:::spoiler The ending` on a line of its own, then the text, then `:::`. Readers see "Spoiler: The ending" and open it if they want to. The hidden text stays out of Home, search results and emails, which link to the post instead, and a quotation of it is a spoiler too. (`:::spoileri` works as well.)
 - Signatures: up to three lines of plain text under your posts, set in your profile. Changing it changes it under earlier posts too, and it stays out of quotes and emails. Adds migration 0009.
 - Threads show how many posts each author has written, and the author's name leads to the members page.
 - Admin powers only when needed: an admin can let an ordinary member act as their admin account. The member switches to it from the profile and back; meanwhile the pages turn red and white and posts carry the admin account's name. Only admins can see who is behind it, and every switch is in the admin log. Adds migration 0008.

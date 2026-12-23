@@ -2,6 +2,10 @@
 
 **Design proposal · December 2026 · [Discussion and original draft](https://github.com/tenderi/slowpost/issues/3)**
 
+**Outcome:** it shipped as the Classic layout, which members can choose instead
+of the cards. Both layouts stay, and cards are the default. The comparison
+described below was not carried out. See [Decisions](DESIGN.md#decisions).
+
 A member returns after two weeks away. Within a few seconds they should be able
 to see which conversations have moved on, find a familiar board and decide
 where to start reading. When they finish, the forum should say so.

@@ -69,6 +69,8 @@ h2 { font-family: var(--serif); font-size: 22px; margin: 32px 0 10px; font-weigh
 .notice { background: var(--ok-bg); color: var(--ok); padding: 10px 14px; border-radius: var(--radius); }
 .errors, .error { color: var(--bad); }
 .errors { background: var(--bad-bg); padding: 10px 14px; border-radius: var(--radius); }
+.mail-stopped { margin: 0 0 16px; }
+.mail-stopped p { margin: 0 0 8px; }
 .badge { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 600; vertical-align: 2px; }
 .badge.new { background: var(--accent); color: var(--accent-text); }
 /* Keep a stable left edge for board names, including on narrow desktops. */

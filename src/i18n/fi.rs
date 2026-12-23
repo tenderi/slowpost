@@ -1433,4 +1433,50 @@ pub static TABLE: &[(&str, &str)] = &[
         "Allekirjoituksessa saa olla enintään {} merkkiä ja 3 riviä.",
     ),
     ("1 post", "1 viesti"),
+    (
+        "Hello {},\n\nAn email to {} was marked as spam, so the forum no longer sends them digests, follow emails or reminders. They see a note about it on the forum and can start the emails again there.\n\n{}\n",
+        "Hei {},\n\nJäsenelle {} lähetetty sähköposti merkittiin roskapostiksi, joten foorumi ei enää lähetä hänelle koosteita, seurattujen keskustelujen viestejä eikä muistutuksia. Hän näkee foorumilla ilmoituksen asiasta ja voi käynnistää viestit siellä uudelleen.\n\n{}\n",
+    ),
+    (
+        "Hello {},\n\nEmail to {} comes back, so the forum no longer sends them digests, follow emails or reminders. They see a note about it on the forum. If they don't visit, ask them some other way for an address that works.\n\nWhat the other mail server said: {}\n\n{}\n",
+        "Hei {},\n\nJäsenelle {} lähetetty sähköposti palautuu, joten foorumi ei enää lähetä hänelle koosteita, seurattujen keskustelujen viestejä eikä muistutuksia. Hän näkee foorumilla ilmoituksen asiasta. Jos hän ei käy foorumilla, kysy häneltä muuta kautta toimiva osoite.\n\nVastaanottavan palvelimen viesti: {}\n\n{}\n",
+    ),
+    (
+        "Email to {} doesn't arrive",
+        "Sähköposti ei mene perille: {}",
+    ),
+    (
+        "An email to {} was marked as spam, so digests, follow emails and reminders have stopped.",
+        "Osoitteeseen {} lähetetty viesti merkittiin roskapostiksi, joten koosteiden, seurattujen keskustelujen viestien ja muistutusten lähetys on keskeytetty.",
+    ),
+    (
+        "Email to {} comes back, so digests, follow emails and reminders have stopped.",
+        "Osoitteeseen {} lähetetty sähköposti palautuu, joten koosteiden, seurattujen keskustelujen viestien ja muistutusten lähetys on keskeytetty.",
+    ),
+    ("Start them again", "Jatka lähettämistä"),
+    (
+        "Emails to you have started again. If they don't arrive, change your address here.",
+        "Sinulle lähetetään taas sähköpostia. Jos viestit eivät tule perille, vaihda osoitteesi tässä.",
+    ),
+    (
+        "Amazon wants to know if the forum may be told about emails that don't arrive.",
+        "Amazon kysyy, saako foorumille ilmoittaa sähköposteista, jotka eivät mene perille.",
+    ),
+    ("Allow it", "Salli"),
+    (
+        "An email was marked as spam {}. Digests and other emails have stopped.",
+        "Viesti merkittiin roskapostiksi {}. Koosteiden ja muiden viestien lähetys on keskeytetty.",
+    ),
+    (
+        "Email comes back since {}. Digests and other emails have stopped.",
+        "Sähköposti on palautunut {} alkaen. Koosteiden ja muiden viestien lähetys on keskeytetty.",
+    ),
+    (
+        "Start their emails again",
+        "Jatka sähköpostien lähettämistä",
+    ),
+    (
+        "Their emails have started again.",
+        "Jäsenelle lähetetään taas sähköpostia.",
+    ),
 ];

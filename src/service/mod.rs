@@ -20,6 +20,7 @@ pub mod prefs;
 pub mod search;
 pub mod settings;
 pub mod themes;
+pub mod undeliverable;
 pub mod uploads;
 
 use crate::config::Config;

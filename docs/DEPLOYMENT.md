@@ -72,6 +72,17 @@ sudo -u slowpost slowpost --config /var/lib/slowpost/config.toml test-email you@
 
 For mail to arrive rather than land in spam, the sending domain needs SPF and DKIM records; your relay's setup guide covers them.
 
+### Addresses that don't work (optional, Amazon SES)
+
+SES can tell the forum when an email comes back for good, or when its reader marks it as spam. The forum then stops sending that member digests, follow emails and reminders, and tells the admins by email. The member sees a note on every page, and can change the address or start the emails again. Sign-in links still go out, since the person has just asked for one. Without this, SES only warns you at the account level, and may stop your mail altogether if too much of it bounces.
+
+1. Put `SLOWPOST_BOUNCE_SECRET=` and the output of `openssl rand -hex 32` in `/etc/slowpost/env` (mode 600), and restart Slowpost. The secret is part of the address below, so treat the address as a password.
+2. In Amazon SNS, in the region you send from, create a **standard** topic, and a subscription to it with the protocol **HTTPS** and the endpoint `https://forum.example.org/hooks/ses/SECRET`. Leave raw message delivery off.
+3. Open **Admin → Members** and choose **Allow it**, which confirms the subscription.
+4. In SES, open your sending identity's **Notifications** and choose the topic for **Bounce** and **Complaint** feedback.
+
+SES keeps its own list of addresses that bounced and won't try them again until you remove them there (**Suppression list**), even after the forum starts sending.
+
 ### Replies by email (optional)
 
 With a mailbox the forum can read, members can answer digests and follow emails directly, and start threads by emailing a board's address (shown at the bottom of each board). Use a mailbox that accepts plus addressing (`forum+anything@example.org` arrives in `forum@example.org`); most providers do. Add:

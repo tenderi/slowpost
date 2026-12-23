@@ -54,6 +54,23 @@ pub async fn grant(app: &App, admin: &Member, member_id: i64) -> Result<()> {
         };
         let name = &admin.display_name;
         moderation::record(&mut tx, now, admin, action::EGO_GRANT, who, name).await?;
+    } else {
+        // Already linked, which is fine, or one of the two just lost the right.
+        let (admin_ok, member_ok): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM members
+                            WHERE id = ?1 AND status = 'active' AND role = 'admin'),
+                    EXISTS (SELECT 1 FROM members WHERE id = ?2 AND status = 'active')",
+        )
+        .bind(admin.id)
+        .bind(m.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !admin_ok {
+            return forbidden("Only admins can do that.");
+        }
+        if !member_ok {
+            return invalid("That member isn't active.");
+        }
     }
     tx.commit().await?;
     Ok(())

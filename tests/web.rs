@@ -3430,9 +3430,20 @@ async fn a_refused_switch_leaves_no_trace() {
     refused("no longer an admin").await;
     // Nor can someone who has just lost the role link anyone to the account.
     let bob = h.join(None, "Bob", "member").await;
-    alter_egos::grant(&h.app, &admin, bob.id).await.unwrap();
+    let grants = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM mod_log WHERE action = 'ego_grant'")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap()
+    };
+    let before = grants().await;
+    assert!(alter_egos::grant(&h.app, &admin, bob.id).await.is_err());
     assert_eq!(alter_egos::links(&h.app).await.unwrap().len(), 1);
+    assert_eq!(grants().await, before);
     set_role("admin").await.unwrap();
+    // Linking twice is fine, and logged once.
+    alter_egos::grant(&h.app, &admin, inka.id).await.unwrap();
+    assert_eq!(grants().await, before);
 
     members::set_status(&h.app, &other, admin.id, "suspended")
         .await

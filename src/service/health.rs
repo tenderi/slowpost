@@ -67,7 +67,7 @@ pub struct Disk {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub background: Check,
-    /// None without a `[mail]` section.
+    /// None without a `[mail]` section, which itself needs a look.
     pub mail: Option<Check>,
     /// None when the forum doesn't read a mailbox.
     pub inbox: Option<Check>,
@@ -84,13 +84,18 @@ impl Report {
             self.database_backup.state,
             self.files_backup.state,
         ];
-        all.extend(self.mail.iter().chain(&self.inbox).map(|c| c.state));
+        all.push(self.mail.as_ref().map_or(State::Check, |c| c.state));
+        all.extend(self.inbox.iter().map(|c| c.state));
         all
     }
 }
 
-/// Remembers how sending an email went.
+/// Remembers how sending an email went. Without a `[mail]` section it was
+/// only written to the log, which says nothing about email.
 pub async fn sent(app: &App, result: &anyhow::Result<()>) -> Result<()> {
+    if app.cfg.mail.is_none() {
+        return Ok(());
+    }
     let now = ts(app.now());
     let Err(e) = result else {
         return settings::set_state(app, MAIL_OK, &now).await;

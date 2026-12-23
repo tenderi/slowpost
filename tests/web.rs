@@ -4475,3 +4475,22 @@ async fn an_hourly_mark_keeps_the_replica_moving_while_backups_are_watched() {
     h.advance(chrono::Duration::minutes(1));
     assert_ne!(mark().await, first);
 }
+
+/// Emails that only go to the log are no proof that email works.
+#[tokio::test]
+async fn a_forum_without_mail_is_not_all_fine() {
+    use slowpost::domain::health::State;
+    use slowpost::service::{Email, health, settings};
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    h.app.send_mail(Email::default()).await.unwrap();
+    assert_eq!(
+        settings::get_state(&h.app, "mail_ok_at").await.unwrap(),
+        None
+    );
+    let r = health::report(&h.app, h.now()).await.unwrap();
+    assert!(r.mail.is_none() && r.states().contains(&State::Check));
+    let p = send(&h, get("/admin/health", Some(&c))).await.body;
+    assert!(p.contains("Something needs a look."));
+}

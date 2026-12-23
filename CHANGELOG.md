@@ -19,7 +19,12 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Changed
 
 - The classic layout takes every colour from your theme. Its own green table headings and tinted rows are gone; `headings = bars` and `rows = stripes` in a theme bring them back in that theme's colours. With a dark theme on a light device, or the reverse, titles on every other row were unreadable. A theme's menu style now works in the classic layout too.
+- A thread opened from a board page starts at the first post you haven't read, as it does from New, and the board says how many posts are new.
 - Quoting no longer reloads the page, so writing that wasn't saved yet stays in the box. If the quote can't be fetched, a message beside the post offers to try again. A quote of selected text holds only the part from that post. New quotes are introduced in the forum's language ("Anna kirjoitti:").
+
+### Fixed
+
+- Enter follows the keyboard focus. After choosing a row with `j` and then moving to a link with Tab, Enter opened the row's thread, and marked it read, instead of the link. Moving the focus now clears the chosen row, and `j` and `k` go on from the focused control.
 
 ## 0.2.0 (2026-12-22)
 

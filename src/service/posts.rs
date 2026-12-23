@@ -990,9 +990,19 @@ pub struct ThreadRow {
     /// thread's created_at, which is when its first draft was saved.
     pub started_at: Option<String>,
     pub last_author: Option<String>,
-    pub unread: bool,
+    /// The first post the viewer hasn't read, if any: where their reading
+    /// goes on. Their own posts don't count, and a muted thread has none.
+    pub first_unread_id: Option<i64>,
+    /// How many posts they haven't read, by the same rules.
+    pub new_posts: i64,
     /// "muted", "followed" or "normal".
     pub pref: super::prefs::Mode,
+}
+
+impl ThreadRow {
+    pub fn unread(&self) -> bool {
+        self.first_unread_id.is_some()
+    }
 }
 
 pub const BOARD_PAGE: i64 = 50;
@@ -1044,23 +1054,30 @@ pub async fn board_threads(
         .await?;
         let read = read_position(app, me, t.id).await?;
         let pref = super::prefs::get(app, me, t.id).await?;
-        let unread: bool = t.is_delivered()
+        let (first_unread_id, new_posts): (Option<i64>, i64) = if t.is_delivered()
             && pref != super::prefs::Mode::Muted
-            && sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM posts WHERE thread_id = ? AND status = 'delivered' AND seq > ? AND author_id != ?",
-            )
-            .bind(t.id)
-            .bind(read)
-            .bind(me.id)
-            .fetch_one(&app.db)
-            .await?
-                > 0;
+        {
+            sqlx::query_as(
+                    "SELECT (SELECT id FROM posts WHERE thread_id = ?1 AND status = 'delivered'
+                               AND seq > ?2 AND author_id != ?3 ORDER BY seq LIMIT 1),
+                            (SELECT count(*) FROM posts WHERE thread_id = ?1 AND status = 'delivered'
+                               AND seq > ?2 AND author_id != ?3)",
+                )
+                .bind(t.id)
+                .bind(read)
+                .bind(me.id)
+                .fetch_one(&app.db)
+                .await?
+        } else {
+            (None, 0)
+        };
         out.push(ThreadRow {
             thread: t,
             started_by,
             started_at,
             last_author,
-            unread,
+            first_unread_id,
+            new_posts,
             pref,
         });
     }

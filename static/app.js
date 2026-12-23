@@ -245,7 +245,19 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
     const list = items();
     if (!list.length) return;
     const at = list.indexOf(selected());
-    const i = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + d));
+    const focus = focused();
+    let i;
+    if (at >= 0) i = Math.max(0, Math.min(list.length - 1, at + d));
+    else if (!focus) i = 0;
+    else {
+      // Go on from the control in focus: the row it is in, else the nearest.
+      const after = list.findIndex((el) => el.contains(focus)
+        || focus.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const next = after < 0 ? list.length : after;
+      i = d > 0 ? Math.min(next, list.length - 1) : Math.max(next - 1, 0);
+    }
+    // One of the two at a time: Enter now means the row.
+    if (focus) focus.blur();
     list.forEach((el) => el.classList.remove("kb-selected"));
     current = list[i];
     current.classList.add("kb-selected");
@@ -253,6 +265,18 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
   };
   // A selection folded away is dropped at once, so nothing acts on it.
   document.querySelectorAll("details.fold").forEach((d) => d.addEventListener("toggle", selected));
+  // Moving the focus to a control means that control, so the selection goes:
+  // two places on the page can't both be what Enter opens. Focus on something
+  // in the row, in a text field or in the shortcuts dialog leaves it alone.
+  document.addEventListener("focusin", (e) => {
+    if (!current || current.contains(e.target) || typing(e.target) || e.target.closest("dialog")) return;
+    current.classList.remove("kb-selected");
+    current = null;
+  });
+  const focused = () => {
+    const el = document.activeElement;
+    return el && el !== document.body && !typing(el) ? el : null;
+  };
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
   let pendingG = false;
   const dialog = document.getElementById("shortcuts");
@@ -278,6 +302,8 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
       case "j": e.preventDefault(); step(1); break;
       case "k": e.preventDefault(); step(-1); break;
       case "o": case "Enter": {
+        // A link, button or menu in focus does what Enter does to it.
+        if (e.key === "Enter" && focused()?.matches("a[href], button, summary")) break;
         const el = selected();
         const a = el?.querySelector("a[data-nav-open]");
         if (a) { e.preventDefault(); location.href = a.href; }

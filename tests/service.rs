@@ -721,7 +721,7 @@ async fn new_since_last_visit() {
     let (rows, more) = posts::board_threads(&h.app, &anna, board.id, 0)
         .await
         .unwrap();
-    assert!(!rows[0].unread && !more);
+    assert!(!rows[0].unread() && !more);
     assert_eq!(rows[0].last_author.as_deref(), Some("Ville"));
 
     // A newcomer doesn't start with a backlog.

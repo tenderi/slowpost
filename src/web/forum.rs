@@ -111,7 +111,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
             div.cards { @for u in &unread {
                 article.card.unread data-nav-item {
                     p.small.muted { a href={"/b/" (u.board.slug)} { (u.board.name) } }
-                    h2 { a data-nav-open href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) } }
+                    h2 { a data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) } }
                     p.small {
                         @if u.is_new_thread {
                             (tf("New thread by {}", &[&u.first_unread.author_name]))
@@ -144,6 +144,26 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
     Ok(cx.page(t("New"), "new", &flash, body))
 }
 
+/// Where a thread's title leads in a list: to the first post the reader
+/// hasn't read, else to the top. Opening a thread marks all of it read, so a
+/// link to the top would lose their place. Lists on Home pass the reading
+/// round; everywhere else is live navigation, without one.
+fn thread_href(thread_id: i64, first_unread_id: Option<i64>, round: Option<i64>) -> String {
+    let to = match first_unread_id {
+        Some(id) => format!("/t/{thread_id}#p-{id}"),
+        None => format!("/t/{thread_id}"),
+    };
+    with_v(&to, round)
+}
+
+/// How much is new in a thread, beside its title on a board.
+fn new_posts_badge(n: i64) -> Html {
+    html! {
+        @if n == 1 { " " span.badge.new { (t("1 new post")) } }
+        @if n > 1 { " " span.badge.new { (tf("{} new posts", &[&n])) } }
+    }
+}
+
 /// The classic layout's unread list: one row per thread, titles aligned
 /// in one column, the newest post on the right. Same links, order and
 /// navigation hooks as the cards.
@@ -166,7 +186,7 @@ fn unread_table(
                 tr data-nav-item {
                     td {
                         span.mark aria-hidden="true" { "●" }
-                        a.name data-nav-open href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) }
+                        a.name data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) }
                         @if u.is_new_thread { " " span.badge.new { (t("new thread")) } }
                         div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160)) }
                         @if let Some(b) = bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
@@ -226,7 +246,7 @@ fn thread_table(
                 th scope="col" { (t("Latest post")) }
             } }
             tbody { @for r in rows {
-                tr data-nav-item class=[r.unread.then_some("unread")] {
+                tr data-nav-item class=[r.unread().then_some("unread")] {
                     td {
                         @match drafts.get(&r.thread.id) {
                             Some(p) if p.status == "draft" => {
@@ -234,9 +254,9 @@ fn thread_table(
                             }
                             Some(_) => { a.name data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
                             None => {
-                                @if r.unread { span.mark aria-hidden="true" { "●" } }
-                                a.name data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) }
-                                @if r.unread { " " span.visually-hidden { (t("unread")) } }
+                                @if r.unread() { span.mark aria-hidden="true" { "●" } }
+                                a.name data-nav-open href=(thread_href(r.thread.id, r.first_unread_id, None)) { (r.thread.title) }
+                                (new_posts_badge(r.new_posts))
                                 @if r.thread.is_locked() { " " span.badge { (t("closed")) } }
                                 @match r.pref {
                                     prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
@@ -357,11 +377,7 @@ async fn board_list(cx: &Ctx, round: Option<i64>) -> WebResult<Html> {
                         }
                         td {
                             @if let Some(last) = latest.get(&board.id) {
-                                @let to = match last.first_unread_id {
-                                    Some(id) => format!("/t/{}#p-{}", last.thread_id, id),
-                                    None => format!("/t/{}", last.thread_id),
-                                };
-                                a href=(with_v(&to, round)) {
+                                a href=(thread_href(last.thread_id, last.first_unread_id, round)) {
                                     (last.title)
                                 }
                                 div.small.muted {
@@ -473,15 +489,15 @@ async fn board(
         }
         @if !cx.me.classic() { ul.threads {
             @for r in &rows {
-                li data-nav-item class=[r.unread.then_some("unread")] {
+                li data-nav-item class=[r.unread().then_some("unread")] {
                     @match drafts.get(&r.thread.id) {
                         Some(p) if p.status == "draft" => {
                             a.title data-nav-open href={"/p/" (p.id) "/edit"} { (r.thread.title) } " " span.badge { (t("draft")) }
                         }
                         Some(_) => { a.title data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) } " " span.badge { (t("waiting")) } }
                         None => {
-                            a.title data-nav-open href={"/t/" (r.thread.id)} { (r.thread.title) }
-                            @if r.unread { " " span.badge.new { (t("new")) } }
+                            a.title data-nav-open href=(thread_href(r.thread.id, r.first_unread_id, None)) { (r.thread.title) }
+                            (new_posts_badge(r.new_posts))
                             @if r.thread.is_locked() { " " span.badge { (t("closed")) } }
                             @match r.pref {
                                 prefs::Mode::Muted => { " " span.badge { (t("muted")) } }
@@ -767,7 +783,7 @@ fn round_box(next: &posts::RoundNext, round: Option<i64>) -> Html {
             @match next {
                 posts::RoundNext::Next(u) => {
                     span.muted { (t("Next unread:")) } " "
-                    a href=(with_v(&format!("/t/{}#p-{}", u.thread.id, u.first_unread.post.id), round)) { (u.thread.title) }
+                    a href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) }
                 }
                 posts::RoundNext::Done { more } => {
                     p { (t("You've gone through the reading list.")) }

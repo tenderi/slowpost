@@ -131,14 +131,9 @@ days, L a week or more, or a new dependency.
   after it, while the person can still use the link.
 ## Operating
 
-- **41. Admin health page, with backup status.** One admin page: last
-  delivery tick, recent mail failures, disk use and backup age. *Changed in
-  review (merged with the old #39):* the binary has no status command
-  today. It shows two ages, the database
-  replica and the file backup (uploads and config), because one can be
-  current while the other is stale. Each says "unknown" when Slowpost can't
-  see its tool, never "fine", and "recent" only for a backup it has
-  verified, such as Litestream's latest replica time. *Size M.*
+- **41. Admin health page, with backup status.** Background work, email, disk
+  space and two backup ages, each "unknown" unless it was checked. *Built
+  (December 2026).*
 - **42. One-command upgrade.** `slowpost upgrade` downloads a release,
   verifies it (#43), and installs it. *Changed in review:* keeping the old
   binary is not enough, because startup migrates the schema and the old

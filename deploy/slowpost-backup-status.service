@@ -1,0 +1,12 @@
+[Unit]
+Description=Slowpost: tell the health page how old the backups are
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/slowpost/backup-status
+StateDirectory=slowpost-status
+StateDirectoryMode=0755
+Nice=10
+IOSchedulingClass=idle

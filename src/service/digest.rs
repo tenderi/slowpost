@@ -272,7 +272,7 @@ pub async fn send_all(app: &App, at: DateTime<Utc>) -> Result<usize> {
         }
         let (email, upto) = build(app, &m, &s).await?;
         if let Some(email) = email {
-            if let Err(e) = app.mailer.send(email).await {
+            if let Err(e) = app.send_mail(email).await {
                 tracing::error!("digest to member {} failed: {e:#}", m.id);
                 continue;
             }
@@ -413,7 +413,7 @@ pub async fn send_followed(app: &App, now: DateTime<Utc>) -> Result<usize> {
             reply_to,
             unsubscribe: Some(email_tokens::unsubscribe_url(app, &m).await?),
         };
-        match app.mailer.send(email).await {
+        match app.send_mail(email).await {
             Ok(()) => sent += 1,
             Err(e) => tracing::error!("follow email to member {} failed: {e:#}", m.id),
         }

@@ -196,7 +196,7 @@ pub async fn remind_unused_invites(app: &App, now: DateTime<Utc>) -> Result<usiz
             text,
             ..Default::default()
         };
-        match app.mailer.send(email).await {
+        match app.send_mail(email).await {
             Ok(()) => sent += 1,
             Err(e) => tracing::warn!("couldn't remind member {member_id} about an invite: {e:#}"),
         }
@@ -263,8 +263,7 @@ pub async fn start_join(
     let s = settings::load(app).await?;
     let lang = s.language;
     let url = login_url(app, &raw);
-    app.mailer
-        .send(Email {
+    app.send_mail(Email {
             to: email,
             subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
             text: trf(
@@ -326,8 +325,7 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
     let s = settings::load(app).await?;
     let lang = m.lang(s.language);
     let url = login_url(app, &raw);
-    app.mailer
-        .send(Email {
+    app.send_mail(Email {
             to: m.email.clone(),
             subject: trf(lang, "Sign in to {}", &[&s.instance_name]),
             text: trf(
@@ -651,8 +649,7 @@ pub async fn request_email_change(
     let s = settings::load(app).await?;
     let lang = me.lang(s.language);
     let url = app.cfg.url(&format!("/email/{raw}"));
-    app.mailer
-        .send(Email {
+    app.send_mail(Email {
             to: email,
             subject: trf(lang, "Confirm your new address for {}", &[&s.instance_name]),
             text: trf(
@@ -736,9 +733,7 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
     // Tell the old address, in case this wasn't them.
     let s = settings::load(app).await?;
     let lang = old.lang(s.language);
-    let _ = app
-        .mailer
-        .send(Email {
+    let _ = app.send_mail(Email {
             to: old.email.clone(),
             subject: trf(lang, "Your address on {} was changed", &[&s.instance_name]),
             text: trf(

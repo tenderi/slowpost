@@ -217,7 +217,7 @@ async fn notify_added(app: &App, me: &Member, name: &str) {
         ),
         ..Default::default()
     };
-    if let Err(e) = app.mailer.send(email).await {
+    if let Err(e) = app.send_mail(email).await {
         tracing::warn!("couldn't tell member {} about a new passkey: {e:#}", me.id);
     }
 }

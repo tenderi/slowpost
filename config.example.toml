@@ -16,6 +16,10 @@ timezone = "Europe/Helsinki"
 
 # data_dir = "/var/lib/slowpost"
 
+# Where deploy/backup-status.sh writes the age of the backups, for the admin
+# health page (docs/DEPLOYMENT.md, "Show their age in the forum").
+# backup_status = "/var/lib/slowpost-status/backups"
+
 # Outgoing mail for sign-in links and digests. Any SMTP relay works (Amazon
 # SES, Mailgun, Fastmail, your mail host). Without this section, emails are
 # written to the log instead, which is enough to try things out.

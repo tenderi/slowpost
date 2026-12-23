@@ -137,7 +137,7 @@ async fn tell_admins(app: &App, about: &Member, r: &Report) -> Result<()> {
             text,
             ..Default::default()
         };
-        if let Err(e) = app.mailer.send(email).await {
+        if let Err(e) = app.send_mail(email).await {
             tracing::warn!("couldn't tell admin {} about a bounce: {e:#}", admin.id);
         }
     }

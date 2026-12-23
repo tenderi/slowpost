@@ -1,5 +1,6 @@
 //! The pure core: no I/O, no clock, no randomness.
 
+pub mod health;
 pub mod imagemeta;
 pub mod markdown;
 pub mod reading;

@@ -73,6 +73,7 @@ pub async fn revoke(app: &App, admin: &Member, member_id: i64, admin_id: i64) ->
     .execute(&mut *tx)
     .await?;
     if ended.rows_affected() > 0 {
+        stop_acting(&mut tx, admin_id, Some(member_id)).await?;
         let who = Target {
             member: Some(member_id),
             ..Default::default()
@@ -81,6 +82,26 @@ pub async fn revoke(app: &App, admin: &Member, member_id: i64, admin_id: i64) ->
         moderation::record(&mut tx, now, admin, action::EGO_REVOKE, who, name).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// Ends admin mode in every session acting as `admin_id`, or only in one
+/// member's. Whatever takes the right away must call this: a session that sends
+/// no request meanwhile would otherwise be back in admin mode, unlogged, if the
+/// right is given back within `ACTING_TTL`.
+pub(super) async fn stop_acting(
+    conn: &mut sqlx::SqliteConnection,
+    admin_id: i64,
+    member_id: Option<i64>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE sessions SET acting_as = NULL, acting_until = NULL
+         WHERE acting_as = ?1 AND (?2 IS NULL OR member_id = ?2)",
+    )
+    .bind(admin_id)
+    .bind(member_id)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

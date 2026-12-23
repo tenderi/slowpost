@@ -3338,6 +3338,61 @@ async fn admin_mode_needs_a_live_link_and_ends_by_itself() {
     assert!(alter_egos::links(&h.app).await.unwrap().is_empty());
 }
 
+/// A browser left idle in admin mode sends nothing between the end and the new
+/// start, so the end itself has to reach its session.
+#[tokio::test]
+async fn admin_mode_that_was_ended_never_comes_back_by_itself() {
+    use slowpost::service::{alter_egos, members};
+    let h = h().await;
+    let (admin, inka, c) = linked(&h).await;
+    let other = h.join(None, "Other", "admin").await;
+    let who = async || {
+        let s = auth::session(&h.app, &c, h.now()).await.unwrap();
+        s.unwrap().id
+    };
+
+    // The link ends and is made again.
+    start_admin_mode(&h, &admin, &c).await;
+    alter_egos::revoke(&h.app, &other, inka.id, admin.id)
+        .await
+        .unwrap();
+    alter_egos::grant(&h.app, &admin, inka.id).await.unwrap();
+    assert_eq!(who().await, inka.id, "link made again");
+
+    // The account loses its role and gets it back.
+    start_admin_mode(&h, &admin, &c).await;
+    assert_eq!(who().await, admin.id);
+    for role in ["member", "admin"] {
+        members::set_role(&h.app, &other, admin.id, role)
+            .await
+            .unwrap();
+    }
+    assert_eq!(who().await, inka.id, "role given back");
+
+    // The account is suspended and let back in.
+    start_admin_mode(&h, &admin, &c).await;
+    assert_eq!(who().await, admin.id);
+    for status in ["suspended", "active"] {
+        members::set_status(&h.app, &other, admin.id, status)
+            .await
+            .unwrap();
+    }
+    assert_eq!(who().await, inka.id, "account active again");
+
+    // Ending one member's link leaves the others' admin mode alone.
+    let bob = h.join(None, "Bob", "member").await;
+    let cb = sign_in(&h, &bob).await;
+    alter_egos::grant(&h.app, &admin, bob.id).await.unwrap();
+    start_admin_mode(&h, &admin, &cb).await;
+    start_admin_mode(&h, &admin, &c).await;
+    alter_egos::revoke(&h.app, &other, inka.id, admin.id)
+        .await
+        .unwrap();
+    assert_eq!(who().await, inka.id);
+    let s = auth::session(&h.app, &cb, h.now()).await.unwrap();
+    assert_eq!(s.unwrap().id, admin.id);
+}
+
 #[tokio::test]
 async fn only_admins_and_the_member_can_see_a_link() {
     let h = h().await;

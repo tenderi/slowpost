@@ -332,6 +332,7 @@ async fn apply_status(
             .bind(target_id)
             .execute(&mut *conn)
             .await?;
+        super::alter_egos::stop_acting(&mut *conn, target_id, None).await?;
         // So does their private reading position.
         sqlx::query("DELETE FROM bookmarks WHERE member_id = ?")
             .bind(target_id)
@@ -380,6 +381,9 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
         member: Some(target_id),
         ..Default::default()
     };
+    if role != "admin" {
+        super::alter_egos::stop_acting(&mut tx, target_id, None).await?;
+    }
     let what = super::moderation::action::ROLE;
     super::moderation::record(&mut tx, now, admin, what, who, role).await?;
     tx.commit().await?;

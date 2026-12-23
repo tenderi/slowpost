@@ -79,6 +79,7 @@ pub async fn h_with(tweak: impl FnOnce(&mut Config)) -> H {
     let clock = Arc::new(Mutex::new(hel(2026, 12, 19, 12, 0)));
     let c = clock.clone();
     app.clock = Arc::new(move || *c.lock().unwrap());
+    app.started = app.now();
     // Most tests are about batched delivery, and read English pages.
     let s = slowpost::service::settings::Settings {
         batched: true,

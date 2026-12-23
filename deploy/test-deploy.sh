@@ -240,3 +240,36 @@ if FAIL_TIMER=1 restore --failover --force; then fail "failover succeeded withou
 grep -q "DNS record here" "$R/out" && fail "failover advised moving DNS without the nightly backup"
 [ -s "$R/curl-errors" ] && fail "a health check had no bounded --max-time"
 echo "restore.sh: all checks passed"
+
+# backup-status.sh: the newest time of each backup; empty when it can't tell.
+B="$T/status"; mkdir -p "$B/stubs" "$B/etc/slowpost" "$B/etc/default"
+echo 'KEY=db' > "$B/etc/default/litestream"
+echo 'KEY=files' > "$B/etc/slowpost/restic.env"
+printf 'dbs:\n  - path: /x\n    replica:\n      url: s3://bucket/x?region=r\n' > "$B/etc/litestream.yml"
+cat > "$B/stubs/litestream" <<'STUB'
+#!/usr/bin/env bash
+[ "$KEY" = db ] && [ "${@: -1}" = 's3://bucket/x?region=r' ] || exit 1
+# As the real one does when it's given an address.
+case "$*" in *-config*) echo "cannot specify a replica URL and the -config flag" >&2; exit 1 ;; esac
+[ -n "$DB_DOWN" ] && { echo "no such bucket" >&2; exit 1; }
+case "$*" in
+  *"-level 0 "*) [ -n "$NO_LEVEL_0" ] && echo '[]' || echo '[{"timestamp":"2026-12-23T10:00:00Z"},{"timestamp":"2026-12-23T11:00:00Z"}]' ;;
+  *) echo '[{"timestamp":"2026-12-22T00:00:00Z"}]' ;;
+esac
+STUB
+cat > "$B/stubs/restic" <<'STUB'
+#!/usr/bin/env bash
+[ "$KEY" = files ] && [ "$1 $2" = "snapshots --no-lock" ] || exit 1
+echo '[{"time":"2026-12-22T03:40:00Z"},{"time":"2026-12-23T03:40:00Z"}]'
+STUB
+chmod +x "$B/stubs/"*
+status() { PATH="$B/stubs:$PATH" SLOWPOST_ETC="$B/etc" SLOWPOST_BACKUP_STATUS="$B/out/backups" bash "$here/backup-status.sh" 2>/dev/null; }
+has() { grep -qx "$1" "$B/out/backups" || fail "backup-status: no line $1"; }
+status || fail "backup-status"
+has "database=2026-12-23T11:00:00Z"; has "files=2026-12-23T03:40:00Z"
+grep -qE '^checked=20[0-9T:-]+Z$' "$B/out/backups" || fail "backup-status did not say when it looked"
+[ "$(stat -c %a "$B/out/backups")" = 644 ] || fail "the forum can't read the backup status"
+[ "$(ls "$B/out")" = backups ] || fail "backup-status left files behind"
+NO_LEVEL_0=1 status; has "database=2026-12-22T00:00:00Z"
+DB_DOWN=1 status; has "database="; has "files=2026-12-23T03:40:00Z"
+echo "backup-status.sh: all checks passed"

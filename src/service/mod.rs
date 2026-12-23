@@ -9,6 +9,7 @@ pub mod bookmarks;
 pub mod digest;
 pub mod email_tokens;
 pub mod export;
+pub mod health;
 pub mod inbound;
 pub mod mail;
 pub mod members;
@@ -41,6 +42,9 @@ pub struct App {
     pub image_permits: Arc<Semaphore>,
     /// Wall time for the edges. Tests swap this for a fixed clock.
     pub clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// When this run of the program began, and how its jobs are doing.
+    pub started: DateTime<Utc>,
+    pub jobs: Arc<health::Jobs>,
 }
 
 impl App {
@@ -51,11 +55,22 @@ impl App {
             mailer,
             image_permits: Arc::new(Semaphore::new(1)),
             clock: Arc::new(Utc::now),
+            started: Utc::now(),
+            jobs: Arc::default(),
         }
     }
 
     pub fn now(&self) -> DateTime<Utc> {
         (self.clock)()
+    }
+
+    /// Sends an email, and remembers whether that worked for the health page.
+    pub async fn send_mail(&self, email: Email) -> anyhow::Result<()> {
+        let result = self.mailer.send(email).await;
+        if let Err(e) = health::sent(self, &result).await {
+            tracing::error!("couldn't record how an email went: {e:#}");
+        }
+        result
     }
 }
 

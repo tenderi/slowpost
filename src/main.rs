@@ -87,17 +87,16 @@ async fn main() -> anyhow::Result<()> {
             let to = args.get(1).context("test-email needs an address")?;
             let (_, app) = open(&config).await?;
             let s = settings::load(&app).await?;
-            app.mailer
-                .send(Email {
-                    to: to.clone(),
-                    subject: format!("Test message from {}", s.instance_name),
-                    text: format!(
-                        "If you can read this, {} can send email.\n",
-                        app.cfg.base_url
-                    ),
-                    ..Default::default()
-                })
-                .await?;
+            app.send_mail(Email {
+                to: to.clone(),
+                subject: format!("Test message from {}", s.instance_name),
+                text: format!(
+                    "If you can read this, {} can send email.\n",
+                    app.cfg.base_url
+                ),
+                ..Default::default()
+            })
+            .await?;
             println!("sent (or logged, without a [mail] section)");
             Ok(())
         }

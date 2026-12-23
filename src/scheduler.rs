@@ -2,14 +2,21 @@
 //! slot comes, sends digests, reminds inviters of unused invites, and tidies
 //! expired links. No cron, no queue.
 
-use crate::service::{App, auth, digest, posts};
+use crate::service::{App, auth, digest, health, posts};
 use std::time::Duration;
 
 pub const TICK: Duration = Duration::from_secs(20);
 
+/// One tick, remembered for the health page.
+pub async fn tick(app: &App) -> anyhow::Result<()> {
+    let result = work(app).await;
+    app.jobs.background.record(&result, app.now());
+    result
+}
+
 /// One tick's work. Delivery runs before the digest, so posts delivered at
 /// the digest's own time are in it.
-pub async fn tick(app: &App) -> anyhow::Result<()> {
+async fn work(app: &App) -> anyhow::Result<()> {
     let now = app.now();
     let delivered = posts::deliver_due(app, now).await?;
     if delivered > 0 {
@@ -27,6 +34,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         tracing::info!("sent {reminded} invite reminder(s)");
     }
     auth::cleanup(app, now).await?;
+    health::mark(app, now).await?;
     Ok(())
 }
 

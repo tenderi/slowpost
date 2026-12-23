@@ -1479,4 +1479,71 @@ pub static TABLE: &[(&str, &str)] = &[
         "Their emails have started again.",
         "Jäsenelle lähetetään taas sähköpostia.",
     ),
+    ("Health", "Kunto"),
+    ("Admin: health", "Ylläpito: kunto"),
+    ("Fine", "Kunnossa"),
+    ("Check this", "Tarkista"),
+    ("Unknown", "Ei tiedossa"),
+    ("Last worked {}.", "Toimi viimeksi {}."),
+    (
+        "Hasn't worked yet since the forum started.",
+        "Ei ole vielä toiminut foorumin käynnistyksen jälkeen.",
+    ),
+    (
+        "The newest one seen is from {}, but nobody has checked lately.",
+        "Uusin nähty on ajalta {}, mutta tilannetta ei ole tarkistettu viime aikoina.",
+    ),
+    ("The newest one is from {}.", "Uusin on ajalta {}."),
+    (
+        "The forum can't see this backup. The deployment guide tells how to show its age here.",
+        "Foorumi ei näe tätä varmuuskopiota. Asennusohje kertoo, miten sen iän saa näkyviin tähän.",
+    ),
+    ("Something needs a look.", "Jokin kaipaa tarkistusta."),
+    (
+        "Nothing is known to be wrong, but not everything could be checked.",
+        "Vikoja ei ole tiedossa, mutta kaikkea ei voitu tarkistaa.",
+    ),
+    ("Everything looks fine.", "Kaikki näyttää olevan kunnossa."),
+    ("What", "Kohde"),
+    ("State", "Tila"),
+    ("Details", "Lisätiedot"),
+    ("Background work", "Taustatyöt"),
+    (
+        "It delivers posts and sends the emails.",
+        "Ne toimittavat viestit ja lähettävät sähköpostit.",
+    ),
+    ("Outgoing email", "Lähtevä sähköposti"),
+    (
+        "The newest email went out {}.",
+        "Uusin sähköposti lähti {}.",
+    ),
+    (
+        "No email has gone out since this page was added.",
+        "Sähköpostia ei ole lähtenyt tämän sivun käyttöönoton jälkeen.",
+    ),
+    (
+        "Not set up: emails, sign-in links included, only go to the server's log.",
+        "Ei käytössä: sähköpostit, myös kirjautumislinkit, menevät vain palvelimen lokiin.",
+    ),
+    ("Posts by email", "Viestit sähköpostitse"),
+    ("Disk", "Levy"),
+    ("{} free of {}.", "Vapaana {} / {}."),
+    ("The database takes {}.", "Tietokanta vie {}."),
+    ("Database backup", "Tietokannan varmuuskopio"),
+    (
+        "Backup of images and settings",
+        "Kuvien ja asetusten varmuuskopio",
+    ),
+    (
+        "Newest emails that failed",
+        "Uusimmat epäonnistuneet sähköpostit",
+    ),
+    (
+        "The mail relay refused these. Emails that come back later are shown under Members.",
+        "Sähköpostin välityspalvelin ei ottanut näitä vastaan. Myöhemmin palautuneet näkyvät Jäsenet-sivulla.",
+    ),
+    (
+        "Slowpost {}, running since {}.",
+        "Slowpost {}, käynnissä {} alkaen.",
+    ),
 ];

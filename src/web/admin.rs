@@ -3,11 +3,13 @@
 use super::layout;
 use super::{Admin, Ctx, Flash, TEXT_LIMIT, WebResult, allow_body, go, go_error};
 use crate::db::parse_ts;
+use crate::domain::health::State as Health;
 use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
 use crate::service::{
-    App, AppError, alter_egos, auth, boards, members, moderation, posts, undeliverable, uploads,
+    App, AppError, alter_egos, auth, boards, health, members, moderation, posts, undeliverable,
+    uploads,
 };
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
@@ -36,6 +38,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/members", get(members_page))
         .route("/admin/data", get(data_page))
         .route("/admin/data/prune", post(data_prune))
+        .route("/admin/health", get(health_page))
         .route("/admin/log", get(log_page))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
@@ -60,6 +63,7 @@ fn tabs(active: &str) -> Html {
             (tab("/admin/boards", t("Boards"), "boards"))
             (tab("/admin/members", t("Members"), "members"))
             (tab("/admin/data", t("Data"), "data"))
+            (tab("/admin/health", t("Health"), "health"))
             (tab("/admin/log", t("Log"), "log"))
         }
     }
@@ -493,6 +497,99 @@ async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
         n => tf("Deleted {} unused images.", &[&n]),
     };
     Ok(go("/admin/data", Some(&msg)))
+}
+
+fn gb(bytes: u64) -> String {
+    let gb = bytes as f64 / 1024.0 / 1024.0 / 1024.0;
+    if gb < 1.0 {
+        mb(bytes as i64)
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+/// How the machine is doing: nothing here is about what members do.
+async fn health_page(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let r = health::report(&app, cx.now).await?;
+    let failures = health::mail_failures(&app, 5).await?;
+    let when = |at| layout::when(at, cx.now, cx.tz());
+    let state = |s: Health| {
+        let (class, label) = match s {
+            Health::Fine => ("ok", t("Fine")),
+            Health::Check => ("bad", t("Check this")),
+            Health::Unknown => ("unknown", t("Unknown")),
+        };
+        html! { span class={"state " (class)} { (label) } }
+    };
+    let last = |c: &health::Check| {
+        html! {
+            @match c.at {
+                Some(at) => { (tf("Last worked {}.", &[&when(at)])) }
+                None => { (t("Hasn't worked yet since the forum started.")) }
+            }
+            @if let Some(e) = &c.error { br; span.small.muted { (e) } }
+        }
+    };
+    let backup = |c: &health::Check| {
+        html! {
+            @match (c.at, c.state) {
+                (Some(at), Health::Unknown) => { (tf("The newest one seen is from {}, but nobody has checked lately.", &[&when(at)])) }
+                (Some(at), _) => { (tf("The newest one is from {}.", &[&when(at)])) }
+                (None, _) => { (t("The forum can't see this backup. The deployment guide tells how to show its age here.")) }
+            }
+        }
+    };
+    let row = |name: &str, s: Health, detail: Html| {
+        html! { tr { th scope="row" { (name) } td { (state(s)) } td { (detail) } } }
+    };
+    let states = r.states();
+    let bad = states.iter().filter(|s| **s == Health::Check).count();
+    let body = html! {
+        h1 { (t("Admin")) }
+        (tabs("health"))
+        p {
+            @if bad > 0 { b { (t("Something needs a look.")) } }
+            @else if states.contains(&Health::Unknown) { (t("Nothing is known to be wrong, but not everything could be checked.")) }
+            @else { (t("Everything looks fine.")) }
+        }
+        table.mod-log.health {
+            thead { tr { th { (t("What")) } th { (t("State")) } th { (t("Details")) } } }
+            tbody {
+                (row(t("Background work"), r.background.state, html! { (last(&r.background)) " " span.small.muted { (t("It delivers posts and sends the emails.")) } }))
+                @match &r.mail {
+                    Some(c) => {
+                        (row(t("Outgoing email"), c.state, html! {
+                            @match c.at {
+                                Some(at) => { (tf("The newest email went out {}.", &[&when(at)])) }
+                                None => { (t("No email has gone out since this page was added.")) }
+                            }
+                            @if let Some(e) = &c.error { br; span.small.muted { (e) } }
+                        }))
+                    }
+                    None => { (row(t("Outgoing email"), Health::Check, html! { (t("Not set up: emails, sign-in links included, only go to the server's log.")) })) }
+                }
+                @if let Some(c) = &r.inbox { (row(t("Posts by email"), c.state, last(c))) }
+                (row(t("Disk"), r.disk.state, html! {
+                    @if r.disk.total > 0 { (tf("{} free of {}.", &[&gb(r.disk.free), &gb(r.disk.total)])) " " }
+                    span.small.muted { (tf("The database takes {}.", &[&gb(r.disk.database)])) }
+                }))
+                (row(t("Database backup"), r.database_backup.state, backup(&r.database_backup)))
+                (row(t("Backup of images and settings"), r.files_backup.state, backup(&r.files_backup)))
+            }
+        }
+        @if !failures.is_empty() {
+            h2 { (t("Newest emails that failed")) }
+            p.small.muted { (t("The mail relay refused these. Emails that come back later are shown under Members.")) }
+            ul { @for (at, e) in &failures { li { (when(parse_ts(at))) ": " (e) } } }
+        }
+        p.small.muted { (tf("Slowpost {}, running since {}.", &[&env!("CARGO_PKG_VERSION"), &when(app.started)])) }
+    };
+    Ok(cx.page(t("Admin: health"), "admin", &flash, body))
 }
 
 #[derive(Deserialize)]

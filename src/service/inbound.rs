@@ -81,7 +81,7 @@ async fn tell(app: &App, to: &str, subject: &str, text: String) {
         text,
         ..Default::default()
     };
-    if let Err(e) = app.mailer.send(email).await {
+    if let Err(e) = app.send_mail(email).await {
         tracing::warn!("couldn't answer an emailed post: {e:#}");
     }
 }
@@ -382,7 +382,9 @@ pub async fn run(app: App) {
     }
     tracing::info!("checking for emailed posts every {} s", POLL.as_secs());
     loop {
-        if let Err(e) = poll_once(&app).await {
+        let result = poll_once(&app).await;
+        app.jobs.inbox.record(&result, app.now());
+        if let Err(e) = result {
             tracing::error!("checking the reply mailbox failed: {e:#}");
         }
         tokio::time::sleep(POLL).await;

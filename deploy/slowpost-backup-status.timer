@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly look at the age of Slowpost's backups
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

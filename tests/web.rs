@@ -4250,3 +4250,111 @@ async fn an_admin_confirms_the_bounce_reports() {
     let r = send(&h, ses(&hook, "x")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+/// The row of the health page named `name`, as text with its state's class.
+fn health_row<'a>(page: &'a str, name: &str) -> &'a str {
+    let from = page.find(&format!("<th scope=\"row\">{name}</th>"));
+    let row = &page[from.unwrap_or_else(|| panic!("no {name}: {page}"))..];
+    &row[..row.find("</tr>").unwrap()]
+}
+
+#[tokio::test]
+async fn the_health_page_says_only_what_was_checked() {
+    use slowpost::db::ts;
+    use slowpost::service::Email;
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let (ca, c) = (sign_in(&h, &admin).await, sign_in(&h, &anna).await);
+    let r = send(&h, get("/admin/health", Some(&c))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let page = async || send(&h, get("/admin/health", Some(&ca))).await.body;
+    let state = |p: &str, name: &str, class: &str| {
+        let row = health_row(p, name);
+        assert!(row.contains(&format!("class=\"state {class}\"")), "{row}");
+    };
+
+    // Just started: nothing has run, and nobody has looked at the backups.
+    let p = page().await;
+    state(&p, "Background work", "unknown");
+    state(&p, "Outgoing email", "ok");
+    state(&p, "Posts by email", "unknown");
+    state(&p, "Database backup", "unknown");
+    assert!(!p.contains("Everything looks fine"));
+
+    // A round of work, and a report on the backups.
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    let report = |db: i64, files: i64| {
+        let ago = |hours| ts(h.now() - chrono::Duration::hours(hours));
+        let text = format!(
+            "database={}\nfiles={}\nchecked={}\n",
+            ago(db),
+            ago(files),
+            ago(0)
+        );
+        std::fs::write(&h.app.cfg.backup_status, text).unwrap();
+    };
+    report(1, 20);
+    for layout in ["cards", "classic"] {
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let p = page().await;
+        for name in [
+            "Background work",
+            "Database backup",
+            "Backup of images and settings",
+        ] {
+            state(&p, name, "ok");
+        }
+    }
+    // One backup can be old while the other is fresh.
+    report(4, 20);
+    let p = page().await;
+    state(&p, "Database backup", "bad");
+    state(&p, "Backup of images and settings", "ok");
+    assert!(p.contains("Something needs a look."));
+
+    // A refused email shows, without the address, until one goes through.
+    let mail = || Email {
+        to: "anna@example.org".into(),
+        ..Default::default()
+    };
+    h.advance(chrono::Duration::minutes(1));
+    *h.mail.fail.lock().unwrap() = true;
+    assert!(h.app.send_mail(mail()).await.is_err());
+    let p = page().await;
+    state(&p, "Outgoing email", "bad");
+    assert!(health_row(&p, "Outgoing email").contains("mail relay unreachable"));
+    *h.mail.fail.lock().unwrap() = false;
+    h.advance(chrono::Duration::minutes(1));
+    h.app.send_mail(mail()).await.unwrap();
+    let p = page().await;
+    state(&p, "Outgoing email", "ok");
+    assert!(p.contains("Newest emails that failed"));
+
+    // The background work stopping is noticed.
+    h.advance(chrono::Duration::minutes(6));
+    state(&page().await, "Background work", "bad");
+}
+
+/// Without it, a replica that stopped looks like a quiet forum.
+#[tokio::test]
+async fn an_hourly_mark_keeps_the_replica_moving_while_backups_are_watched() {
+    use slowpost::service::settings::get_state;
+    let h = h().await;
+    let mark = async || {
+        slowpost::scheduler::tick(&h.app).await.unwrap();
+        get_state(&h.app, "backup_mark").await.unwrap()
+    };
+    assert_eq!(mark().await, None);
+    std::fs::write(&h.app.cfg.backup_status, "").unwrap();
+    let first = mark().await;
+    assert!(first.is_some());
+    h.advance(chrono::Duration::minutes(59));
+    assert_eq!(mark().await, first);
+    h.advance(chrono::Duration::minutes(1));
+    assert_ne!(mark().await, first);
+}

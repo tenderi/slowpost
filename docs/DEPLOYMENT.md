@@ -191,6 +191,21 @@ systemctl start slowpost-backup.service && journalctl -u slowpost-backup -n 20
 
 Retention: database snapshots for 30 days (Litestream), and images and config as 7 daily, 4 weekly and 6 monthly snapshots (restic).
 
+### Show their age in the forum
+
+**Admin → Health** shows how old each backup is, but only if something tells it: the forum has no keys to the backups. This small job looks in S3 every hour and writes down the time of the newest copy of each:
+
+```sh
+apt install jq
+install -D -m 755 deploy/backup-status.sh /usr/local/lib/slowpost/backup-status
+cp deploy/slowpost-backup-status.service deploy/slowpost-backup-status.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now slowpost-backup-status.timer
+systemctl start slowpost-backup-status && cat /var/lib/slowpost-status/backups
+```
+
+The file should have three times in it. An empty one means that backup couldn't be seen, and the page then says "Unknown" rather than guessing. While the file exists, the forum writes a mark to its database once an hour, so that a stopped replica can be told from a quiet forum. To keep the file elsewhere, set `backup_status` in `config.toml`. A replacement server needs these steps again.
+
 ### Test the restore before inviting anyone
 
 Do this on a second, throwaway server, and again a couple of times a year:
@@ -240,7 +255,7 @@ A deploy for a pull request from a fork never runs: the workflow only deploys CI
 ## Operations
 
 - **Logs:** `journalctl -u slowpost`. Without a `[mail]` section, sign-in links show up here.
-- **Health:** `curl http://127.0.0.1:8080/healthz` prints `ok`.
+- **Health:** `curl http://127.0.0.1:8080/healthz` prints `ok`. **Admin → Health** shows whether the background work runs, whether email goes out, free disk space and the age of the backups. It doesn't alert anyone, and it can't be read while the forum is down, so keep an outside check on `/healthz` too.
 - **Storage:** Admin → Settings shows total image storage; set a per-member quota there if needed.
 - **A member changes email address:** they do it themselves under Profile → Email address, confirming from the new address. If they've lost the old address and can't sign in (no open session, no passkey), an admin can't change it for them: invite them again with the new address, and suspend the old account.
 - **An announcement now** ("the server moves tonight"): with instant delivery, just post it. With batches, write it as an admin, send it, then press **Deliver now** on the waiting post.

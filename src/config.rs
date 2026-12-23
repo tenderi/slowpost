@@ -20,6 +20,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// No mail section: links are written to the log instead of sent.
     pub mail: Option<MailConfig>,
+    /// Where `deploy/backup-status.sh` writes how old the backups are.
+    pub backup_status: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +71,8 @@ struct File {
     timezone: String,
     data_dir: Option<PathBuf>,
     mail: Option<MailFile>,
+    #[serde(default = "default_backup_status")]
+    backup_status: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +111,10 @@ fn default_imap_port() -> u16 {
 }
 fn default_mailbox() -> String {
     "INBOX".into()
+}
+
+fn default_backup_status() -> PathBuf {
+    "/var/lib/slowpost-status/backups".into()
 }
 
 fn default_listen() -> String {
@@ -235,6 +243,7 @@ impl Config {
             tz,
             data_dir,
             mail,
+            backup_status: f.backup_status,
         })
     }
 
@@ -243,6 +252,7 @@ impl Config {
             base_url: "http://forum.test".into(),
             listen: "127.0.0.1:0".into(),
             tz: chrono_tz::Europe::Helsinki,
+            backup_status: data_dir.join("backup-status"),
             data_dir,
             mail: None,
         }

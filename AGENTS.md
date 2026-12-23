@@ -2,6 +2,8 @@
 
 Read this before changing anything. `CLAUDE.md` is a link to this file.
 
+Before working on a live deployment, check the workspace's `../AGENTS.md` or `../CLAUDE.md` for the **Slowpost VPS** section. If you're in a nested worktree, look in the parent directory of the main checkout. Keep those notes outside this repository.
+
 Slowpost is a small, invite-only forum: one Rust binary, one SQLite file and one config file. What it is and why: `README.md`. Every product decision, with reasons: `docs/DESIGN.md` (read its "Decisions" section). Running it on a server: `docs/DEPLOYMENT.md`.
 
 ## The repository is public

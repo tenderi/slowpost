@@ -23,7 +23,9 @@
 #   - deploy/install.sh has been run (binary, user, systemd unit);
 #   - litestream (with deploy/litestream-env.conf) and restic are installed;
 #   - /etc/litestream.yml, /etc/default/litestream, /etc/slowpost/restic.env
-#     and /etc/slowpost/restic.password are in place (copies of the old ones).
+#     and /etc/slowpost/restic.password are in place (copies of the old ones,
+#     e.g. from deploy/secrets.sh load). A failover keeps a config.toml that
+#     `secrets.sh load --config` put in place, instead of the nightly copy.
 # The SLOWPOST_* variables below exist for deploy/test-deploy.sh.
 set -euo pipefail
 
@@ -81,7 +83,17 @@ restic "${lock[@]}" restore latest --tag slowpost --target "$stage"
 # the same filesystem this is only a rename.
 rm -rf "$data/uploads"
 mv "$stage$snap/uploads" "$data/uploads"
-if [ "$mode" = failover ]; then
+# A config that deploy/secrets.sh load --config put in place, still as it
+# left it, is kept: it may be newer than the nightly copy.
+from_secrets=no
+mark="$etc/slowpost/config-from-secrets"
+if [ -e "$mark" ] && [ -e "$data/config.toml" ] \
+   && [ "$(sha256sum < "$data/config.toml" | cut -d' ' -f1)" = "$(cat "$mark")" ]; then
+  from_secrets=yes
+fi
+if [ "$mode" = failover ] && [ "$from_secrets" = yes ]; then
+  echo "(kept the config.toml from Secrets Manager; the nightly copy is in $stage$snap)"
+elif [ "$mode" = failover ]; then
   install -m 600 "$stage$snap/config.toml" "$data/config.toml"
 else
   echo "(drill: kept this server's config.toml; the backed-up one is in $stage$snap)"
@@ -127,5 +139,7 @@ if [ "$mode" = drill ]; then
   echo "Restored for a drill. Litestream and the nightly backup stay off here."
   echo "Sign in and check the newest posts and a few images, then delete this server."
 else
+  # Only now: a retry after a failure must still keep that config.
+  [ "$from_secrets" = yes ] && rm -f "$mark"
   echo "Restored, and replicating from this server. Move the DNS record here."
 fi

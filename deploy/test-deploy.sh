@@ -187,7 +187,11 @@ mkdir -p "$R/units"
 chmod +x "$R/stubs/"*
 restore() {
     rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
-    printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
+    printf 'base_url = "%s"\n' "${START_CONFIG:-https://drill}" > "$R/data/config.toml"
+    # MARK: as if secrets.sh load --config had put this config in place;
+    # EDITED: and someone changed it since.
+    [ -n "${MARK:-}" ] && sha256sum < "$R/data/config.toml" | cut -d' ' -f1 > "$R/etc/slowpost/config-from-secrets"
+    [ -n "${EDITED:-}" ] && echo '# edited' >> "$R/data/config.toml"
     PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
         SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
         bash "$here/restore.sh" "$@" > "$R/out" 2>&1
@@ -214,6 +218,28 @@ grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start l
 grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
 [ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
   "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"
+# A config from Secrets Manager (marked, unchanged) beats the nightly copy;
+# a marked config that changed since does not; a drill ignores the mark.
+mark="$R/etc/slowpost/config-from-secrets"
+START_CONFIG=https://secrets MARK=1 restore --failover --force || fail "failover with a config from Secrets Manager"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "failover replaced the Secrets Manager config with the older nightly one"
+grep -q imap "$R/stage/var/lib/slowpost/config.toml" || fail "failover did not keep the nightly config to compare"
+[ ! -e "$mark" ] || fail "failover left the config mark behind"
+# A failover that fails keeps the mark, so a retry still keeps that config.
+if START_CONFIG=https://secrets MARK=1 CURL_FAILS=99 restore --failover --force; then fail "failover succeeded with slowpost unhealthy"; fi
+[ -e "$mark" ] || fail "a failed failover removed the config mark"
+cp "$R/data/config.toml" "$R/kept.toml"
+rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
+PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
+    SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
+    bash "$here/restore.sh" --failover --force > "$R/out" 2>&1 || fail "retried failover"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "a retried failover replaced the Secrets Manager config"
+[ ! -e "$mark" ] || fail "a successful retry left the config mark behind"
+START_CONFIG=https://secrets MARK=1 EDITED=1 restore --failover --force || fail "failover with an edited config"
+[ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover kept a config changed since it was loaded"
+START_CONFIG=https://secrets MARK=1 restore --drill --force || fail "drill with a marked config"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "drill did not keep its own config"
+rm -f "$mark"
 # Slowpost never gets healthy: both modes fail, say nothing of success,
 # and failover switches on no backups. A slow start still cuts over.
 for m in --drill --failover; do
@@ -273,3 +299,75 @@ grep -qE '^checked=20[0-9T:-]+Z$' "$B/out/backups" || fail "backup-status did no
 NO_LEVEL_0=1 status; has "database=2026-12-22T00:00:00Z"
 DB_DOWN=1 status; has "database="; has "files=2026-12-23T03:40:00Z"
 echo "backup-status.sh: all checks passed"
+
+# secrets.sh: save puts the backup keys and config into one secret without
+# the values ever reaching the command line; load puts the keys back, and
+# config.toml only with --config.
+K="$T/secrets"; mkdir -p "$K/stubs" "$K/a/etc/slowpost" "$K/a/etc/default" "$K/a/data" "$K/b/data"
+echo 'url: s3://bucket/litestream' > "$K/a/etc/litestream.yml"
+echo 'AWS_SECRET_ACCESS_KEY=db-key' > "$K/a/etc/default/litestream"
+echo 'RESTIC_REPOSITORY=s3:bucket/restic' > "$K/a/etc/slowpost/restic.env"
+echo 'correct horse "battery" staple' > "$K/a/etc/slowpost/restic.password"
+printf 'base_url = "https://live"\n[mail]\nsmtp_host = "smtp.example.org"\n' > "$K/a/data/config.toml"
+echo 'SLOWPOST_SMTP_PASSWORD=mail-secret' > "$K/a/etc/slowpost/env"
+cat > "$K/stubs/aws" <<STUB
+#!/usr/bin/env bash
+echo "aws \$*" >> "$K/calls"
+store="$K/store.json"
+arg() { local want=\$1; shift; while [ \$# -gt 0 ]; do [ "\$1" = "\$want" ] && { echo "\$2"; return; }; shift; done; }
+case "\$2" in
+  describe-secret) [ -e "\$store" ] ;;
+  create-secret) [ -e "\$store" ] && exit 1; f=\$(arg --secret-string "\$@"); cp "\${f#file://}" "\$store"; echo v1 ;;
+  put-secret-value) [ -e "\$store" ] || exit 1; f=\$(arg --secret-string "\$@"); cp "\${f#file://}" "\$store"; echo v2 ;;
+  get-secret-value) [ -e "\$store" ] && cat "\$store" ;;
+  *) exit 1 ;;
+esac
+STUB
+printf '#!/bin/sh\necho 0\n' > "$K/stubs/id"
+cat > "$K/stubs/chown" <<STUB
+#!/bin/sh
+echo "chown \$*" >> "$K/calls"
+STUB
+chmod +x "$K/stubs/"*
+secrets() { local side=$1; shift; PATH="$K/stubs:$PATH" SLOWPOST_ETC="$K/$side/etc" SLOWPOST_DATA="$K/$side/data" \
+    bash "$here/secrets.sh" "$@" > "$K/out" 2>&1; }
+if secrets a save 2>/dev/null; then fail "secrets.sh ran without a secret id"; fi
+if secrets a fetch slowpost/forum; then fail "secrets.sh accepted an unknown command"; fi
+if secrets a save slowpost/forum --config; then fail "save accepted --config"; fi
+secrets a save slowpost/forum || fail "first save: $(cat "$K/out")"
+grep -q 'create-secret' "$K/calls" || fail "first save did not create the secret"
+grep -qE 'db-key|horse|mail-secret' "$K/calls" "$K/out" && fail "a secret value reached the command line or the output"
+grep -q "saved to slowpost/forum: litestream.yml litestream restic.env restic.password config.toml env" "$K/out" \
+    || fail "save did not name what it saved: $(cat "$K/out")"
+echo 'correct horse battery staple 2' > "$K/a/etc/slowpost/restic.password"
+secrets a save slowpost/forum || fail "second save"
+grep -q 'put-secret-value' "$K/calls" || fail "a second save did not update the secret"
+# A new server: keys back in place with their modes, config left alone.
+printf 'base_url = "https://drill"\n' > "$K/b/data/config.toml"
+: > "$K/calls"
+secrets b load slowpost/forum || fail "load: $(cat "$K/out")"
+cmp -s "$K/a/etc/slowpost/restic.password" "$K/b/etc/slowpost/restic.password" || fail "load did not restore the newest restic password"
+for f in litestream.yml default/litestream slowpost/restic.env; do
+    cmp -s "$K/a/etc/$f" "$K/b/etc/$f" || fail "load did not restore $f"
+done
+[ "$(stat -c %a "$K/b/etc/default/litestream")" = 600 ] || fail "the litestream keys are not root-only"
+[ "$(stat -c %a "$K/b/etc/slowpost/restic.password")" = 600 ] || fail "the restic password is not root-only"
+[ "$(stat -c %a "$K/b/etc/litestream.yml")" = 644 ] || fail "litestream.yml has the wrong mode"
+grep -q drill "$K/b/data/config.toml" || fail "load without --config replaced config.toml (live mail on a drill)"
+[ ! -e "$K/b/etc/slowpost/env" ] || fail "load without --config wrote the mail passwords (live mail on a drill)"
+grep -qE 'db-key|horse|mail-secret' "$K/out" && fail "load printed a secret value"
+# The real server: --config brings the mail settings, owned by the forum.
+secrets b load slowpost/forum --config || fail "load --config"
+cmp -s "$K/a/data/config.toml" "$K/b/data/config.toml" || fail "load --config did not restore config.toml"
+cmp -s "$K/a/etc/slowpost/env" "$K/b/etc/slowpost/env" || fail "load --config did not restore the mail passwords in /etc/slowpost/env"
+[ "$(stat -c %a "$K/b/etc/slowpost/env")" = 600 ] || fail "/etc/slowpost/env is not root-only"
+[ "$(stat -c %a "$K/b/data/config.toml")" = 600 ] || fail "config.toml is not private"
+grep -q "^chown slowpost:slowpost $K/b/data/config.toml$" "$K/calls" || fail "config.toml not handed to the forum's user"
+[ "$(cat "$K/b/etc/slowpost/config-from-secrets")" = "$(sha256sum < "$K/b/data/config.toml" | cut -d' ' -f1)" ] \
+    || fail "load --config did not mark the config for restore.sh"
+# Without a config there's nothing worth saving; without a secret, nothing loads.
+mv "$K/a/data/config.toml" "$K/config.saved"
+if secrets a save slowpost/forum; then fail "save succeeded without config.toml"; fi
+rm "$K/store.json"
+if secrets b load slowpost/forum; then fail "load succeeded without a secret"; fi
+echo "secrets.sh: all checks passed"

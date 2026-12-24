@@ -85,6 +85,7 @@ days, L a week or more, or a new dependency.
   instead of showing it.
 - **14. Post templates per board.** A board can offer a starting text, such as
   "Book: / Author: / Thoughts:" for a reading board. *Size S.*
+  *Built (December 2026).*
 ## Conversation shape
 
 - **19. Long-form "essays" board type.** One post per member per week, replies

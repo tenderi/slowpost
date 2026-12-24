@@ -1273,7 +1273,7 @@ async fn new_thread_page(
             (layout::composer(&Composer {
                 action: &format!("/b/{}/new", b.slug),
                 title: Some(""),
-                body: "",
+                body: &b.template,
                 eta: cx.eta_label(),
                 status: "new",
                 autosave: true,

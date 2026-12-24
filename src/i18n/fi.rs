@@ -1552,4 +1552,16 @@ pub static TABLE: &[(&str, &str)] = &[
         "Slowpost {}, running since {}.",
         "Slowpost {}, käynnissä {} alkaen.",
     ),
+    (
+        "Starting text for new threads",
+        "Aloitusteksti uusille ketjuille",
+    ),
+    (
+        "optional Markdown, like “Book: / Author: / Thoughts:”; the writer can change or delete it",
+        "valinnainen, Markdownia, esimerkiksi ”Kirja: / Kirjailija: / Ajatuksia:”; kirjoittaja voi muuttaa tai poistaa sen",
+    ),
+    (
+        "Keep the starting text under 2000 characters.",
+        "Pidä aloitusteksti alle 2000 merkissä.",
+    ),
 ];

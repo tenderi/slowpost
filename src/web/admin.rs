@@ -196,6 +196,8 @@ async fn boards_page(
                         span.small.muted { "/b/" (b.slug) }
                     }
                     label { (t("Description")) input type="text" name="description" value=(b.description) maxlength="200"; }
+                    label { (t("Starting text for new threads")) " " span.hint { (t("optional Markdown, like “Book: / Author: / Thoughts:”; the writer can change or delete it")) }
+                        textarea name="template" rows="3" lang=(crate::i18n::content().code()) maxlength=(boards::MAX_TEMPLATE) { (b.template) } }
                     div.row {
                         button type="submit" { (t("Save")) }
                         @if i > 0 { button type="submit" formaction={"/admin/boards/" (b.id) "/up"} { (t("↑ Up")) } }
@@ -221,6 +223,8 @@ struct BoardForm {
     name: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    template: String,
 }
 
 fn back(r: Result<(), AppError>, ok: &str) -> WebResult {
@@ -251,7 +255,7 @@ async fn board_update(
     Form(f): Form<BoardForm>,
 ) -> WebResult {
     back(
-        boards::update(&app, &me, id, &f.name, &f.description).await,
+        boards::update(&app, &me, id, &f.name, &f.description, &f.template).await,
         t("Board saved."),
     )
 }

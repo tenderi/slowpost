@@ -4503,3 +4503,66 @@ async fn a_forum_without_mail_is_not_all_fine() {
         assert!(row.contains("class=\"state bad\""), "{layout}: {row}");
     }
 }
+
+/// A board's starting text fills the writing box of a new thread, in both
+/// layouts, and the writer may send something else entirely.
+#[tokio::test]
+async fn a_board_can_offer_a_starting_text() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let books = h.board(&admin, "Books").await;
+        let other = h.board(&admin, "Other").await;
+        let ca = sign_in(&h, &admin).await;
+        let path = format!("/admin/boards/{}", books.id);
+        let r = send(
+            &h,
+            form(
+                &path,
+                Some(&ca),
+                "name=Books&description=&template=Book%3A%0D%0AAuthor%3A%0D%0AThoughts%3A%0D%0A",
+            ),
+        )
+        .await;
+        assert!(
+            r.location().starts_with("/admin/boards?notice="),
+            "{layout}"
+        );
+        let p = send(&h, get("/admin/boards", Some(&ca))).await.body;
+        assert!(
+            p.contains(">Book:\nAuthor:\nThoughts:</textarea>"),
+            "{layout}"
+        );
+        let too_long = "x".repeat(2001);
+        let r = send(
+            &h,
+            form(&path, Some(&ca), &format!("name=Books&template={too_long}")),
+        )
+        .await;
+        assert!(r.location().starts_with("/admin/boards?error="), "{layout}");
+
+        let c = sign_in(&h, &anna).await;
+        let p = send(&h, get("/b/books/new", Some(&c))).await.body;
+        assert!(
+            p.contains("spellcheck=\"true\">Book:\nAuthor:\nThoughts:</textarea>"),
+            "{layout}"
+        );
+        let p = send(&h, get(&format!("/b/{}/new", other.slug), Some(&c)))
+            .await
+            .body;
+        assert!(p.contains("spellcheck=\"true\"></textarea>"), "{layout}");
+        // Members can't set it.
+        let r = send(&h, form(&path, Some(&c), "name=Books&template=Mine")).await;
+        assert_ne!(r.status, StatusCode::OK);
+        let b = slowpost::service::boards::get(&h.app, books.id)
+            .await
+            .unwrap();
+        assert_eq!(b.template, "Book:\nAuthor:\nThoughts:");
+    }
+}

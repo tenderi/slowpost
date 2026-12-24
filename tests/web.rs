@@ -4564,6 +4564,9 @@ async fn a_board_can_offer_a_starting_text() {
             .await
             .unwrap();
         assert_eq!(b.template, "Book:\nAuthor:\nThoughts:");
+    }
+}
+
 /// New members are pointed at the introductions board with an ordinary
 /// link, in the confirmation email and on the page they land on. Nothing is
 /// posted or announced for them.
@@ -4655,8 +4658,12 @@ async fn new_members_are_invited_to_introduce_themselves() {
             "{layout}"
         );
 
-        // A deleted board is forgotten, not linked.
+        // A deleted board is forgotten, not linked, even when a new board
+        // gets its id.
         boards::delete(&h.app, &admin, hello.id).await.unwrap();
+        let next = h.board(&admin, "Recipes").await;
+        assert_eq!(next.id, hello.id, "SQLite reuses the id");
+        assert_eq!(settings::load(&h.app).await.unwrap().intro_board, None);
         let (text, c) = join("Inka").await;
         assert!(!text.contains("say hello"), "{text}");
         let p = send(&h, get("/profile?welcome=1", Some(&c))).await.body;

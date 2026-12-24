@@ -175,10 +175,18 @@ pub async fn delete(app: &App, admin: &Member, id: i64) -> Result<()> {
     if threads > 0 {
         return invalid("Only an empty board can be deleted. This one has threads.");
     }
+    let mut tx = app.db.begin().await?;
     sqlx::query("DELETE FROM boards WHERE id = ?")
         .bind(id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    // A new board may get this id again: it mustn't become the
+    // introductions board without an admin choosing it.
+    sqlx::query("UPDATE settings SET value = '' WHERE key = 'intro_board' AND value = ?")
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

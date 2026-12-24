@@ -2,7 +2,7 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
-## Unreleased
+## 0.4.0 (2026-12-24)
 
 ### Added
 

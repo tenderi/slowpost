@@ -493,6 +493,9 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                         }
                     }
                 }
+                @if !mine {
+                    a.report href={"/p/" (p.id) "/report"} { (t("Report")) }
+                }
                 @if mine || c.me.is_admin() {
                     details.confirm {
                         summary { (t("Delete")) }

@@ -2578,3 +2578,142 @@ async fn invite_reminders_recheck_each_inviter_after_a_slow_email() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].to, anna.email);
 }
+
+// ---------------------------------------------------------------- reports
+
+#[tokio::test]
+async fn a_report_reaches_the_admins_and_no_one_else() {
+    use slowpost::service::reports;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let inka = h.join(Some(&admin), "Inka", "admin").await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "General").await;
+    let t = thread(&h, &anna, board.id, "Trip", "Hello").await;
+    let post = reply(&h, &pekka, t, "Something rude").await;
+    h.deliver().await;
+    h.mail.take();
+
+    let err = |r: Result<(), AppError>| match r {
+        Err(AppError::Invalid(m)) => m,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(
+        err(reports::report(&h.app, &anna, post, "  ", h.now()).await).starts_with("Say briefly")
+    );
+    assert!(
+        err(reports::report(&h.app, &pekka, post, "Mine", h.now()).await).contains("your own post")
+    );
+    reports::report(&h.app, &anna, post, "Not kind to Inka.", h.now())
+        .await
+        .unwrap();
+
+    // Both admins are told, each in their own words; neither Anna nor
+    // Pekka gets anything.
+    let sent = h.mail.take();
+    let mut to: Vec<_> = sent.iter().map(|e| e.to.as_str()).collect();
+    to.sort();
+    assert_eq!(to, ["admin@example.org", "inka@example.org"]);
+    let e = &sent[0];
+    assert_eq!(e.subject, "Anna reported a post");
+    assert!(
+        e.text
+            .contains("Anna reported a post by Pekka in the thread \"Trip\":\n\nNot kind to Inka.")
+    );
+    assert!(
+        e.text
+            .contains(&format!("http://forum.test/t/{t}#p-{post}"))
+    );
+    assert!(e.text.contains("Pekka isn't told about the report."));
+
+    // Once is enough while it's open.
+    assert!(err(reports::report(&h.app, &anna, post, "Again", h.now()).await).contains("already"));
+    assert!(reports::open(&h.app, &anna).await.is_err());
+    let open = reports::open(&h.app, &inka).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (
+            open[0].reporter_name.as_str(),
+            open[0].author_name.as_str(),
+            open[0].reason.as_str()
+        ),
+        ("Anna", "Pekka", "Not kind to Inka.")
+    );
+    assert!(
+        reports::resolve(&h.app, &anna, open[0].id, h.now())
+            .await
+            .is_err()
+    );
+    reports::resolve(&h.app, &inka, open[0].id, h.now())
+        .await
+        .unwrap();
+    assert_eq!(reports::open_count(&h.app).await.unwrap(), 0);
+    assert!(matches!(
+        reports::resolve(&h.app, &inka, open[0].id, h.now()).await,
+        Err(AppError::NotFound)
+    ));
+    // Done, so it can be reported again.
+    reports::report(&h.app, &anna, post, "It happened again.", h.now())
+        .await
+        .unwrap();
+    assert_eq!(reports::open_count(&h.app).await.unwrap(), 1);
+
+    // An admin who reports isn't mailed their own report.
+    h.mail.take();
+    reports::report(&h.app, &inka, post, "Agreed.", h.now())
+        .await
+        .unwrap();
+    let to: Vec<_> = h.mail.take().into_iter().map(|e| e.to).collect();
+    assert_eq!(to, ["admin@example.org"]);
+}
+
+#[tokio::test]
+async fn only_delivered_posts_can_be_reported_and_not_too_often() {
+    use slowpost::service::reports;
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, board.id, "Trip", "Hello").await;
+    // Waiting for its batch: nobody else can see it yet.
+    let waiting = reply(&h, &admin, t, "Soon").await;
+    assert!(matches!(
+        reports::report(&h.app, &anna, waiting, "What", h.now()).await,
+        Err(AppError::NotFound)
+    ));
+    let mut ids = vec![];
+    for i in 0..11 {
+        let (t, _) = posts::new_thread(
+            &h.app,
+            &admin,
+            board.id,
+            &format!("T{i}"),
+            "x",
+            true,
+            h.now(),
+        )
+        .await
+        .unwrap();
+        ids.push(posts::first_post_id(&h.app, t.id).await.unwrap().unwrap());
+    }
+    next_delivery(&h).await;
+    for id in &ids[..10] {
+        reports::report(&h.app, &anna, *id, "Spam", h.now())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        reports::report(&h.app, &anna, ids[10], "Spam", h.now()).await,
+        Err(AppError::Invalid(m)) if m.contains("many reports")
+    ));
+    h.advance(Duration::days(1));
+    reports::report(&h.app, &anna, ids[10], "Spam", h.now())
+        .await
+        .unwrap();
+    // A deleted post's report stays, marked so.
+    posts::delete(&h.app, &admin, ids[0]).await.unwrap();
+    let open = reports::open(&h.app, &admin).await.unwrap();
+    assert_eq!(open.len(), 11);
+    assert_eq!(open[0].post_status, "deleted");
+}

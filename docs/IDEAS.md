@@ -128,6 +128,7 @@ days, L a week or more, or a new dependency.
   roles to a forum that has two; only worth it past ~30 members. *Size M.*
 - **36. Report a post.** A quiet button that tells the admin, with a reason.
   *Size S.*
+  *Built (December 2026).*
 - **38. Invite expiry reminders.** Tell the inviter when their invite was never
   used. *Size S.* *Built (December 2026)*, a day before expiry rather than
   after it, while the person can still use the link.

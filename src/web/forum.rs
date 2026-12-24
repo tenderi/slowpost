@@ -10,7 +10,9 @@ use crate::domain::markdown;
 use crate::i18n::{self, t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, away, boards, bookmarks, email_tokens, notes, prefs, search};
+use crate::service::{
+    App, AppError, away, boards, bookmarks, email_tokens, members, notes, prefs, reports, search,
+};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -57,6 +59,7 @@ pub fn routes() -> Router<App> {
         .route("/p/{id}/delete", post(delete))
         .route("/p/{id}/deliver-now", post(deliver_now))
         .route("/p/{id}/bookmark", post(bookmark_set))
+        .route("/p/{id}/report", get(report_page).post(report_send))
         .route("/bookmark/clear", post(bookmark_clear))
         .route("/mine", get(mine))
         .route("/preview", post(preview).layer(allow_body(TEXT_LIMIT)))
@@ -985,6 +988,93 @@ async fn thread_lock(
         Ok(()) if locked => Ok(go(&back, Some("Thread closed to new replies."))),
         Ok(()) => Ok(go(&back, Some("Thread reopened."))),
         Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The post a report would be about: delivered, and someone else's.
+async fn reportable(
+    app: &App,
+    me: &crate::service::members::Member,
+    id: i64,
+) -> Result<(Post, posts::Thread, String), WebError> {
+    let p = posts::get_post(app, id).await?;
+    if p.status != "delivered" || p.author_id == me.id {
+        return Err(AppError::NotFound.into());
+    }
+    let t = posts::get_thread(app, p.thread_id).await?;
+    let author = members::get(app, p.author_id).await?.display_name;
+    Ok((p, t, author))
+}
+
+fn report_form(p: &Post, th: &posts::Thread, author: &str, reason: &str) -> Html {
+    let back = format!("/t/{}#p-{}", p.thread_id, p.id);
+    html! {
+        (layout::crumbs(&[(&format!("/t/{}", th.id), &th.title)], t("Report a post")))
+        h1 { (t("Report a post")) }
+        p { (tf("A post by {} in the thread “{}”.", &[&author, &th.title])) " " a href=(back) { (t("Show the post")) } }
+        p.small.muted { (tf("Only the admins see the report and who sent it. {} isn't told.", &[&author])) }
+        form.stack method="post" action={"/p/" (p.id) "/report"} {
+            label { (t("What is wrong?")) " " span.hint { (t("a sentence or two is enough")) }
+                textarea name="reason" rows="4" required maxlength=(reports::MAX_REASON) { (reason) } }
+            div.row {
+                button.primary type="submit" { (t("Send to the admins")) }
+                a href=(back) { (t("Cancel")) }
+            }
+        }
+    }
+}
+
+async fn report_page(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let (p, th, author) = reportable(&app, &me, id).await?;
+    let cx = Ctx::new(&app, me).await?;
+    Ok(cx.page(
+        t("Report a post"),
+        "boards",
+        &flash,
+        report_form(&p, &th, &author, ""),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ReportForm {
+    #[serde(default)]
+    reason: String,
+}
+
+async fn report_send(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Form(f): Form<ReportForm>,
+) -> WebResult {
+    let (p, th, author) = reportable(&app, &me, id).await?;
+    match reports::report(&app, &me, id, &f.reason, app.now()).await {
+        Ok(()) => Ok(go(
+            &format!("/t/{}#p-{}", p.thread_id, p.id),
+            Some("Thank you. The admins have been told."),
+        )),
+        Err(AppError::Invalid(m)) => {
+            // Keep what was typed.
+            let cx = Ctx::new(&app, me).await?;
+            let flash = Flash {
+                notice: None,
+                error: Some(m),
+            };
+            let mut r = cx.page(
+                t("Report a post"),
+                "boards",
+                &flash,
+                report_form(&p, &th, &author, &f.reason),
+            );
+            *r.status_mut() = StatusCode::BAD_REQUEST;
+            Ok(r)
+        }
         Err(e) => Err(e.into()),
     }
 }

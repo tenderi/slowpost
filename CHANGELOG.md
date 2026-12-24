@@ -9,6 +9,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Releases include a build for 64-bit ARM servers, such as a Raspberry Pi 3 or newer on a 64-bit system, or an ARM cloud server: `slowpost-aarch64-linux.tar.gz`. `SHA256SUMS` lists both archives, so check a download with `sha256sum -c --ignore-missing SHA256SUMS`.
 - A board can have a starting text for new threads, such as "Book: / Author: / Thoughts:" on a reading board. An admin sets it under Admin → Boards; the writing box of a new thread in that board starts with it, and the writer can change or delete it. Adds migration 0012.
 - An introductions board: in Admin → Settings, an admin can choose a board where new members are invited to say hello. The confirmation email and the first page after joining then link to a new thread there. Nothing is posted or announced for anyone; it's only a link.
+- Report a post: "Report" under any post but your own asks for a sentence on what's wrong and sends it to the admins by email. Only admins see reports and who sent them; the post's author isn't told. Admins find open reports under Admin → Reports and mark each done. A member can send up to ten reports a day. Adds migration 0013.
 
 ## 0.3.0 (2026-12-24)
 

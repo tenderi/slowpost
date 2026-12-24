@@ -8,8 +8,8 @@ use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
 use crate::service::{
-    App, AppError, alter_egos, auth, boards, health, members, moderation, posts, undeliverable,
-    uploads,
+    App, AppError, alter_egos, auth, boards, health, members, moderation, posts, reports,
+    undeliverable, uploads,
 };
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
@@ -40,6 +40,8 @@ pub fn routes() -> Router<App> {
         .route("/admin/data/prune", post(data_prune))
         .route("/admin/health", get(health_page))
         .route("/admin/log", get(log_page))
+        .route("/admin/reports", get(reports_page))
+        .route("/admin/reports/{id}/done", post(report_done))
         .route("/admin/members/{id}/status", post(member_status))
         .route("/admin/members/{id}/role", post(member_role))
         .route("/admin/members/{id}/mail", post(member_mail))
@@ -62,6 +64,7 @@ fn tabs(active: &str) -> Html {
             (tab("/admin/settings", t("Settings"), "settings"))
             (tab("/admin/boards", t("Boards"), "boards"))
             (tab("/admin/members", t("Members"), "members"))
+            (tab("/admin/reports", t("Reports"), "reports"))
             (tab("/admin/data", t("Data"), "data"))
             (tab("/admin/health", t("Health"), "health"))
             (tab("/admin/log", t("Log"), "log"))
@@ -609,6 +612,48 @@ struct LogQuery {
 }
 
 /// What admins did to others' posts, threads and members, newest first.
+async fn reports_page(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let cx = Ctx::new(&app, me).await?;
+    let open = reports::open(&app, &cx.me).await?;
+    let body = html! {
+        h1 { (t("Admin")) }
+        (tabs("reports"))
+        p.small.muted { (t("Posts members have reported, with their reasons. Only admins see this; a post's author isn't told. Mark a report done once it's dealt with, whether or not anything needed doing.")) }
+        @if open.is_empty() {
+            p { (t("No open reports.")) }
+        }
+        @for r in &open {
+            div.card.report id={"report-" (r.id)} {
+                p {
+                    b { (r.reporter_name) } " · "
+                    (layout::when(parse_ts(&r.created_at), cx.now, cx.tz()))
+                }
+                p { (tf("About a post by {} in “{}”.", &[&r.author_name, &r.thread_title])) " "
+                    @if r.post_status == "deleted" {
+                        span.muted { (t("The post has been deleted.")) }
+                    } @else {
+                        a href={"/t/" (r.thread_id) "#p-" (r.post_id)} { (t("Show the post")) }
+                    }
+                }
+                blockquote.reason { (r.reason) }
+                form.inline method="post" action={"/admin/reports/" (r.id) "/done"} {
+                    button type="submit" { (t("Done")) }
+                }
+            }
+        }
+    };
+    Ok(cx.page(t("Reports"), "admin", &flash, body))
+}
+
+async fn report_done(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
+    reports::resolve(&app, &me, id, app.now()).await?;
+    Ok(go("/admin/reports", Some("Marked done.")))
+}
+
 async fn log_page(
     State(app): State<App>,
     Admin(me): Admin,

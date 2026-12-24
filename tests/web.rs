@@ -4670,3 +4670,92 @@ async fn new_members_are_invited_to_introduce_themselves() {
         assert!(p.contains("Welcome!") && !p.contains("Write an introduction"));
     }
 }
+
+/// Every post but your own has a quiet "Report" link, in both layouts; the
+/// report keeps what was typed when it's refused, and admins deal with it
+/// on their own page.
+#[tokio::test]
+async fn reporting_a_post_through_the_pages() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let board = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Trip", "Hello", true, h.now())
+            .await
+            .unwrap();
+        let theirs = posts::first_post_id(&h.app, t.id).await.unwrap().unwrap();
+        let d = posts::save_reply(&h.app, &anna, t.id, "Mine", h.now())
+            .await
+            .unwrap();
+        posts::send(&h.app, &anna, d.id, h.now()).await.unwrap();
+        h.deliver().await;
+        let c = sign_in(&h, &anna).await;
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(
+            page.contains(&format!("href=\"/p/{theirs}/report\"")),
+            "{layout}"
+        );
+        assert!(
+            !page.contains(&format!("href=\"/p/{}/report\"", d.id)),
+            "{layout}"
+        );
+        assert_eq!(
+            send(&h, get(&format!("/p/{}/report", d.id), Some(&c)))
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+
+        let path = format!("/p/{theirs}/report");
+        let p = send(&h, get(&path, Some(&c))).await.body;
+        assert!(p.contains("Admin isn't told."), "{layout}");
+        let r = send(&h, form(&path, Some(&c), "reason=")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        let long = "x".repeat(501);
+        let r = send(&h, form(&path, Some(&c), &format!("reason={long}"))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(r.body.contains(&long), "the form keeps what was typed");
+        h.mail.take();
+        let r = send(&h, form(&path, Some(&c), "reason=Not+nice")).await;
+        assert_eq!(
+            r.location(),
+            format!(
+                "/t/{}?notice=Thank+you.+The+admins+have+been+told.#p-{theirs}",
+                t.id
+            ),
+            "{layout}"
+        );
+        assert_eq!(h.mail.take().len(), 1);
+
+        // Members can't see the list; admins can, and clear it.
+        assert_eq!(
+            send(&h, get("/admin/reports", Some(&c))).await.status,
+            StatusCode::FORBIDDEN
+        );
+        let ca = sign_in(&h, &admin).await;
+        let p = send(&h, get("/admin/reports", Some(&ca))).await.body;
+        assert!(
+            p.contains("Not nice") && p.contains("About a post by Admin in “Trip”."),
+            "{layout}"
+        );
+        let id: i64 = sqlx::query_scalar("SELECT id FROM reports")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        let done = format!("/admin/reports/{id}/done");
+        assert_eq!(
+            send(&h, form(&done, Some(&c), "")).await.status,
+            StatusCode::FORBIDDEN
+        );
+        let r = send(&h, form(&done, Some(&ca), "")).await;
+        assert!(r.location().starts_with("/admin/reports?notice="));
+        let p = send(&h, get("/admin/reports", Some(&ca))).await.body;
+        assert!(p.contains("No open reports."), "{layout}");
+    }
+}

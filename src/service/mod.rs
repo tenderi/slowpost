@@ -18,6 +18,7 @@ pub mod notes;
 pub mod passkeys;
 pub mod posts;
 pub mod prefs;
+pub mod reports;
 pub mod search;
 pub mod settings;
 pub mod themes;

@@ -493,6 +493,9 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
                         }
                     }
                 }
+                @if !mine {
+                    a.report href=(super::with_v(&format!("/p/{}/report", p.id), c.round)) { (t("Report")) }
+                }
                 @if mine || c.me.is_admin() {
                     details.confirm {
                         summary { (t("Delete")) }

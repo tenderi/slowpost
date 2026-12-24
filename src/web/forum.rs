@@ -10,7 +10,9 @@ use crate::domain::markdown;
 use crate::i18n::{self, t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
-use crate::service::{App, AppError, away, boards, bookmarks, email_tokens, notes, prefs, search};
+use crate::service::{
+    App, AppError, away, boards, bookmarks, email_tokens, members, notes, prefs, reports, search,
+};
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -57,6 +59,7 @@ pub fn routes() -> Router<App> {
         .route("/p/{id}/delete", post(delete))
         .route("/p/{id}/deliver-now", post(deliver_now))
         .route("/p/{id}/bookmark", post(bookmark_set))
+        .route("/p/{id}/report", get(report_page).post(report_send))
         .route("/bookmark/clear", post(bookmark_clear))
         .route("/mine", get(mine))
         .route("/preview", post(preview).layer(allow_body(TEXT_LIMIT)))
@@ -985,6 +988,104 @@ async fn thread_lock(
         Ok(()) if locked => Ok(go(&back, Some("Thread closed to new replies."))),
         Ok(()) => Ok(go(&back, Some("Thread reopened."))),
         Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The post a report would be about: delivered, and someone else's.
+async fn reportable(
+    app: &App,
+    me: &crate::service::members::Member,
+    id: i64,
+) -> Result<(Post, posts::Thread, crate::service::members::Member), WebError> {
+    let p = posts::get_post(app, id).await?;
+    if p.status != "delivered" || p.author_id == me.id {
+        return Err(AppError::NotFound.into());
+    }
+    let t = posts::get_thread(app, p.thread_id).await?;
+    let author = members::get(app, p.author_id).await?;
+    Ok((p, t, author))
+}
+
+fn report_form(
+    me: &crate::service::members::Member,
+    p: &Post,
+    th: &posts::Thread,
+    author: &crate::service::members::Member,
+    reason: &str,
+    round: Option<i64>,
+) -> Html {
+    let name = author.display_name.as_str();
+    let back = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
+    // Drawn for this account: sent from another after a switch, it's refused.
+    let action = layout::as_me(&with_v(&format!("/p/{}/report", p.id), round), me);
+    html! {
+        (layout::crumbs(&[(&with_v(&format!("/t/{}", th.id), round), &th.title)], t("Report a post")))
+        h1 { (t("Report a post")) }
+        p { (tf("A post by {} in the thread “{}”.", &[&name, &th.title])) " " a href=(back) { (t("Show the post")) } }
+        p.small.muted {
+            @if author.is_admin() {
+                (tf("Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.", &[&name]))
+            } @else {
+                (tf("Only the admins see the report and who sent it. {} isn't told.", &[&name]))
+            }
+        }
+        form.stack method="post" action=(action) {
+            label { (t("What is wrong?")) " " span.hint { (t("a sentence or two is enough")) }
+                textarea name="reason" rows="4" required maxlength=(reports::MAX_REASON) { (reason) } }
+            div.row {
+                button.primary type="submit" { (t("Send to the admins")) }
+                a href=(back) { (t("Cancel")) }
+            }
+        }
+    }
+}
+
+async fn report_page(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(flash): Query<Flash>,
+    Query(r): Query<Round>,
+) -> WebResult {
+    let (p, th, author) = reportable(&app, &me, id).await?;
+    let cx = Ctx::new(&app, me).await?;
+    let body = report_form(&cx.me, &p, &th, &author, "", r.get());
+    Ok(cx.page(t("Report a post"), "boards", &flash, body))
+}
+
+#[derive(Deserialize)]
+struct ReportForm {
+    #[serde(default)]
+    reason: String,
+}
+
+async fn report_send(
+    State(app): State<App>,
+    Viewer(me): Viewer,
+    Path(id): Path<i64>,
+    Query(r): Query<Round>,
+    Form(f): Form<ReportForm>,
+) -> WebResult {
+    let round = r.get();
+    let (p, th, author) = reportable(&app, &me, id).await?;
+    match reports::report(&app, &me, id, &f.reason, app.now()).await {
+        Ok(()) => Ok(go(
+            &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round),
+            Some("Thank you. The admins have been told."),
+        )),
+        Err(AppError::Invalid(m)) => {
+            // Keep what was typed.
+            let cx = Ctx::new(&app, me).await?;
+            let flash = Flash {
+                notice: None,
+                error: Some(m),
+            };
+            let body = report_form(&cx.me, &p, &th, &author, &f.reason, round);
+            let mut r = cx.page(t("Report a post"), "boards", &flash, body);
+            *r.status_mut() = StatusCode::BAD_REQUEST;
+            Ok(r)
+        }
         Err(e) => Err(e.into()),
     }
 }

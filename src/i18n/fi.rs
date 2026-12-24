@@ -1580,4 +1580,64 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Write an introduction", "Kirjoita esittely"),
     ("None", "Ei mitään"),
+    (
+        "You can't report your own post.",
+        "Omaa viestiä ei voi ilmoittaa.",
+    ),
+    (
+        "Say briefly what is wrong, so the admins know what to look for.",
+        "Kerro lyhyesti, mikä on vialla, jotta ylläpitäjät tietävät, mitä katsoa.",
+    ),
+    (
+        "Keep the reason under 500 characters.",
+        "Pidä syy alle 500 merkissä.",
+    ),
+    (
+        "You have already reported this post. The admins have it.",
+        "Olet jo ilmoittanut tästä viestistä. Ylläpitäjät ovat saaneet sen.",
+    ),
+    (
+        "That's many reports for one day. Try again tomorrow, or write to an admin.",
+        "Siinä on paljon ilmoituksia yhdelle päivälle. Yritä huomenna uudelleen tai kirjoita ylläpitäjälle.",
+    ),
+    ("{} reported a post", "{} ilmoitti viestistä"),
+    (
+        "Hello {},\n\n{} reported a post by {} in the thread \"{}\":\n\n{}\n\nThe post: {}\nOpen reports: {}\n\n{} isn't told about the report.\n",
+        "Hei {},\n\n{} ilmoitti käyttäjän {} viestistä ketjussa ”{}”:\n\n{}\n\nViesti: {}\nAvoimet ilmoitukset: {}\n\n{} ei saa tietää ilmoituksesta.\n",
+    ),
+    ("Report a post", "Ilmoita viestistä"),
+    (
+        "A post by {} in the thread “{}”.",
+        "Käyttäjän {} viesti ketjussa ”{}”.",
+    ),
+    ("Show the post", "Näytä viesti"),
+    (
+        "Only the admins see the report and who sent it. {} isn't told.",
+        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} ei saa tietää siitä.",
+    ),
+    ("What is wrong?", "Mikä on vialla?"),
+    ("a sentence or two is enough", "lause tai kaksi riittää"),
+    ("Send to the admins", "Lähetä ylläpitäjille"),
+    ("Cancel", "Peru"),
+    (
+        "Thank you. The admins have been told.",
+        "Kiitos. Ylläpitäjät saivat tiedon.",
+    ),
+    ("Report", "Ilmoita"),
+    ("Reports", "Ilmoitukset"),
+    (
+        "Posts members have reported, with their reasons. Only admins see this; a post's author isn't told. Mark a report done once it's dealt with, whether or not anything needed doing.",
+        "Jäsenten ilmoittamat viestit syineen. Vain ylläpitäjät näkevät tämän, eikä viestin kirjoittaja saa tietää. Merkitse ilmoitus käsitellyksi, kun olet katsonut sen, tarvittiinpa toimia tai ei.",
+    ),
+    ("No open reports.", "Ei avoimia ilmoituksia."),
+    (
+        "About a post by {} in “{}”.",
+        "Koskee käyttäjän {} viestiä ketjussa ”{}”.",
+    ),
+    ("The post has been deleted.", "Viesti on poistettu."),
+    ("Marked done.", "Merkitty käsitellyksi."),
+    (
+        "Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.",
+        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} on ylläpitäjä, joten hänkin näkee sen kohdassa Ylläpito → Ilmoitukset, mutta hänelle ei lähetetä siitä sähköpostia.",
+    ),
 ];

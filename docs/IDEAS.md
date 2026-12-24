@@ -107,6 +107,7 @@ days, L a week or more, or a new dependency.
   email suggest the introductions board with an ordinary link. *Changed in
   review:* nothing is routed or announced automatically, because a first
   post may be an email reply that belongs in its own thread. *Size S.*
+  *Built (December 2026)*, with the board chosen in the admin settings.
 - **25. Birthdays.** Optional, entered by the member, shown only on their
   profile. *Changed in review:* no "today is Anna's birthday" on Home,
   since a day-only prompt is a reason to visit daily. *Size S.*

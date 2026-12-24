@@ -6,7 +6,7 @@ use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
 use crate::service::{
-    App, AppError, alter_egos, auth, away, digest, export, members, undeliverable,
+    App, AppError, alter_egos, auth, away, digest, export, members, settings, undeliverable,
 };
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
@@ -98,12 +98,24 @@ async fn members_page(
     Ok(cx.page(t("Members"), "members", &flash, body))
 }
 
+#[derive(Deserialize, Default)]
+struct Welcome {
+    #[serde(default)]
+    welcome: Option<String>,
+}
+
 async fn profile_page(
     State(app): State<App>,
     Viewer(me): Viewer,
     Query(flash): Query<Flash>,
+    Query(welcome): Query<Welcome>,
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
+    // Only the page a new member lands on after joining says hello.
+    let intro = match welcome.welcome {
+        Some(_) => Some(settings::intro_board(&app, &cx.settings).await?),
+        None => None,
+    };
     let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
     let keys = crate::service::passkeys::list(&app, &cx.me).await?;
     let egos = alter_egos::available(&app, &cx.me).await?;
@@ -116,6 +128,18 @@ async fn profile_page(
     };
     let body = html! {
         h1 { (t("Your profile")) }
+        @if let Some(board) = &intro {
+            section.card #welcome {
+                h2 { (t("Welcome!")) }
+                p { (t("Add a few words about yourself below, if you like.")) }
+                @if let Some(b) = board {
+                    p {
+                        (tf("When you're ready, you could say hello to the others in {}.", &[&b.name])) " "
+                        a href={"/b/" (b.slug) "/new"} { (t("Write an introduction")) }
+                    }
+                }
+            }
+        }
         @if !egos.is_empty() && layout::behind().is_none() {
             section.card #admin-mode {
                 h2 { (t("Admin mode")) }

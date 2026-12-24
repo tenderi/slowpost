@@ -263,18 +263,27 @@ pub async fn start_join(
     let s = settings::load(app).await?;
     let lang = s.language;
     let url = login_url(app, &raw);
+    let mut text = trf(
+        lang,
+        "Hello {},\n\nOpen this link to confirm your address and join {}:\n\n{}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
+        &[&name, &s.instance_name, &url],
+    );
+    if let Some(b) = settings::intro_board(app, &s).await? {
+        text.push('\n');
+        text.push_str(&trf(
+            lang,
+            "Once you've joined, you're welcome to say hello to the others in {}:\n{}\n",
+            &[&b.name, &app.cfg.url(&format!("/b/{}/new", b.slug))],
+        ));
+    }
     app.send_mail(Email {
-            to: email,
-            subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
-            text: trf(
-                lang,
-                "Hello {},\n\nOpen this link to confirm your address and join {}:\n\n{}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
-                &[&name, &s.instance_name, &url],
-            ),
-            ..Default::default()
-        })
-        .await
-        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
+        to: email,
+        subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
+        text,
+        ..Default::default()
+    })
+    .await
+    .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
     Ok(())
 }
 

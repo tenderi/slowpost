@@ -262,7 +262,7 @@ async fn joining_through_the_pages() {
     assert!(r.body.contains("One more step"));
     let token = h.last_link_token();
     let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
-    assert!(r.location().starts_with("/profile?notice=Welcome"));
+    assert_eq!(r.location(), "/profile?welcome=1");
     assert_eq!(
         send(&h, get("/nonsense-invite", None)).await.status,
         StatusCode::NOT_FOUND
@@ -4564,5 +4564,102 @@ async fn a_board_can_offer_a_starting_text() {
             .await
             .unwrap();
         assert_eq!(b.template, "Book:\nAuthor:\nThoughts:");
+/// New members are pointed at the introductions board with an ordinary
+/// link, in the confirmation email and on the page they land on. Nothing is
+/// posted or announced for them.
+#[tokio::test]
+async fn new_members_are_invited_to_introduce_themselves() {
+    use slowpost::service::{boards, settings};
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let hello = h.board(&admin, "Introductions").await;
+        let join = |name: &'static str| {
+            let h = &h;
+            let admin = &admin;
+            async move {
+                let (_, raw) = auth::create_invite(&h.app, Some(admin), "member", h.now())
+                    .await
+                    .unwrap();
+                let email = format!("{}@example.org", name.to_lowercase());
+                auth::start_join(&h.app, &raw, &email, name, h.now())
+                    .await
+                    .unwrap();
+                let text = h.mail.take().pop().unwrap().text;
+                let token = text
+                    .lines()
+                    .find(|l| l.contains("/login/"))
+                    .unwrap()
+                    .trim()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string();
+                let r = send(h, form(&format!("/login/{token}"), None, "")).await;
+                assert_eq!(r.location(), "/profile?welcome=1");
+                let cookie = r
+                    .headers
+                    .get_all(header::SET_COOKIE)
+                    .iter()
+                    .find_map(|v| {
+                        v.to_str()
+                            .ok()?
+                            .strip_prefix("slowpost_session=")
+                            .map(|s| s.split(';').next().unwrap().to_string())
+                    })
+                    .unwrap();
+                sqlx::query("UPDATE members SET layout = ? WHERE display_name = ?")
+                    .bind(layout)
+                    .bind(name)
+                    .execute(&h.app.db)
+                    .await
+                    .unwrap();
+                (text, cookie)
+            }
+        };
+
+        // No board chosen: a plain welcome, and no link anywhere.
+        let (text, c) = join("Anna").await;
+        assert!(!text.contains("say hello"), "{text}");
+        let p = send(&h, get("/profile?welcome=1", Some(&c))).await.body;
+        assert!(p.contains("Welcome!"), "{layout}");
+        assert!(!p.contains("Write an introduction"), "{layout}");
+
+        let mut s = settings::load(&h.app).await.unwrap();
+        s.intro_board = Some(hello.id);
+        settings::save(&h.app, &s).await.unwrap();
+        let (text, c) = join("Pekka").await;
+        assert!(
+            text.contains(
+                "say hello to the others in Introductions:\nhttp://forum.test/b/introductions/new"
+            ),
+            "{text}"
+        );
+        let p = send(&h, get("/profile?welcome=1", Some(&c))).await.body;
+        assert!(
+            p.contains("say hello to the others in Introductions."),
+            "{layout}"
+        );
+        assert!(p.contains("href=\"/b/introductions/new\""), "{layout}");
+        // Only the page after joining says it.
+        let p = send(&h, get("/profile", Some(&c))).await.body;
+        assert!(!p.contains("Welcome!"), "{layout}");
+        // The admin chooses the board in the settings.
+        let ca = sign_in(&h, &admin).await;
+        let p = send(&h, get("/admin/settings", Some(&ca))).await.body;
+        assert!(
+            p.contains(&format!(
+                "<option value=\"{}\" selected>Introductions</option>",
+                hello.id
+            )),
+            "{layout}"
+        );
+
+        // A deleted board is forgotten, not linked.
+        boards::delete(&h.app, &admin, hello.id).await.unwrap();
+        let (text, c) = join("Inka").await;
+        assert!(!text.contains("say hello"), "{text}");
+        let p = send(&h, get("/profile?welcome=1", Some(&c))).await.body;
+        assert!(p.contains("Welcome!") && !p.contains("Write an introduction"));
     }
 }

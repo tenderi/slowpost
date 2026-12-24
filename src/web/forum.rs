@@ -1007,14 +1007,23 @@ async fn reportable(
     Ok((p, t, author))
 }
 
-fn report_form(p: &Post, th: &posts::Thread, author: &str, reason: &str) -> Html {
-    let back = format!("/t/{}#p-{}", p.thread_id, p.id);
+fn report_form(
+    me: &crate::service::members::Member,
+    p: &Post,
+    th: &posts::Thread,
+    author: &str,
+    reason: &str,
+    round: Option<i64>,
+) -> Html {
+    let back = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
+    // Drawn for this account: sent from another after a switch, it's refused.
+    let action = layout::as_me(&with_v(&format!("/p/{}/report", p.id), round), me);
     html! {
-        (layout::crumbs(&[(&format!("/t/{}", th.id), &th.title)], t("Report a post")))
+        (layout::crumbs(&[(&with_v(&format!("/t/{}", th.id), round), &th.title)], t("Report a post")))
         h1 { (t("Report a post")) }
         p { (tf("A post by {} in the thread “{}”.", &[&author, &th.title])) " " a href=(back) { (t("Show the post")) } }
         p.small.muted { (tf("Only the admins see the report and who sent it. {} isn't told.", &[&author])) }
-        form.stack method="post" action={"/p/" (p.id) "/report"} {
+        form.stack method="post" action=(action) {
             label { (t("What is wrong?")) " " span.hint { (t("a sentence or two is enough")) }
                 textarea name="reason" rows="4" required maxlength=(reports::MAX_REASON) { (reason) } }
             div.row {
@@ -1030,15 +1039,12 @@ async fn report_page(
     Viewer(me): Viewer,
     Path(id): Path<i64>,
     Query(flash): Query<Flash>,
+    Query(r): Query<Round>,
 ) -> WebResult {
     let (p, th, author) = reportable(&app, &me, id).await?;
     let cx = Ctx::new(&app, me).await?;
-    Ok(cx.page(
-        t("Report a post"),
-        "boards",
-        &flash,
-        report_form(&p, &th, &author, ""),
-    ))
+    let body = report_form(&cx.me, &p, &th, &author, "", r.get());
+    Ok(cx.page(t("Report a post"), "boards", &flash, body))
 }
 
 #[derive(Deserialize)]
@@ -1051,12 +1057,14 @@ async fn report_send(
     State(app): State<App>,
     Viewer(me): Viewer,
     Path(id): Path<i64>,
+    Query(r): Query<Round>,
     Form(f): Form<ReportForm>,
 ) -> WebResult {
+    let round = r.get();
     let (p, th, author) = reportable(&app, &me, id).await?;
     match reports::report(&app, &me, id, &f.reason, app.now()).await {
         Ok(()) => Ok(go(
-            &format!("/t/{}#p-{}", p.thread_id, p.id),
+            &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round),
             Some("Thank you. The admins have been told."),
         )),
         Err(AppError::Invalid(m)) => {
@@ -1066,12 +1074,8 @@ async fn report_send(
                 notice: None,
                 error: Some(m),
             };
-            let mut r = cx.page(
-                t("Report a post"),
-                "boards",
-                &flash,
-                report_form(&p, &th, &author, &f.reason),
-            );
+            let body = report_form(&cx.me, &p, &th, &author, &f.reason, round);
+            let mut r = cx.page(t("Report a post"), "boards", &flash, body);
             *r.status_mut() = StatusCode::BAD_REQUEST;
             Ok(r)
         }

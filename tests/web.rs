@@ -4715,6 +4715,40 @@ async fn reporting_a_post_through_the_pages() {
         let path = format!("/p/{theirs}/report");
         let p = send(&h, get(&path, Some(&c))).await.body;
         assert!(p.contains("Admin isn't told."), "{layout}");
+        // The form is drawn for Anna: sent from another account, it's refused.
+        assert!(
+            p.contains(&format!("action=\"/p/{theirs}/report?as={}\"", anna.id)),
+            "{layout}"
+        );
+        let r = send(
+            &h,
+            form(&format!("{path}?as={}", admin.id), Some(&c), "reason=Hm"),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{layout}");
+        // A reading round's cutoff goes along and comes back.
+        let seq = posts::newest_seq(&h.app).await.unwrap();
+        let page = send(&h, get(&format!("/t/{}?v={seq}", t.id), Some(&c)))
+            .await
+            .body;
+        assert!(
+            page.contains(&format!("href=\"/p/{theirs}/report?v={seq}\"")),
+            "{layout}"
+        );
+        let p = send(&h, get(&format!("{path}?v={seq}"), Some(&c)))
+            .await
+            .body;
+        assert!(
+            p.contains(&format!(
+                "action=\"/p/{theirs}/report?v={seq}&amp;as={}\"",
+                anna.id
+            )),
+            "{layout}"
+        );
+        assert!(
+            p.contains(&format!("href=\"/t/{}?v={seq}#p-{theirs}\"", t.id)),
+            "{layout}"
+        );
         let r = send(&h, form(&path, Some(&c), "reason=")).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
         let long = "x".repeat(501);
@@ -4722,11 +4756,15 @@ async fn reporting_a_post_through_the_pages() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
         assert!(r.body.contains(&long), "the form keeps what was typed");
         h.mail.take();
-        let r = send(&h, form(&path, Some(&c), "reason=Not+nice")).await;
+        let r = send(
+            &h,
+            form(&format!("{path}?v={seq}"), Some(&c), "reason=Not+nice"),
+        )
+        .await;
         assert_eq!(
             r.location(),
             format!(
-                "/t/{}?notice=Thank+you.+The+admins+have+been+told.#p-{theirs}",
+                "/t/{}?v={seq}&notice=Thank+you.+The+admins+have+been+told.#p-{theirs}",
                 t.id
             ),
             "{layout}"

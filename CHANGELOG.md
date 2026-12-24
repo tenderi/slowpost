@@ -6,7 +6,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Added
 
-- `deploy/secrets.sh` keeps the backups' keys (restic's password, the bucket keys, `litestream.yml`) and `config.toml` with the mail settings in AWS Secrets Manager, as one secret. `save` runs on the server; `load` puts them back on a new one, and `load --config` brings the mail settings too, for a failover. Without restic's password the image backups can't be decrypted, so operators should run `save` once on their server (see "Keep the keys off the server" in `docs/DEPLOYMENT.md`).
+- `deploy/secrets.sh` keeps the backups' keys (restic's password, the bucket keys, `litestream.yml`) and the mail settings (`config.toml`, and `/etc/slowpost/env` if passwords are kept there) in AWS Secrets Manager, as one secret. `save` runs on the server; `load` puts them back on a new one, and `load --config` brings the mail settings too, for a failover. Without restic's password the image backups can't be decrypted, so operators should run `save` once on their server (see "Keep the keys off the server" in `docs/DEPLOYMENT.md`).
 
 ## 0.4.0 (2026-12-24)
 

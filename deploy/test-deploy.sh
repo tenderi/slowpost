@@ -282,7 +282,8 @@ echo 'url: s3://bucket/litestream' > "$K/a/etc/litestream.yml"
 echo 'AWS_SECRET_ACCESS_KEY=db-key' > "$K/a/etc/default/litestream"
 echo 'RESTIC_REPOSITORY=s3:bucket/restic' > "$K/a/etc/slowpost/restic.env"
 echo 'correct horse "battery" staple' > "$K/a/etc/slowpost/restic.password"
-printf 'base_url = "https://live"\n[mail]\nsmtp_password = "mail-secret"\n' > "$K/a/data/config.toml"
+printf 'base_url = "https://live"\n[mail]\nsmtp_host = "smtp.example.org"\n' > "$K/a/data/config.toml"
+echo 'SLOWPOST_SMTP_PASSWORD=mail-secret' > "$K/a/etc/slowpost/env"
 cat > "$K/stubs/aws" <<STUB
 #!/usr/bin/env bash
 echo "aws \$*" >> "$K/calls"
@@ -310,7 +311,7 @@ if secrets a save slowpost/forum --config; then fail "save accepted --config"; f
 secrets a save slowpost/forum || fail "first save: $(cat "$K/out")"
 grep -q 'create-secret' "$K/calls" || fail "first save did not create the secret"
 grep -qE 'db-key|horse|mail-secret' "$K/calls" "$K/out" && fail "a secret value reached the command line or the output"
-grep -q "saved to slowpost/forum: litestream.yml litestream restic.env restic.password config.toml" "$K/out" \
+grep -q "saved to slowpost/forum: litestream.yml litestream restic.env restic.password config.toml env" "$K/out" \
     || fail "save did not name what it saved: $(cat "$K/out")"
 echo 'correct horse battery staple 2' > "$K/a/etc/slowpost/restic.password"
 secrets a save slowpost/forum || fail "second save"
@@ -327,10 +328,13 @@ done
 [ "$(stat -c %a "$K/b/etc/slowpost/restic.password")" = 600 ] || fail "the restic password is not root-only"
 [ "$(stat -c %a "$K/b/etc/litestream.yml")" = 644 ] || fail "litestream.yml has the wrong mode"
 grep -q drill "$K/b/data/config.toml" || fail "load without --config replaced config.toml (live mail on a drill)"
+[ ! -e "$K/b/etc/slowpost/env" ] || fail "load without --config wrote the mail passwords (live mail on a drill)"
 grep -qE 'db-key|horse|mail-secret' "$K/out" && fail "load printed a secret value"
 # The real server: --config brings the mail settings, owned by the forum.
 secrets b load slowpost/forum --config || fail "load --config"
 cmp -s "$K/a/data/config.toml" "$K/b/data/config.toml" || fail "load --config did not restore config.toml"
+cmp -s "$K/a/etc/slowpost/env" "$K/b/etc/slowpost/env" || fail "load --config did not restore the mail passwords in /etc/slowpost/env"
+[ "$(stat -c %a "$K/b/etc/slowpost/env")" = 600 ] || fail "/etc/slowpost/env is not root-only"
 [ "$(stat -c %a "$K/b/data/config.toml")" = 600 ] || fail "config.toml is not private"
 grep -q "^chown slowpost:slowpost $K/b/data/config.toml$" "$K/calls" || fail "config.toml not handed to the forum's user"
 # Without a config there's nothing worth saving; without a secret, nothing loads.

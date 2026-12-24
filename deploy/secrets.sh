@@ -3,19 +3,22 @@
 # server can be set up from them and nothing else:
 #
 #   ./secrets.sh save SECRET_ID
-#       On the running server. Copies the backup keys and config.toml (mail
-#       in and out included) into the secret, creating it the first time.
+#       On the running server. Copies the backup keys, config.toml and
+#       /etc/slowpost/env (mail passwords and the bounce secret, if they're
+#       kept there) into the secret, creating it the first time.
 #       Run it again whenever one of them changes.
 #
 #   ./secrets.sh load SECRET_ID [--config]
 #       On a new server, after deploy/install.sh. Puts the backup keys back
-#       where restore.sh expects them. --config also puts config.toml in
-#       place, mail settings and all: only for the forum's real server (a
-#       failover), never for a drill, which must not send mail.
+#       where restore.sh expects them. --config also puts config.toml and
+#       /etc/slowpost/env in place, mail settings and all: only for the
+#       forum's real server (a failover), never for a drill, which must not
+#       send mail.
 #
 # As root, with the AWS CLI and credentials that can read or write the
 # secret (an `aws login` session is enough; the server's backup key isn't
-# given that right). The values never appear on the command line or in the
+# given that right). Unset any AWS_* variables exported from restic.env
+# first: they would override the login. The values never appear on the command line or in the
 # output. The SLOWPOST_* variables exist for deploy/test-deploy.sh.
 set -euo pipefail
 
@@ -24,14 +27,15 @@ data=${SLOWPOST_DATA:-/var/lib/slowpost}
 owner=${SLOWPOST_CONFIG_OWNER:-slowpost:slowpost}
 usage="usage: secrets.sh save SECRET_ID | secrets.sh load SECRET_ID [--config]"
 
-# Each entry of the secret: name, path, mode. config.toml is last, and is
-# only written back with --config.
+# Each entry of the secret: name, path, mode. The last two hold the live
+# mail settings, and are only written back with --config.
 files=(
   "litestream.yml $etc/litestream.yml 644"
   "litestream $etc/default/litestream 600"
   "restic.env $etc/slowpost/restic.env 600"
   "restic.password $etc/slowpost/restic.password 600"
   "config.toml $data/config.toml 600"
+  "env $etc/slowpost/env 600"
 )
 
 cmd=${1:-}; id=${2:-}
@@ -90,11 +94,13 @@ loaded=()
 for f in "${files[@]}"; do
   read -r name path mode <<< "$f"
   [ -e "$tmp/out/$name" ] || { echo "(not in the secret: $name)"; continue; }
-  if [ "$name" = config.toml ]; then
+  if [ "$name" = config.toml ] || [ "$name" = env ]; then
     if [ "$config" = no ]; then
-      echo "(config.toml left out: pass --config on the forum's real server)"
+      echo "($name left out: pass --config on the forum's real server)"
       continue
     fi
+  fi
+  if [ "$name" = config.toml ]; then
     [ -d "$data" ] || { echo "$data is missing: run deploy/install.sh first" >&2; exit 1; }
     install -m "$mode" "$tmp/out/$name" "$path"
     chown "$owner" "$path"

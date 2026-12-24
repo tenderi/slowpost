@@ -93,7 +93,6 @@ if [ -e "$mark" ] && [ -e "$data/config.toml" ] \
 fi
 if [ "$mode" = failover ] && [ "$from_secrets" = yes ]; then
   echo "(kept the config.toml from Secrets Manager; the nightly copy is in $stage$snap)"
-  rm -f "$mark"
 elif [ "$mode" = failover ]; then
   install -m 600 "$stage$snap/config.toml" "$data/config.toml"
 else
@@ -140,5 +139,7 @@ if [ "$mode" = drill ]; then
   echo "Restored for a drill. Litestream and the nightly backup stay off here."
   echo "Sign in and check the newest posts and a few images, then delete this server."
 else
+  # Only now: a retry after a failure must still keep that config.
+  [ "$from_secrets" = yes ] && rm -f "$mark"
   echo "Restored, and replicating from this server. Move the DNS record here."
 fi

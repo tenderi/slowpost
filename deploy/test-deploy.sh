@@ -225,6 +225,16 @@ START_CONFIG=https://secrets MARK=1 restore --failover --force || fail "failover
 [ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "failover replaced the Secrets Manager config with the older nightly one"
 grep -q imap "$R/stage/var/lib/slowpost/config.toml" || fail "failover did not keep the nightly config to compare"
 [ ! -e "$mark" ] || fail "failover left the config mark behind"
+# A failover that fails keeps the mark, so a retry still keeps that config.
+if START_CONFIG=https://secrets MARK=1 CURL_FAILS=99 restore --failover --force; then fail "failover succeeded with slowpost unhealthy"; fi
+[ -e "$mark" ] || fail "a failed failover removed the config mark"
+cp "$R/data/config.toml" "$R/kept.toml"
+rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
+PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
+    SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
+    bash "$here/restore.sh" --failover --force > "$R/out" 2>&1 || fail "retried failover"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "a retried failover replaced the Secrets Manager config"
+[ ! -e "$mark" ] || fail "a successful retry left the config mark behind"
 START_CONFIG=https://secrets MARK=1 EDITED=1 restore --failover --force || fail "failover with an edited config"
 [ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover kept a config changed since it was loaded"
 START_CONFIG=https://secrets MARK=1 restore --drill --force || fail "drill with a marked config"

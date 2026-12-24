@@ -12,6 +12,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Report a post: "Report" under any post but your own asks for a sentence on what's wrong and sends it to the admins by email. Only admins see reports and who sent them; the post's author isn't told or emailed (if they're an admin, the form says they can still see it on the admin page). Admins find open reports under Admin → Reports and mark each done. A member can send up to ten reports a day. Adds migration 0013.
 - Send later: under the writing box, "Send later" takes a date and time up to 90 days ahead, for a thread or a reply. The post waits until then, and you can still edit or withdraw it. Without batches it appears at that time; with batches, in the first delivery at or after it. Switching between the two before then doesn't change when it appears. Adds migration 0014.
 
+### Fixed
+
+- In the cards layout, a count in the top bar (new posts beside Home) no longer drops below its word when the bar is crowded, as it was for admins in Finnish.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added

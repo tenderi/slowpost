@@ -145,6 +145,7 @@ days, L a week or more, or a new dependency.
   release. *Built (December 2026)* as `SHA256SUMS` and a GitHub build
   attestation.
 - **44. ARM build.** For Raspberry Pi and ARM servers. *Size S* in CI.
+  *Built (December 2026)* for 64-bit ARM (aarch64).
 ## Access
 
 - **47. Shortcuts for links and images in the editor.** Ctrl+K for links.

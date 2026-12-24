@@ -13,13 +13,13 @@ The reference server is the smallest UpCloud plan (1 core, 1 GB RAM, 10 GB disk)
 
 ## 1. Install the forum
 
-Download the release archive (`slowpost-x86_64-linux.tar.gz`) and `SHA256SUMS` from the project's Releases page into an empty directory. Check them **before unpacking anything**, and stop if either check fails:
+Download the release archive for your server and `SHA256SUMS` from the project's Releases page into an empty directory: `slowpost-x86_64-linux.tar.gz` for most servers, or `slowpost-aarch64-linux.tar.gz` for 64-bit ARM ones (a Raspberry Pi 3 or newer running a 64-bit system, or an ARM cloud server). `uname -m` on the server prints which one it is. The examples below use x86_64; for ARM, put `aarch64` in the file names. Check the download **before unpacking anything**, and stop if either check fails:
 
 ```sh
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-That shows the download arrived intact. Releases from 0.3.0 on also carry a signed build attestation, a statement signed through GitHub and Sigstore that this repository's release workflow built the archive from a given tag. With the GitHub CLI on any machine, check that it was built from the tag you meant (here v0.3.0):
+That shows the download arrived intact (`--ignore-missing` skips the archive you didn't download). ARM archives exist from 0.4.0 on. Releases from 0.3.0 on also carry a signed build attestation, a statement signed through GitHub and Sigstore that this repository's release workflow built the archive from a given tag. With the GitHub CLI on any machine, check that it was built from the tag you meant (here v0.3.0):
 
 ```sh
 gh attestation verify slowpost-x86_64-linux.tar.gz --repo tenderi/slowpost \
@@ -155,10 +155,10 @@ In the AWS console (or with the CLI), region `eu-north-1` (Stockholm):
 
 ### Litestream (database)
 
-Install Litestream 0.5 from its [releases page](https://github.com/benbjohnson/litestream/releases) (the `linux-x86_64.deb`), then:
+Install Litestream 0.5 from its [releases page](https://github.com/benbjohnson/litestream/releases) (the `linux-x86_64.deb`, or `linux-arm64.deb` on ARM), then:
 
 ```sh
-dpkg -i litestream-*-linux-x86_64.deb
+dpkg -i litestream-*.deb
 cp deploy/litestream.yml /etc/litestream.yml          # set the bucket name
 cat > /etc/default/litestream <<'END'
 AWS_ACCESS_KEY_ID=...

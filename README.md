@@ -18,7 +18,7 @@ A small, self-hosted forum for a closed circle of friends, built for slow conver
 - **Two layouts.** Cards with the boards in a sidebar, or a classic forum: rows of unread threads with the board index on the front page, tables on boards, and authors in a column beside their posts. Each member chooses in their profile.
 - **Your colours.** Pick a built-in theme (light, dark, high contrast and more) or write your own in a few lines of plain text: colours, fonts, corners, and the look of buttons and menus. Share it with the forum if you like. See [docs/THEMES.md](docs/THEMES.md).
 - **Made for big screens.** The layout uses the whole browser window on a desktop or laptop. A member can make the reading text larger (posts and the writing box) without the columns changing.
-- **Easy to run.** One binary, one SQLite file and one config file. Backups go to S3.
+- **Easy to run.** One binary (for x86_64 or 64-bit ARM, Raspberry Pi included), one SQLite file and one config file. Backups go to S3.
 
 Sized for 10–100 members on the smallest cloud server you can buy. `docs/DESIGN.md` explains why it works this way.
 

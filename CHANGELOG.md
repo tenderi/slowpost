@@ -2,6 +2,12 @@
 
 Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any new database migrations when the server starts; migrations are only ever added, never changed.
 
+## Unreleased
+
+### Added
+
+- Releases include a build for 64-bit ARM servers, such as a Raspberry Pi 3 or newer on a 64-bit system, or an ARM cloud server: `slowpost-aarch64-linux.tar.gz`. `SHA256SUMS` lists both archives, so check a download with `sha256sum -c --ignore-missing SHA256SUMS`.
+
 ## 0.3.0 (2026-12-24)
 
 ### Added

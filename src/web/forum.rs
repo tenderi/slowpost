@@ -997,13 +997,13 @@ async fn reportable(
     app: &App,
     me: &crate::service::members::Member,
     id: i64,
-) -> Result<(Post, posts::Thread, String), WebError> {
+) -> Result<(Post, posts::Thread, crate::service::members::Member), WebError> {
     let p = posts::get_post(app, id).await?;
     if p.status != "delivered" || p.author_id == me.id {
         return Err(AppError::NotFound.into());
     }
     let t = posts::get_thread(app, p.thread_id).await?;
-    let author = members::get(app, p.author_id).await?.display_name;
+    let author = members::get(app, p.author_id).await?;
     Ok((p, t, author))
 }
 
@@ -1011,18 +1011,25 @@ fn report_form(
     me: &crate::service::members::Member,
     p: &Post,
     th: &posts::Thread,
-    author: &str,
+    author: &crate::service::members::Member,
     reason: &str,
     round: Option<i64>,
 ) -> Html {
+    let name = author.display_name.as_str();
     let back = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
     // Drawn for this account: sent from another after a switch, it's refused.
     let action = layout::as_me(&with_v(&format!("/p/{}/report", p.id), round), me);
     html! {
         (layout::crumbs(&[(&with_v(&format!("/t/{}", th.id), round), &th.title)], t("Report a post")))
         h1 { (t("Report a post")) }
-        p { (tf("A post by {} in the thread “{}”.", &[&author, &th.title])) " " a href=(back) { (t("Show the post")) } }
-        p.small.muted { (tf("Only the admins see the report and who sent it. {} isn't told.", &[&author])) }
+        p { (tf("A post by {} in the thread “{}”.", &[&name, &th.title])) " " a href=(back) { (t("Show the post")) } }
+        p.small.muted {
+            @if author.is_admin() {
+                (tf("Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.", &[&name]))
+            } @else {
+                (tf("Only the admins see the report and who sent it. {} isn't told.", &[&name]))
+            }
+        }
         form.stack method="post" action=(action) {
             label { (t("What is wrong?")) " " span.hint { (t("a sentence or two is enough")) }
                 textarea name="reason" rows="4" required maxlength=(reports::MAX_REASON) { (reason) } }

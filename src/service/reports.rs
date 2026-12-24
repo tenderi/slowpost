@@ -93,6 +93,9 @@ async fn tell_admins(app: &App, reporter: &Member, post: &posts::Post, reason: &
         if !admin.is_admin()
             || !admin.is_active()
             || admin.id == reporter.id
+            // The author isn't told, even an admin: they can still see the
+            // report under Admin → Reports, as the form says.
+            || admin.id == author.id
             || undeliverable::get(app, &admin).await?.is_some()
         {
             continue;

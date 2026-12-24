@@ -4714,7 +4714,10 @@ async fn reporting_a_post_through_the_pages() {
 
         let path = format!("/p/{theirs}/report");
         let p = send(&h, get(&path, Some(&c))).await.body;
-        assert!(p.contains("Admin isn't told."), "{layout}");
+        assert!(
+            p.contains("Admin is an admin, so they can see it too"),
+            "{layout}"
+        );
         // The form is drawn for Anna: sent from another account, it's refused.
         assert!(
             p.contains(&format!("action=\"/p/{theirs}/report?as={}\"", anna.id)),
@@ -4769,7 +4772,8 @@ async fn reporting_a_post_through_the_pages() {
             ),
             "{layout}"
         );
-        assert_eq!(h.mail.take().len(), 1);
+        // The only admin wrote the post, so nobody is emailed; the page said so.
+        assert_eq!(h.mail.take().len(), 0);
 
         // Members can't see the list; admins can, and clear it.
         assert_eq!(

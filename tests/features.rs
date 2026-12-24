@@ -2717,3 +2717,23 @@ async fn only_delivered_posts_can_be_reported_and_not_too_often() {
     assert_eq!(open.len(), 11);
     assert_eq!(open[0].post_status, "deleted");
 }
+
+/// A post by an admin: the other admins are told, the author isn't, even
+/// though they can see the report on the admin page.
+#[tokio::test]
+async fn reporting_an_admins_post_doesnt_email_that_admin() {
+    use slowpost::service::reports;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    h.join(Some(&admin), "Inka", "admin").await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, board.id, "Rules", "Be nice").await;
+    let post = posts::first_post_id(&h.app, t).await.unwrap().unwrap();
+    h.mail.take();
+    reports::report(&h.app, &anna, post, "Too strict.", h.now())
+        .await
+        .unwrap();
+    let to: Vec<_> = h.mail.take().into_iter().map(|e| e.to).collect();
+    assert_eq!(to, ["inka@example.org"]);
+}

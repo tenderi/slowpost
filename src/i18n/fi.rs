@@ -1636,4 +1636,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("The post has been deleted.", "Viesti on poistettu."),
     ("Marked done.", "Merkitty käsitellyksi."),
+    (
+        "Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.",
+        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} on ylläpitäjä, joten hänkin näkee sen kohdassa Ylläpito → Ilmoitukset, mutta hänelle ei lähetetä siitä sähköpostia.",
+    ),
 ];

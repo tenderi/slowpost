@@ -187,9 +187,21 @@ systemctl enable --now slowpost-backup.timer
 systemctl start slowpost-backup.service && journalctl -u slowpost-backup -n 20
 ```
 
-**Store a copy of `restic.password`, `restic.env`, `/etc/default/litestream` and `litestream.yml` somewhere off the server** (the drop-in comes with the release) (a password manager is fine). Without the restic password the image backups can't be decrypted.
-
 Retention: database snapshots for 30 days (Litestream), and images and config as 7 daily, 4 weekly and 6 monthly snapshots (restic).
+
+### Keep the keys off the server
+
+The backups are only as good as their keys. Without `restic.password` nobody can decrypt the images, and without the bucket key in `/etc/default/litestream` a new server can't fetch the database. Keep a copy off the server. `deploy/secrets.sh` puts them in **AWS Secrets Manager**, in the same account as the bucket, together with `config.toml`, so a new server gets its mail settings back too:
+
+```sh
+snap install aws-cli --classic
+aws login --remote                      # your own AWS sign-in, not the server's backup key
+./deploy/secrets.sh save slowpost/forum.example.org
+```
+
+It saves `litestream.yml`, `/etc/default/litestream`, `restic.env`, `restic.password` and `config.toml` as one secret (about $0.40 a month), creating it the first time, and prints only the names. Run it again whenever one of them changes, after adding the `[mail]` section, for example. The server's own backup key is deliberately not allowed to read or write secrets; the `aws login` session runs out on its own. To do the same with a narrower user than your own, give it `secretsmanager:CreateSecret`, `DescribeSecret`, `PutSecretValue` and `GetSecretValue` on `arn:aws:secretsmanager:eu-north-1:ACCOUNT:secret:slowpost/*`.
+
+A password manager works too, if you'd rather: copy the same five files there by hand.
 
 ### Show their age in the forum
 
@@ -211,13 +223,13 @@ The file should have three times in it. An empty one means that backup couldn't 
 Do this on a second, throwaway server, and again a couple of times a year:
 
 1. Run `deploy/install.sh` there (any domain will do).
-2. Install litestream (with the drop-in, as above) and restic, and copy in the four files you saved above. **Don't start or enable Litestream or `slowpost-backup.timer` there.** The copy would then write into the real forum's backups, and two servers replicating to the same place can make later restores fail. If you can, give the drill a read-only key instead of the server's. That works for restic too, because a drill reads it with `--no-lock`; so don't run a drill during the live server's nightly backup, which prunes.
+2. Install litestream (with the drop-in, as above) and restic, and put the keys back with `./deploy/secrets.sh load slowpost/forum.example.org` (after `aws login --remote` there), or copy the four files in by hand. Leave out `--config`: a drill keeps its own config. **Don't start or enable Litestream or `slowpost-backup.timer` there.** The copy would then write into the real forum's backups, and two servers replicating to the same place can make later restores fail. If you can, give the drill a read-only key instead of the server's. That works for restic too, because a drill reads it with `--no-lock`; so don't run a drill during the live server's nightly backup, which prunes.
 3. Run `./deploy/restore.sh --drill --force`. It restores the database and images and starts Slowpost on the fresh install's own config, so the copy sends no email and never reads the real forum's inbox. Litestream and the nightly backup stay off on that server. The backed-up `config.toml` is left in `/root/slowpost-restored/` (root only), so you can check it came back too.
 4. Point a test domain or an SSH tunnel at it (`ssh -L 8080:127.0.0.1:8080 test-server`), sign in, and check that the newest posts and a few images are there. Then delete the server.
 
 ### If the server is lost
 
-The same steps rebuild the real forum on a new server, with `./deploy/restore.sh --failover --force` in step 3. Use it only once the old server has stopped for good: failover puts the backed-up `config.toml` in place (mail included) and starts Litestream and the nightly backup from the new server. Failover also installs the nightly backup's systemd units from the release. Don't run `restic init` or make a new password there: the copied `restic.env` and `restic.password` point at the existing repository. Both modes wait up to 30 seconds for Slowpost to answer. If it doesn't, or if the backups don't start, the script stops with an error before suggesting a DNS move, and `journalctl` says why. Afterwards, move the DNS record to the new server.
+The same steps rebuild the real forum on a new server, with `./deploy/secrets.sh load slowpost/forum.example.org --config` in step 2, which also puts the saved `config.toml` (mail included) in place, and `./deploy/restore.sh --failover --force` in step 3. Use it only once the old server has stopped for good: failover puts the backed-up `config.toml` in place (mail included) and starts Litestream and the nightly backup from the new server. Failover also installs the nightly backup's systemd units from the release. Don't run `restic init` or make a new password there: the copied `restic.env` and `restic.password` point at the existing repository. Both modes wait up to 30 seconds for Slowpost to answer. If it doesn't, or if the backups don't start, the script stops with an error before suggesting a DNS move, and `journalctl` says why. Afterwards, move the DNS record to the new server.
 
 ## Upgrading
 

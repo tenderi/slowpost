@@ -273,3 +273,69 @@ grep -qE '^checked=20[0-9T:-]+Z$' "$B/out/backups" || fail "backup-status did no
 NO_LEVEL_0=1 status; has "database=2026-12-22T00:00:00Z"
 DB_DOWN=1 status; has "database="; has "files=2026-12-23T03:40:00Z"
 echo "backup-status.sh: all checks passed"
+
+# secrets.sh: save puts the backup keys and config into one secret without
+# the values ever reaching the command line; load puts the keys back, and
+# config.toml only with --config.
+K="$T/secrets"; mkdir -p "$K/stubs" "$K/a/etc/slowpost" "$K/a/etc/default" "$K/a/data" "$K/b/data"
+echo 'url: s3://bucket/litestream' > "$K/a/etc/litestream.yml"
+echo 'AWS_SECRET_ACCESS_KEY=db-key' > "$K/a/etc/default/litestream"
+echo 'RESTIC_REPOSITORY=s3:bucket/restic' > "$K/a/etc/slowpost/restic.env"
+echo 'correct horse "battery" staple' > "$K/a/etc/slowpost/restic.password"
+printf 'base_url = "https://live"\n[mail]\nsmtp_password = "mail-secret"\n' > "$K/a/data/config.toml"
+cat > "$K/stubs/aws" <<STUB
+#!/usr/bin/env bash
+echo "aws \$*" >> "$K/calls"
+store="$K/store.json"
+arg() { local want=\$1; shift; while [ \$# -gt 0 ]; do [ "\$1" = "\$want" ] && { echo "\$2"; return; }; shift; done; }
+case "\$2" in
+  describe-secret) [ -e "\$store" ] ;;
+  create-secret) [ -e "\$store" ] && exit 1; f=\$(arg --secret-string "\$@"); cp "\${f#file://}" "\$store"; echo v1 ;;
+  put-secret-value) [ -e "\$store" ] || exit 1; f=\$(arg --secret-string "\$@"); cp "\${f#file://}" "\$store"; echo v2 ;;
+  get-secret-value) [ -e "\$store" ] && cat "\$store" ;;
+  *) exit 1 ;;
+esac
+STUB
+printf '#!/bin/sh\necho 0\n' > "$K/stubs/id"
+cat > "$K/stubs/chown" <<STUB
+#!/bin/sh
+echo "chown \$*" >> "$K/calls"
+STUB
+chmod +x "$K/stubs/"*
+secrets() { local side=$1; shift; PATH="$K/stubs:$PATH" SLOWPOST_ETC="$K/$side/etc" SLOWPOST_DATA="$K/$side/data" \
+    bash "$here/secrets.sh" "$@" > "$K/out" 2>&1; }
+if secrets a save 2>/dev/null; then fail "secrets.sh ran without a secret id"; fi
+if secrets a fetch slowpost/forum; then fail "secrets.sh accepted an unknown command"; fi
+if secrets a save slowpost/forum --config; then fail "save accepted --config"; fi
+secrets a save slowpost/forum || fail "first save: $(cat "$K/out")"
+grep -q 'create-secret' "$K/calls" || fail "first save did not create the secret"
+grep -qE 'db-key|horse|mail-secret' "$K/calls" "$K/out" && fail "a secret value reached the command line or the output"
+grep -q "saved to slowpost/forum: litestream.yml litestream restic.env restic.password config.toml" "$K/out" \
+    || fail "save did not name what it saved: $(cat "$K/out")"
+echo 'correct horse battery staple 2' > "$K/a/etc/slowpost/restic.password"
+secrets a save slowpost/forum || fail "second save"
+grep -q 'put-secret-value' "$K/calls" || fail "a second save did not update the secret"
+# A new server: keys back in place with their modes, config left alone.
+printf 'base_url = "https://drill"\n' > "$K/b/data/config.toml"
+: > "$K/calls"
+secrets b load slowpost/forum || fail "load: $(cat "$K/out")"
+cmp -s "$K/a/etc/slowpost/restic.password" "$K/b/etc/slowpost/restic.password" || fail "load did not restore the newest restic password"
+for f in litestream.yml default/litestream slowpost/restic.env; do
+    cmp -s "$K/a/etc/$f" "$K/b/etc/$f" || fail "load did not restore $f"
+done
+[ "$(stat -c %a "$K/b/etc/default/litestream")" = 600 ] || fail "the litestream keys are not root-only"
+[ "$(stat -c %a "$K/b/etc/slowpost/restic.password")" = 600 ] || fail "the restic password is not root-only"
+[ "$(stat -c %a "$K/b/etc/litestream.yml")" = 644 ] || fail "litestream.yml has the wrong mode"
+grep -q drill "$K/b/data/config.toml" || fail "load without --config replaced config.toml (live mail on a drill)"
+grep -qE 'db-key|horse|mail-secret' "$K/out" && fail "load printed a secret value"
+# The real server: --config brings the mail settings, owned by the forum.
+secrets b load slowpost/forum --config || fail "load --config"
+cmp -s "$K/a/data/config.toml" "$K/b/data/config.toml" || fail "load --config did not restore config.toml"
+[ "$(stat -c %a "$K/b/data/config.toml")" = 600 ] || fail "config.toml is not private"
+grep -q "^chown slowpost:slowpost $K/b/data/config.toml$" "$K/calls" || fail "config.toml not handed to the forum's user"
+# Without a config there's nothing worth saving; without a secret, nothing loads.
+mv "$K/a/data/config.toml" "$K/config.saved"
+if secrets a save slowpost/forum; then fail "save succeeded without config.toml"; fi
+rm "$K/store.json"
+if secrets b load slowpost/forum; then fail "load succeeded without a secret"; fi
+echo "secrets.sh: all checks passed"

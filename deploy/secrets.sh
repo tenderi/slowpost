@@ -104,6 +104,10 @@ for f in "${files[@]}"; do
     [ -d "$data" ] || { echo "$data is missing: run deploy/install.sh first" >&2; exit 1; }
     install -m "$mode" "$tmp/out/$name" "$path"
     chown "$owner" "$path"
+    # Tells restore.sh --failover to keep this config rather than the
+    # nightly restic copy, which may be older. Only while it's unchanged.
+    install -d -m 700 "$etc/slowpost"
+    sha256sum < "$path" | cut -d' ' -f1 > "$etc/slowpost/config-from-secrets"
   else
     install -D -m "$mode" "$tmp/out/$name" "$path"
   fi

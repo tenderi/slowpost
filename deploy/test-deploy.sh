@@ -187,7 +187,11 @@ mkdir -p "$R/units"
 chmod +x "$R/stubs/"*
 restore() {
     rm -rf "$R/calls" "$R/data/forum.db" "$R/data/uploads" "$R/started-with" "$R/curl-count" "$R/units/"*
-    printf 'base_url = "https://drill"\n' > "$R/data/config.toml"
+    printf 'base_url = "%s"\n' "${START_CONFIG:-https://drill}" > "$R/data/config.toml"
+    # MARK: as if secrets.sh load --config had put this config in place;
+    # EDITED: and someone changed it since.
+    [ -n "${MARK:-}" ] && sha256sum < "$R/data/config.toml" | cut -d' ' -f1 > "$R/etc/slowpost/config-from-secrets"
+    [ -n "${EDITED:-}" ] && echo '# edited' >> "$R/data/config.toml"
     PATH="$R/stubs:$PATH" SLOWPOST_DATA="$R/data" SLOWPOST_ETC="$R/etc" SLOWPOST_STAGE="$R/stage" \
         SLOWPOST_HEALTH_WAIT=2 SLOWPOST_HEALTH_PAUSE=0.2 SLOWPOST_UNIT_DIR="$R/units" \
         bash "$here/restore.sh" "$@" > "$R/out" 2>&1
@@ -214,6 +218,18 @@ grep -q "^enable --now litestream$" "$R/calls" || fail "failover did not start l
 grep -q "^enable --now slowpost-backup.timer$" "$R/calls" || fail "failover did not start the nightly backup"
 [ "$(grep -n 'start slowpost$' "$R/calls" | head -1 | cut -d: -f1)" -lt \
   "$(grep -n 'litestream$' "$R/calls" | tail -1 | cut -d: -f1)" ] || fail "failover replicated before slowpost was restored"
+# A config from Secrets Manager (marked, unchanged) beats the nightly copy;
+# a marked config that changed since does not; a drill ignores the mark.
+mark="$R/etc/slowpost/config-from-secrets"
+START_CONFIG=https://secrets MARK=1 restore --failover --force || fail "failover with a config from Secrets Manager"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "failover replaced the Secrets Manager config with the older nightly one"
+grep -q imap "$R/stage/var/lib/slowpost/config.toml" || fail "failover did not keep the nightly config to compare"
+[ ! -e "$mark" ] || fail "failover left the config mark behind"
+START_CONFIG=https://secrets MARK=1 EDITED=1 restore --failover --force || fail "failover with an edited config"
+[ "$(cat "$R/started-with")" = 'base_url = "https://live"' ] || fail "failover kept a config changed since it was loaded"
+START_CONFIG=https://secrets MARK=1 restore --drill --force || fail "drill with a marked config"
+[ "$(cat "$R/started-with")" = 'base_url = "https://secrets"' ] || fail "drill did not keep its own config"
+rm -f "$mark"
 # Slowpost never gets healthy: both modes fail, say nothing of success,
 # and failover switches on no backups. A slow start still cuts over.
 for m in --drill --failover; do
@@ -337,6 +353,8 @@ cmp -s "$K/a/etc/slowpost/env" "$K/b/etc/slowpost/env" || fail "load --config di
 [ "$(stat -c %a "$K/b/etc/slowpost/env")" = 600 ] || fail "/etc/slowpost/env is not root-only"
 [ "$(stat -c %a "$K/b/data/config.toml")" = 600 ] || fail "config.toml is not private"
 grep -q "^chown slowpost:slowpost $K/b/data/config.toml$" "$K/calls" || fail "config.toml not handed to the forum's user"
+[ "$(cat "$K/b/etc/slowpost/config-from-secrets")" = "$(sha256sum < "$K/b/data/config.toml" | cut -d' ' -f1)" ] \
+    || fail "load --config did not mark the config for restore.sh"
 # Without a config there's nothing worth saving; without a secret, nothing loads.
 mv "$K/a/data/config.toml" "$K/config.saved"
 if secrets a save slowpost/forum; then fail "save succeeded without config.toml"; fi

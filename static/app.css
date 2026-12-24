@@ -173,6 +173,9 @@ form.compose .editor textarea { min-height: 380px; height: 100%; }
 form.compose .editor .preview { margin-top: 26px; min-height: 380px; max-height: 70vh; overflow-y: auto; }
 form.compose .editor .preview:empty::after { content: attr(data-empty); color: var(--muted); font-family: var(--sans); font-size: 15px; }
 form.compose.dragging textarea { outline: 3px dashed var(--accent); }
+form.compose details.later > summary { cursor: pointer; color: var(--muted); font-family: var(--sans); font-size: 15px; }
+form.compose details.later[open] > summary { margin-bottom: 8px; }
+form.compose details.later input[type=datetime-local] { width: auto; display: block; margin-top: 4px; }
 .saved.failed { color: var(--bad); font-weight: 600; }
 .title-row { align-items: flex-start; }
 form.segmented { display: inline-flex; border: var(--bw, 1px) solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }

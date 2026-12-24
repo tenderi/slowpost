@@ -68,6 +68,9 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   body.addEventListener("input", onInput);
   const title = form.querySelector("input[name=title]");
   if (title) title.addEventListener("input", () => { dirty = true; autosave(); });
+  // The "send later" time is saved with the draft too.
+  const sendAt = form.querySelector("input[name=send_at]");
+  if (sendAt) sendAt.addEventListener("input", () => { dirty = true; autosave(); });
   if (body.value.trim()) showPreview();
 
   // Pressing a submit button saves for real; don't autosave on top of it.

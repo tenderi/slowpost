@@ -2737,3 +2737,207 @@ async fn reporting_an_admins_post_doesnt_email_that_admin() {
     let to: Vec<_> = h.mail.take().into_iter().map(|e| e.to).collect();
     assert_eq!(to, ["inka@example.org"]);
 }
+
+// ---------------------------------------------------------------- scheduled posts
+
+/// Saves a reply draft and sends it for `at`.
+async fn reply_at(
+    h: &H,
+    by: &Member,
+    thread: i64,
+    at: chrono::DateTime<chrono::Utc>,
+) -> (i64, chrono::DateTime<chrono::Utc>) {
+    let d = posts::save_reply(&h.app, by, thread, "Book club: chapter 3", h.now())
+        .await
+        .unwrap();
+    let eta = posts::send_at(&h.app, by, d.id, Some(at), h.now())
+        .await
+        .unwrap();
+    (d.id, eta)
+}
+
+async fn status(h: &H, id: i64) -> String {
+    posts::get_post(&h.app, id).await.unwrap().status
+}
+
+async fn set_batched(h: &H, batched: bool) {
+    use slowpost::service::settings;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.batched = batched;
+    settings::save(&h.app, &s).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_scheduled_post_waits_for_its_time_without_batches() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    // Saturday noon; Friday morning is six days away.
+    let friday = hel(2026, 12, 25, 9, 0);
+    let (id, eta) = reply_at(&h, &anna, t, friday).await;
+    assert_eq!(eta, friday);
+    assert_eq!(status(&h, id).await, "waiting");
+    // Nobody else sees it, and the ticks leave it alone.
+    let page = posts::thread_page(&h.app, &admin, t).await.unwrap();
+    assert!(page.posts.iter().all(|v| v.post.id != id));
+    let mine = posts::thread_page(&h.app, &anna, t).await.unwrap();
+    assert_eq!(mine.waiting[0].1, friday);
+    h.set(friday - Duration::minutes(1));
+    assert_eq!(h.deliver().await, 0);
+    h.set(friday);
+    assert_eq!(h.deliver().await, 1);
+    assert_eq!(status(&h, id).await, "delivered");
+}
+
+#[tokio::test]
+async fn a_scheduled_post_also_waits_for_the_authors_hold() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    sqlx::query("UPDATE members SET hold_minutes = 30 WHERE id = ?")
+        .bind(admin.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let admin = h.reload(&admin).await;
+    // Ten minutes from now: the half-hour hold still applies.
+    let soon = h.now() + Duration::minutes(10);
+    let (id, eta) = reply_at(&h, &admin, t, soon).await;
+    assert_eq!(eta, h.now() + Duration::minutes(30));
+    h.set(soon);
+    assert_eq!(h.deliver().await, 0);
+    h.set(eta);
+    assert_eq!(h.deliver().await, 1);
+    assert_eq!(status(&h, id).await, "delivered");
+}
+
+/// In batches a time between two slots means the next slot after it.
+#[tokio::test]
+async fn a_scheduled_post_goes_with_the_first_batch_after_its_time() {
+    let h = h().await; // batches at 07:00 and 18:00, a 30-minute hold
+    let admin = h.admin().await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    let monday_noon = hel(2026, 12, 21, 12, 0);
+    let (id, eta) = reply_at(&h, &admin, t, monday_noon).await;
+    assert_eq!(eta, hel(2026, 12, 21, 18, 0));
+    for at in [
+        hel(2026, 12, 19, 18, 0),
+        hel(2026, 12, 20, 18, 0),
+        hel(2026, 12, 21, 7, 0),
+        monday_noon,
+    ] {
+        h.set(at);
+        h.deliver().await;
+        assert_eq!(status(&h, id).await, "waiting", "{at}");
+    }
+    h.set(hel(2026, 12, 21, 18, 0));
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "delivered");
+    // Exactly on a slot: that slot.
+    let (id, eta) = reply_at(&h, &admin, t, hel(2026, 12, 22, 7, 0)).await;
+    assert_eq!(eta, hel(2026, 12, 22, 7, 0));
+    h.set(eta);
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "delivered");
+}
+
+/// Switching to instant delivery sends every waiting post within a minute,
+/// but not one whose time hasn't come; and switching to batches doesn't
+/// send it early either.
+#[tokio::test]
+async fn switching_modes_before_the_date_keeps_the_time() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    let friday = hel(2026, 12, 25, 9, 0);
+    let (id, eta) = reply_at(&h, &admin, t, friday).await;
+    assert_eq!(eta, hel(2026, 12, 25, 18, 0));
+    h.set(hel(2026, 12, 23, 10, 0));
+    set_batched(&h, false).await;
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "waiting");
+    let page = posts::thread_page(&h.app, &admin, t).await.unwrap();
+    assert_eq!(
+        page.waiting[0].1, friday,
+        "the time it shows follows the mode"
+    );
+    h.set(friday - Duration::minutes(1));
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "waiting");
+
+    // Back to batches, a minute before the time: the next slot after it.
+    set_batched(&h, true).await;
+    h.set(friday);
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "waiting");
+    h.set(hel(2026, 12, 25, 18, 0));
+    h.deliver().await;
+    assert_eq!(status(&h, id).await, "delivered");
+}
+
+#[tokio::test]
+async fn a_scheduled_time_must_be_ahead_and_not_too_far() {
+    use slowpost::service::AppError;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    let d = posts::save_reply(&h.app, &admin, t, "Later", h.now())
+        .await
+        .unwrap();
+    for at in [h.now(), h.now() + Duration::days(91)] {
+        assert!(matches!(
+            posts::send_at(&h.app, &admin, d.id, Some(at), h.now()).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert_eq!(status(&h, d.id).await, "draft");
+    // Withdrawing forgets the time: sent again, it goes at once.
+    posts::send_at(
+        &h.app,
+        &admin,
+        d.id,
+        Some(h.now() + Duration::days(2)),
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let p = posts::withdraw(&h.app, &admin, d.id).await.unwrap();
+    assert_eq!(p.not_before, None);
+    posts::send(&h.app, &admin, p.id, h.now()).await.unwrap();
+    assert_eq!(status(&h, p.id).await, "delivered");
+}
+
+/// A new thread sent for later stays out of sight until then, like any
+/// thread waiting for delivery.
+#[tokio::test]
+async fn a_scheduled_thread_appears_at_its_time() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Books").await;
+    let (t, p) = posts::new_thread(
+        &h.app,
+        &admin,
+        board.id,
+        "January book",
+        "Vote!",
+        false,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    let at = h.now() + Duration::days(1);
+    posts::send_at(&h.app, &admin, p.id, Some(at), h.now())
+        .await
+        .unwrap();
+    assert!(posts::thread_page(&h.app, &anna, t.id).await.is_err());
+    h.set(at);
+    h.deliver().await;
+    assert!(posts::thread_page(&h.app, &anna, t.id).await.is_ok());
+}

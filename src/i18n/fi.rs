@@ -1640,4 +1640,22 @@ pub static TABLE: &[(&str, &str)] = &[
         "Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.",
         "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} on ylläpitäjä, joten hänkin näkee sen kohdassa Ylläpito → Ilmoitukset, mutta hänelle ei lähetetä siitä sähköpostia.",
     ),
+    (
+        "That isn't a date and time.",
+        "Tämä ei ole päivämäärä ja kellonaika.",
+    ),
+    (
+        "Choose a time in the future, or leave it empty to send now.",
+        "Valitse tuleva aika tai jätä kenttä tyhjäksi, niin viesti lähtee heti.",
+    ),
+    (
+        "A post can be scheduled at most 90 days ahead.",
+        "Viestin voi ajastaa enintään 90 päivän päähän.",
+    ),
+    ("Send later", "Lähetä myöhemmin"),
+    ("Deliver no earlier than", "Julkaise aikaisintaan"),
+    (
+        "then press Send; until then you can edit or withdraw it",
+        "paina sitten Lähetä; siihen asti voit muokata tai perua viestin",
+    ),
 ];

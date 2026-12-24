@@ -2,7 +2,7 @@
 
 A small, self-hosted forum for a closed circle of friends, built for slow conversation instead of instant messaging.
 
-- **Calm, at the pace you choose.** Posts appear as soon as they're sent. When there's a lot to read, an admin can switch to delivery in batches at fixed times of day (like 07:00 and 18:00); until its batch goes out, a post can still be edited or withdrawn. Without batches, anyone can hold their own posts for 5, 10 or 30 minutes to get the same window.
+- **Calm, at the pace you choose.** Posts appear as soon as they're sent. When there's a lot to read, an admin can switch to delivery in batches at fixed times of day (like 07:00 and 18:00); until its batch goes out, a post can still be edited or withdrawn. Without batches, anyone can hold their own posts for 5, 10 or 30 minutes to get the same window. A post can also be sent for later, to appear at a chosen time.
 - **Humans only.** Members join by invitation, and the forum remembers who vouched for whom. Newcomers can be pointed to an introductions board. No passwords: sign in with an emailed link or a passkey.
 - **Light moderation, on the record.** Members can quietly report a post to the admins, with a reason. Admins can delete a post, close a thread to new replies, rename or move it, and suspend a member. Each of those is written to a log the admins can read.
 - **Admin powers only when needed.** A member can be linked to an admin account and switch to it from their profile, then back. Meanwhile the pages turn red and white and posts carry the admin account's name. Only admins can see who is behind it.

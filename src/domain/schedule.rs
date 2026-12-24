@@ -59,6 +59,17 @@ fn instant(tz: Tz, date: NaiveDate, t: NaiveTime) -> DateTime<Utc> {
     }
 }
 
+/// A local date and time as a browser's `datetime-local` field sends it
+/// (`2027-01-08T09:00`, seconds optional), as an instant in `tz`.
+pub fn parse_local(s: &str, tz: Tz) -> Result<DateTime<Utc>, String> {
+    let s = s.trim();
+    let local = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M"))
+        .map_err(|_| "That isn't a date and time.".to_string())?;
+    Ok(instant(tz, local.date(), local.time()))
+}
+
 /// Slot instants on the local days around `at`, sorted.
 fn candidates(at: DateTime<Utc>, slots: &[NaiveTime], tz: Tz) -> Vec<DateTime<Utc>> {
     let today = at.with_timezone(&tz).date_naive();
@@ -130,6 +141,29 @@ mod tests {
 
     fn slots() -> Vec<NaiveTime> {
         parse_slots("07:00, 18:00").unwrap()
+    }
+
+    #[test]
+    fn local_times_from_the_browser() {
+        assert_eq!(
+            parse_local("2026-12-25T09:00", Helsinki),
+            Ok(hel(2026, 12, 25, 9, 0))
+        );
+        assert_eq!(
+            parse_local("2026-12-25T09:00:00", Helsinki),
+            Ok(hel(2026, 12, 25, 9, 0))
+        );
+        assert_eq!(
+            parse_local("2026-12-25 09:00", Helsinki),
+            Ok(hel(2026, 12, 25, 9, 0))
+        );
+        assert!(parse_local("tomorrow", Helsinki).is_err());
+        assert!(parse_local("2026-02-30T09:00", Helsinki).is_err());
+        // Skipped by the spring change: an hour later.
+        assert_eq!(
+            parse_local("2027-03-28T03:30", Helsinki),
+            Ok(hel(2027, 3, 28, 4, 30))
+        );
     }
 
     #[test]

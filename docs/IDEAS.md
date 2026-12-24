@@ -71,6 +71,7 @@ days, L a week or more, or a new dependency.
   zero hold, or 25 minutes later for a switch five minutes into a 30-minute
   hold. Tests: switch modes before the date; a time that falls
   between two batch slots. *Size M.*
+  *Built (December 2026)* as "Send later" beside Send.
 - **11. Finding a date.** Small groups organise meetings more than anything
   else. *Changed in review:* first try it with no code: the starter lists
   dates in a thread, people answer, and the thread note records the agreed

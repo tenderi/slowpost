@@ -4801,3 +4801,268 @@ async fn reporting_a_post_through_the_pages() {
         assert!(p.contains("No open reports."), "{layout}");
     }
 }
+
+/// "Send later" works without JavaScript in both layouts: for a reply, a new
+/// thread and a draft; a bad time keeps what was written.
+#[tokio::test]
+async fn sending_a_post_for_later_through_the_pages() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let board = h.board(&admin, "Books").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
+            .await
+            .unwrap();
+        let c = sign_in(&h, &anna).await;
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(page.contains("name=\"send_at\""), "{layout}");
+        assert!(page.contains("Send later"), "{layout}");
+
+        // A reply for Friday morning (it's Saturday noon).
+        let r = send(
+            &h,
+            multipart(
+                &format!("/t/{}/reply", t.id),
+                &c,
+                &[
+                    ("as", &anna.id.to_string()),
+                    ("body", "Chapter 3"),
+                    ("send_at", "2026-12-25T09:00"),
+                    ("action", "send"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        assert!(
+            r.location().contains("notice=Sent."),
+            "{layout}: {}",
+            r.location()
+        );
+        let p: (String, Option<String>) =
+            sqlx::query_as("SELECT status, not_before FROM posts WHERE author_id = ?")
+                .bind(anna.id)
+                .fetch_one(&h.app.db)
+                .await
+                .unwrap();
+        assert_eq!(p.0, "waiting");
+        assert_eq!(
+            p.1.map(|t| slowpost::db::parse_ts(&t)),
+            Some(common::hel(2026, 12, 25, 9, 0))
+        );
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(
+            page.contains("delivered at 09:00 on Fri 25 Dec"),
+            "{layout}"
+        );
+        let mine = send(&h, get("/mine", Some(&c))).await.body;
+        assert!(mine.contains("09:00 on Fri 25 Dec"), "{layout}");
+
+        // A time that has passed is refused, and the text and time stay.
+        let r = send(
+            &h,
+            multipart(
+                &format!("/b/{}/new", board.slug),
+                &c,
+                &[
+                    ("as", &anna.id.to_string()),
+                    ("title", "Next book"),
+                    ("body", "Ideas?"),
+                    ("send_at", "2026-12-18T09:00"),
+                    ("action", "send"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(r.body.contains("Choose a time in the future"), "{layout}");
+        assert!(r.body.contains("value=\"2026-12-18T09:00\""), "{layout}");
+        assert!(r.body.contains("Ideas?"), "{layout}");
+        let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM threads")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(threads, 1, "nothing was left behind");
+        let r = send(
+            &h,
+            multipart(
+                &format!("/b/{}/new", board.slug),
+                &c,
+                &[
+                    ("as", &anna.id.to_string()),
+                    ("title", "Next book"),
+                    ("body", "Ideas?"),
+                    ("send_at", "2026-12-21T09:00"),
+                    ("action", "send"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        assert!(r.location().contains("notice=Sent."), "{layout}");
+        let admin_c = sign_in(&h, &admin).await;
+        let board_page = send(&h, get(&format!("/b/{}", board.slug), Some(&admin_c)))
+            .await
+            .body;
+        assert!(
+            !board_page.contains("Next book"),
+            "{layout}: not before Monday"
+        );
+        h.set(common::hel(2026, 12, 21, 9, 0));
+        h.deliver().await;
+        let board_page = send(&h, get(&format!("/b/{}", board.slug), Some(&admin_c)))
+            .await
+            .body;
+        assert!(board_page.contains("Next book"), "{layout}");
+    }
+}
+
+/// The "send later" time stays with a draft through saving and adding an
+/// image, so pressing Send afterwards still waits for it.
+#[tokio::test]
+async fn a_draft_keeps_its_send_later_time() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let board = h.board(&admin, "Books").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
+            .await
+            .unwrap();
+        let c = sign_in(&h, &admin).await;
+        let me = admin.id.to_string();
+        let reply = format!("/t/{}/reply", t.id);
+        let fields = |action: &'static str, at: &'static str| {
+            vec![
+                ("as", me.clone()),
+                ("body", "Chapter 3".to_string()),
+                ("send_at", at.to_string()),
+                ("action", action.to_string()),
+            ]
+        };
+        let req = |fs: Vec<(&str, String)>| {
+            let fs: Vec<(&str, &str)> = fs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            multipart(&reply, &c, &fs, None)
+        };
+        // Saved as a draft: the thread's writing box shows the time again.
+        send(&h, req(fields("draft", "2026-12-25T09:00"))).await;
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(page.contains("<details class=\"later\" open>"), "{layout}");
+        assert!(page.contains("value=\"2026-12-25T09:00\""), "{layout}");
+        // An upload (here without a file) keeps it too.
+        send(&h, req(fields("upload", "2026-12-26T10:00"))).await;
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(page.contains("value=\"2026-12-26T10:00\""), "{layout}");
+        // Sent with the field as the page shows it: it waits.
+        let r = send(&h, req(fields("send", "2026-12-26T10:00"))).await;
+        assert!(r.location().contains("notice=Sent."), "{layout}");
+        let id: i64 = sqlx::query_scalar("SELECT id FROM posts WHERE status = 'waiting'")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            posts::get_post(&h.app, id).await.unwrap().not_before(),
+            Some(common::hel(2026, 12, 26, 10, 0))
+        );
+
+        // A new thread's draft opens again with its time; emptying the field
+        // and saving forgets it.
+        let new = format!("/b/{}/new", board.slug);
+        let r = send(
+            &h,
+            multipart(
+                &new,
+                &c,
+                &[
+                    ("as", &me),
+                    ("title", "Next"),
+                    ("body", "Ideas?"),
+                    ("send_at", "2027-01-04T08:00"),
+                    ("action", "draft"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        let edit = r.location().split('?').next().unwrap().to_string();
+        let page = send(&h, get(&edit, Some(&c))).await.body;
+        assert!(page.contains("value=\"2027-01-04T08:00\""), "{layout}");
+        send(
+            &h,
+            multipart(
+                &edit,
+                &c,
+                &[
+                    ("as", &me),
+                    ("title", "Next"),
+                    ("body", "Ideas?"),
+                    ("send_at", ""),
+                    ("action", "draft"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        let page = send(&h, get(&edit, Some(&c))).await.body;
+        assert!(page.contains("<details class=\"later\">"), "{layout}");
+    }
+}
+
+/// A refused Send (here the daily cap) leaves the draft with its time, so
+/// trying again later still schedules it.
+#[tokio::test]
+async fn a_refused_send_keeps_the_send_later_time() {
+    use slowpost::service::settings;
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let mut s = settings::load(&h.app).await.unwrap();
+        s.posts_per_thread_per_day = 1;
+        settings::save(&h.app, &s).await.unwrap();
+        let board = h.board(&admin, "Books").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
+            .await
+            .unwrap();
+        let c = sign_in(&h, &admin).await;
+        let me = admin.id.to_string();
+        let r = send(
+            &h,
+            multipart(
+                &format!("/t/{}/reply", t.id),
+                &c,
+                &[
+                    ("as", &me),
+                    ("body", "Chapter 3"),
+                    ("send_at", "2026-12-25T09:00"),
+                    ("action", "send"),
+                ],
+                None,
+            ),
+        )
+        .await;
+        assert!(
+            r.location().contains("error="),
+            "{layout}: {}",
+            r.location()
+        );
+        let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
+        assert!(page.contains("value=\"2026-12-25T09:00\""), "{layout}");
+        assert!(page.contains("Chapter 3"), "{layout}");
+    }
+}

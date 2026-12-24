@@ -623,6 +623,7 @@ async fn thread(
         }
         return Err(AppError::NotFound.into());
     }
+    let planned = layout::local_input(tp.draft.as_ref().and_then(Post::not_before), cx.tz());
     let mut reply_body = tp
         .draft
         .as_ref()
@@ -755,6 +756,7 @@ async fn thread(
                         autosave: true,
                         author: &cx.me,
     switched: None,
+    send_at: &planned,
                     }))
                     @if let Some(a) = &reply_addr {
                         p.small.muted.email-addr {
@@ -1228,6 +1230,24 @@ fn act(f: &MultiForm) -> Act {
     }
 }
 
+/// The form's "send later" time, if one was given.
+fn later(cx: &Ctx, f: &MultiForm) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    match f.get("send_at").trim() {
+        "" => Ok(None),
+        v => crate::domain::schedule::parse_local(v, cx.tz()).map(Some),
+    }
+}
+
+/// Saves the form's "send later" time with a draft that isn't being sent,
+/// so it's there when the draft is opened again. A time that doesn't parse
+/// changes nothing; sending says what's wrong with it.
+async fn keep_plan(app: &App, cx: &Ctx, post_id: i64, f: &MultiForm) -> Result<(), AppError> {
+    if let Ok(nb) = later(cx, f) {
+        posts::plan(app, &cx.me, post_id, nb).await?;
+    }
+    Ok(())
+}
+
 /// The notice after adding an image: a member who pressed Send learns
 /// that the post still waits for them.
 fn image_notice(f: &MultiForm, usual: &'static str) -> &'static str {
@@ -1314,6 +1334,7 @@ async fn after_switch(
         autosave: chosen,
         author: &author,
         switched: (!chosen).then_some(&cx.me),
+        send_at: f.get("send_at"),
     };
     if chosen {
         let flash = Flash {
@@ -1380,6 +1401,7 @@ async fn new_thread_page(
                 autosave: true,
                 author: &cx.me,
     switched: None,
+    send_at: "",
             }))
         };
     Ok(cx.page(t("Start a thread"), "boards", &flash, body))
@@ -1413,6 +1435,7 @@ async fn new_thread(
                 autosave: true,
                 author: &cx.me,
                 switched: None,
+                send_at: f.get("send_at"),
             },
             msg,
         )
@@ -1428,17 +1451,41 @@ async fn new_thread(
     } else {
         title
     };
+    // A post sent for later starts as a draft and is then sent with its
+    // time; the time is checked first, so a bad one leaves nothing behind.
+    let later = match later(&cx, &f) {
+        Ok(Some(nb)) if a == Act::Send => match posts::check_schedule(nb, cx.now) {
+            Ok(()) => Some(nb),
+            Err(AppError::Invalid(m)) => return Ok(again(&m)),
+            Err(e) => return Err(e.into()),
+        },
+        Ok(_) => None,
+        Err(m) if a == Act::Send => return Ok(again(&m)),
+        Err(_) => None,
+    };
+    let send_now = a == Act::Send && later.is_none();
     let (thread, post) =
-        match posts::new_thread(&app, &cx.me, b.id, title, body, a == Act::Send, cx.now).await {
+        match posts::new_thread(&app, &cx.me, b.id, title, body, send_now, cx.now).await {
             Ok(x) => x,
             Err(AppError::Invalid(m)) => return Ok(again(&m)),
             Err(e) => return Err(e.into()),
         };
+    // Before sending too: if the send is refused, the draft keeps its time.
+    keep_plan(&app, &cx, post.id, &f).await?;
     let edit_url = format!("/p/{}/edit", post.id);
     Ok(match a {
         Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
         Act::Send => {
-            let eta = posts::delivery_eta(&app, &cx.me, cx.now).await?;
+            let eta = match later {
+                None => posts::delivery_eta(&app, &cx.me, cx.now).await?,
+                Some(nb) => match posts::send_at(&app, &cx.me, post.id, Some(nb), cx.now).await {
+                    Ok(eta) => eta,
+                    Err(AppError::Invalid(m)) => {
+                        return Ok(go_error(&edit_url, &format!("{m} Your draft is saved.")));
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+            };
             go(&format!("/t/{}", thread.id), Some(&cx.sent_notice(eta)))
         }
         Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
@@ -1500,12 +1547,15 @@ async fn reply(
                     autosave: false,
                     author: &cx.me,
                     switched: None,
+                    send_at: f.get("send_at"),
                 },
                 &m,
             ));
         }
         Err(e) => return Err(e.into()),
     };
+    // Before sending too: if the send is refused, the draft keeps its time.
+    keep_plan(&app, &cx, draft.id, &f).await?;
     Ok(match a {
         Act::Autosave => saved_silently(),
         Act::Draft | Act::Save => go(&back_to("#reply"), Some("Draft saved.")),
@@ -1522,14 +1572,22 @@ async fn reply(
             }
             Err(e) => return Err(e.into()),
         },
-        Act::Send => match posts::send(&app, &cx.me, draft.id, cx.now).await {
-            Ok(eta) => go(
-                &back_to(&format!("#p-{}", draft.id)),
-                Some(&cx.sent_notice(eta)),
-            ),
-            Err(AppError::Invalid(m)) => go_error(&back_to("#reply"), &m),
-            Err(e) => return Err(e.into()),
-        },
+        Act::Send => {
+            let sent = match later(&cx, &f) {
+                Ok(nb) => posts::send_at(&app, &cx.me, draft.id, nb, cx.now).await,
+                Err(m) => Err(AppError::Invalid(m)),
+            };
+            match sent {
+                Ok(eta) => go(
+                    &back_to(&format!("#p-{}", draft.id)),
+                    Some(&cx.sent_notice(eta)),
+                ),
+                Err(AppError::Invalid(m)) => {
+                    go_error(&back_to("#reply"), &format!("{m} Your draft is saved."))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
     })
 }
 
@@ -1563,13 +1621,11 @@ async fn edit_page(
         "waiting" => t("Edit waiting post"),
         _ => t("Edit post"),
     };
-    let eta = match (p.status.as_str(), p.sent_at.as_deref()) {
-        ("waiting", Some(s)) => Some(layout::slot_label(
-            posts::delivery_eta(&app, &cx.me, crate::db::parse_ts(s)).await?,
-            cx.now,
-            cx.tz(),
-        )),
-        ("draft", _) => cx.eta_label(),
+    let eta = match p.status.as_str() {
+        "waiting" => posts::waiting_eta(&app, &cx.me, &p)
+            .await?
+            .map(|e| layout::slot_label(e, cx.now, cx.tz())),
+        "draft" => cx.eta_label(),
         _ => None,
     };
     let board_href = format!("/b/{}", b.slug);
@@ -1595,6 +1651,7 @@ async fn edit_page(
                     autosave: p.status == "draft",
                     author: &cx.me,
     switched: None,
+    send_at: &layout::local_input(p.not_before(), cx.tz()),
                 }))
             }
             div.row {
@@ -1646,6 +1703,7 @@ async fn edit(
                 autosave: false,
                 author: &author,
                 switched: Some(&cx.me),
+                send_at: f.get("send_at"),
             },
             "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
         ));
@@ -1678,12 +1736,15 @@ async fn edit(
                     autosave: false,
                     author: &cx.me,
                     switched: None,
+                    send_at: f.get("send_at"),
                 },
                 &m,
             ));
         }
         Err(e) => return Err(e.into()),
     };
+    // Before sending too: if the send is refused, the draft keeps its time.
+    keep_plan(&app, &cx, p.id, &f).await?;
     let in_thread = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
     Ok(match a {
         Act::Autosave => saved_silently(),
@@ -1698,11 +1759,17 @@ async fn edit(
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),
         },
-        Act::Send => match posts::send(&app, &cx.me, p.id, cx.now).await {
-            Ok(eta) => go(&in_thread, Some(&cx.sent_notice(eta))),
-            Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
-            Err(e) => return Err(e.into()),
-        },
+        Act::Send => {
+            let sent = match later(&cx, &f) {
+                Ok(nb) => posts::send_at(&app, &cx.me, p.id, nb, cx.now).await,
+                Err(m) => Err(AppError::Invalid(m)),
+            };
+            match sent {
+                Ok(eta) => go(&in_thread, Some(&cx.sent_notice(eta))),
+                Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
+                Err(e) => return Err(e.into()),
+            }
+        }
         Act::Draft | Act::Save => {
             if p.status == "draft" {
                 go(&edit_url, Some("Draft saved."))

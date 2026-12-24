@@ -27,6 +27,14 @@ pub struct Post {
     pub delivered_at: Option<String>,
     pub seq: Option<i64>,
     pub edited_at: Option<String>,
+    /// A sent post isn't delivered before this, in either delivery mode.
+    pub not_before: Option<String>,
+}
+
+impl Post {
+    pub fn not_before(&self) -> Option<DateTime<Utc>> {
+        self.not_before.as_deref().map(parse_ts)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -66,7 +74,7 @@ impl Thread {
 
 macro_rules! post_cols {
     () => {
-        "id, thread_id, author_id, body_md, status, created_at, sent_at, delivered_at, seq, edited_at"
+        "id, thread_id, author_id, body_md, status, created_at, sent_at, delivered_at, seq, edited_at, not_before"
     };
 }
 macro_rules! thread_cols {
@@ -130,6 +138,80 @@ pub fn eta(
     } else {
         sent_at + Duration::minutes(author_hold)
     }
+}
+
+/// When a sent post is delivered, with its chosen earliest time if it has
+/// one: as if sent so late that the hold ends at that time. In batches that
+/// is the first slot at or after it.
+pub fn eta_at(
+    app: &App,
+    s: &settings::Settings,
+    author_hold: i64,
+    sent_at: DateTime<Utc>,
+    not_before: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    let hold = if s.batched {
+        s.hold()
+    } else {
+        Duration::minutes(author_hold)
+    };
+    let sent = match not_before {
+        Some(nb) => sent_at.max(nb - hold),
+        None => sent_at,
+    };
+    eta(app, s, author_hold, sent)
+}
+
+/// How far ahead a post can be scheduled.
+pub const MAX_SCHEDULE: Duration = Duration::days(90);
+
+/// Refuses a chosen delivery time that has passed or is too far ahead.
+pub fn check_schedule(not_before: DateTime<Utc>, now: DateTime<Utc>) -> Result<()> {
+    if not_before <= now {
+        return invalid("Choose a time in the future, or leave it empty to send now.");
+    }
+    if not_before > now + MAX_SCHEDULE {
+        return invalid("A post can be scheduled at most 90 days ahead.");
+    }
+    Ok(())
+}
+
+/// Keeps the time a draft is meant to be sent for, so saving it or adding
+/// an image doesn't forget it. Only a draft: a sent post's time is set by
+/// `send_at`. The time is checked when the draft is sent.
+pub async fn plan(
+    app: &App,
+    me: &Member,
+    post_id: i64,
+    not_before: Option<DateTime<Utc>>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE posts SET not_before = ? WHERE id = ? AND author_id = ? AND status = 'draft'",
+    )
+    .bind(not_before.map(ts))
+    .bind(post_id)
+    .bind(me.id)
+    .execute(&app.db)
+    .await?;
+    Ok(())
+}
+
+/// When a waiting post will be delivered, as things stand.
+pub async fn waiting_eta(app: &App, author: &Member, p: &Post) -> Result<Option<DateTime<Utc>>> {
+    if p.status != "waiting" {
+        return Ok(None);
+    }
+    let Some(sent) = p.sent_at.as_deref().map(parse_ts) else {
+        return Ok(None);
+    };
+    let s = settings::load(app).await?;
+    Ok(Some(eta_at(
+        app,
+        &s,
+        author.hold_minutes,
+        sent,
+        p.not_before(),
+    )))
 }
 
 /// Without batches, a sent post is delivered on the spot, unless its author
@@ -256,6 +338,21 @@ pub async fn send(
     post_id: i64,
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>> {
+    send_at(app, me, post_id, None, now).await
+}
+
+/// Draft → waiting, to be delivered no earlier than `not_before` if given.
+/// Returns when it will be delivered.
+pub async fn send_at(
+    app: &App,
+    me: &Member,
+    post_id: i64,
+    not_before: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    if let Some(nb) = not_before {
+        check_schedule(nb, now)?;
+    }
     let p = get_post(app, post_id).await?;
     own_post(&p, me)?;
     if p.status != "draft" {
@@ -265,15 +362,20 @@ pub async fn send(
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
     check_daily_cap(app, me, p.thread_id, &s, now).await?;
-    sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ? WHERE id = ?")
+    sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ? WHERE id = ?")
         .bind(ts(now))
+        .bind(not_before.map(ts))
         .bind(post_id)
         .execute(&app.db)
         .await?;
     // Images uploaded and then taken out of the text go now.
     uploads::prune(app, Some(post_id)).await?;
-    deliver_if_instant(app, &s, me, post_id, p.thread_id, now).await?;
-    Ok(eta(app, &s, me.hold_minutes, now))
+    if not_before.is_some() {
+        super::prefs::auto_follow(app, me, p.thread_id).await?;
+    } else {
+        deliver_if_instant(app, &s, me, post_id, p.thread_id, now).await?;
+    }
+    Ok(eta_at(app, &s, me.hold_minutes, now, not_before))
 }
 
 /// Refuses a send that would break the posts-per-thread-per-day setting.
@@ -435,10 +537,12 @@ pub async fn withdraw(app: &App, me: &Member, post_id: i64) -> Result<Post> {
             id
         }
         None => {
-            sqlx::query("UPDATE posts SET status = 'draft', sent_at = NULL WHERE id = ?")
-                .bind(p.id)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE posts SET status = 'draft', sent_at = NULL, not_before = NULL WHERE id = ?",
+            )
+            .bind(p.id)
+            .execute(&mut *tx)
+            .await?;
             p.id
         }
     };
@@ -611,25 +715,33 @@ pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
     let s = settings::load(app).await?;
     let due: Vec<(i64, i64)> = if s.batched {
         let cutoff = schedule::delivery_cutoff(now, s.hold(), &s.slots, app.cfg.tz);
+        // A scheduled post goes with the first batch at or after its time.
+        let slot = schedule::last_slot(now, &s.slots, app.cfg.tz);
         sqlx::query_as(
-            "SELECT id, thread_id FROM posts WHERE status = 'waiting' AND sent_at <= ? ORDER BY sent_at, id",
+            "SELECT id, thread_id FROM posts WHERE status = 'waiting' AND sent_at <= ?
+             AND (not_before IS NULL OR not_before <= ?) ORDER BY sent_at, id",
         )
         .bind(ts(cutoff))
+        .bind(ts(slot))
         .fetch_all(&app.db)
         .await?
     } else {
         // Without batches a post waits only for its author's own hold
         // (and anything left from when there were batches goes at once).
-        let waiting: Vec<(i64, i64, String, i64)> = sqlx::query_as(
-            "SELECT p.id, p.thread_id, p.sent_at, m.hold_minutes FROM posts p JOIN members m ON m.id = p.author_id
+        // A scheduled post also waits for its time.
+        let waiting: Vec<(i64, i64, String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT p.id, p.thread_id, p.sent_at, m.hold_minutes, p.not_before FROM posts p JOIN members m ON m.id = p.author_id
              WHERE p.status = 'waiting' AND p.sent_at IS NOT NULL ORDER BY p.sent_at, p.id",
         )
         .fetch_all(&app.db)
         .await?;
         waiting
             .into_iter()
-            .filter(|(_, _, sent, hold)| parse_ts(sent) + Duration::minutes(*hold) <= now)
-            .map(|(id, thread, _, _)| (id, thread))
+            .filter(|(_, _, sent, hold, nb)| {
+                parse_ts(sent) + Duration::minutes(*hold) <= now
+                    && nb.as_deref().is_none_or(|nb| parse_ts(nb) <= now)
+            })
+            .map(|(id, thread, _, _, _)| (id, thread))
             .collect()
     };
     if !due.is_empty() {
@@ -666,7 +778,7 @@ pub struct PostView {
 
 macro_rules! view_select {
     () => {
-        "SELECT p.id, p.thread_id, p.author_id, p.body_md, p.status, p.created_at, p.sent_at, p.delivered_at, p.seq, p.edited_at,
+        "SELECT p.id, p.thread_id, p.author_id, p.body_md, p.status, p.created_at, p.sent_at, p.delivered_at, p.seq, p.edited_at, p.not_before,
                 m.display_name AS author_name, m.avatar_upload_id AS author_avatar
          FROM posts p JOIN members m ON m.id = p.author_id"
     };
@@ -766,7 +878,8 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
         .into_iter()
         .map(|v| {
             let sent = parse_ts(v.post.sent_at.as_deref().unwrap_or(&v.post.created_at));
-            (v, eta(app, &s, me.hold_minutes, sent))
+            let nb = v.post.not_before();
+            (v, eta_at(app, &s, me.hold_minutes, sent, nb))
         })
         .collect();
     // Counted once per author, however often they write in the thread.
@@ -1136,7 +1249,7 @@ pub async fn my_queue(app: &App, me: &Member) -> Result<Vec<Queued>> {
         let eta = post
             .sent_at
             .as_deref()
-            .map(|t| eta(app, &s, me.hold_minutes, parse_ts(t)));
+            .map(|t| eta_at(app, &s, me.hold_minutes, parse_ts(t), post.not_before()));
         out.push(Queued {
             post,
             thread,

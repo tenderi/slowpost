@@ -380,6 +380,12 @@ pub fn when(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
 }
 
 /// When a post will be delivered: "18:00 today", "07:00 tomorrow", or a date.
+/// A time as a `datetime-local` field shows it, in the forum's zone.
+pub fn local_input(t: Option<DateTime<Utc>>, tz: Tz) -> String {
+    t.map(|t| t.with_timezone(&tz).format("%Y-%m-%dT%H:%M").to_string())
+        .unwrap_or_default()
+}
+
 pub fn slot_label(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
     i18n::slot(i18n::current(), t, now, tz)
 }
@@ -553,6 +559,8 @@ pub struct Composer<'a> {
     /// On a form given back after a switch between accounts: the account in
     /// use now. The form stays its author's until the writer chooses.
     pub switched: Option<&'a Member>,
+    /// The "send later" time as typed (`2027-01-08T09:00`), or empty.
+    pub send_at: &'a str,
 }
 
 pub fn composer(c: &Composer<'_>) -> Html {
@@ -597,6 +605,13 @@ pub fn composer(c: &Composer<'_>) -> Html {
                     @if c.status == "delivered" { span.muted.small { (t("The post will be marked as edited.")) } }
                 }
                 span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved")) {}
+            }
+            @if sending {
+                details.later open[!c.send_at.is_empty()] {
+                    summary { (t("Send later")) }
+                    label { (t("Deliver no earlier than")) " " span.hint { (t("then press Send; until then you can edit or withdraw it")) }
+                        input type="datetime-local" name="send_at" value=(c.send_at); }
+                }
             }
         }
     }

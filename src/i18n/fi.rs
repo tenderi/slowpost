@@ -828,10 +828,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Something went wrong on the server.",
         "Palvelimella meni jokin vikaan.",
     ),
-    (
-        "Welcome! Add a few words about yourself if you like.",
-        "Tervetuloa! Kirjoita halutessasi muutama sana itsestäsi.",
-    ),
     ("Settings saved.", "Asetukset tallennettu."),
     ("Picture updated.", "Kuva päivitetty."),
     ("Picture removed.", "Kuva poistettu."),
@@ -1564,4 +1560,24 @@ pub static TABLE: &[(&str, &str)] = &[
         "Keep the starting text under 2000 characters.",
         "Pidä aloitusteksti alle 2000 merkissä.",
     ),
+    ("Introductions board", "Esittäytymisalue"),
+    (
+        "new members are invited to say hello there, on their first page and in their first email",
+        "uusia jäseniä kehotetaan tervehtimään siellä, heidän ensimmäisellä sivullaan ja ensimmäisessä sähköpostissaan",
+    ),
+    (
+        "Once you've joined, you're welcome to say hello to the others in {}:\n{}\n",
+        "Kun olet liittynyt, voit tervehtiä muita alueella {}:\n{}\n",
+    ),
+    ("Welcome!", "Tervetuloa!"),
+    (
+        "Add a few words about yourself below, if you like.",
+        "Kerro halutessasi alla muutama sana itsestäsi.",
+    ),
+    (
+        "When you're ready, you could say hello to the others in {}.",
+        "Kun olet valmis, voit tervehtiä muita alueella {}.",
+    ),
+    ("Write an introduction", "Kirjoita esittely"),
+    ("None", "Ei mitään"),
 ];

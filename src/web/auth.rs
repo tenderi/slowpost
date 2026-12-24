@@ -143,11 +143,7 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
             e => WebError(e),
         })?;
     let cookie = session_cookie(&app, &s.raw_id);
-    let to = if s.joined {
-        "/profile?notice=Welcome!%20Add%20a%20few%20words%20about%20yourself%20if%20you%20like."
-    } else {
-        "/"
-    };
+    let to = if s.joined { "/profile?welcome=1" } else { "/" };
     Ok(([(header::SET_COOKIE, cookie)], Redirect::to(to)).into_response())
 }
 

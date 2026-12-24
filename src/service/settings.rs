@@ -46,6 +46,9 @@ pub struct Settings {
     pub invite_quota: i64,
     /// The forum's language; members may choose their own.
     pub language: crate::i18n::Lang,
+    /// The board new members are invited to introduce themselves in, if any.
+    /// It may name a board that has since been deleted: see `intro_board`.
+    pub intro_board: Option<i64>,
 }
 
 impl Default for Settings {
@@ -64,6 +67,7 @@ impl Default for Settings {
             posts_per_thread_per_day: 0,
             invite_quota: 0,
             language: crate::i18n::Lang::Fi,
+            intro_board: None,
         }
     }
 }
@@ -94,6 +98,12 @@ impl Settings {
             ),
             ("invite_quota", self.invite_quota.to_string()),
             ("language", self.language.code().to_string()),
+            (
+                "intro_board",
+                self.intro_board
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+            ),
         ]
     }
 
@@ -185,6 +195,10 @@ impl Settings {
                 None => d.language,
                 Some(v) => crate::i18n::Lang::parse(v).ok_or("Unknown language.")?,
             },
+            intro_board: match get("intro_board") {
+                None => None,
+                Some(v) => Some(v.parse::<i64>().map_err(|_| "Unknown board.")?),
+            },
         })
     }
 }
@@ -214,6 +228,18 @@ pub async fn save(app: &App, s: &Settings) -> Result<()> {
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// The introductions board, if one is chosen and still exists.
+pub async fn intro_board(app: &App, s: &Settings) -> Result<Option<super::boards::Board>> {
+    let Some(id) = s.intro_board else {
+        return Ok(None);
+    };
+    match super::boards::get(app, id).await {
+        Ok(b) => Ok(Some(b)),
+        Err(super::AppError::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub async fn get_state(app: &App, key: &str) -> Result<Option<String>> {
@@ -284,5 +310,9 @@ mod tests {
         assert!(Settings::from_map(&map(&[("max_upload_mb", "lots")])).is_err());
         assert!(Settings::from_map(&map(&[("delivery_slots", "nope")])).is_err());
         assert!(Settings::from_map(&map(&[("digest_time", "7")])).is_err());
+        assert_eq!(s.intro_board, None);
+        let s = Settings::from_map(&map(&[("intro_board", "3")])).unwrap();
+        assert_eq!(s.intro_board, Some(3));
+        assert!(Settings::from_map(&map(&[("intro_board", "x")])).is_err());
     }
 }

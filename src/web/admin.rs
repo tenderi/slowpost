@@ -81,7 +81,7 @@ fn mb(bytes: i64) -> String {
     format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
 }
 
-fn settings_form(s: &Settings, used: i64) -> Html {
+fn settings_form(s: &Settings, boards: &[boards::Board], used: i64) -> Html {
     let num = |name: &str, label: &str, hint: &str, v: i64| {
         html! {
             label { (label) " " span.hint { (hint) } input type="number" name=(name) value=(v) min="0"; }
@@ -123,6 +123,12 @@ fn settings_form(s: &Settings, used: i64) -> Html {
             (num("storage_quota_mb", t("Storage quota per member, MB"), t("0 means no quota"), s.storage_quota_mb))
             p.small.muted { (tf("Images take {} in all.", &[&mb(used)])) }
             h2 { (t("Invites")) }
+            label { (t("Introductions board")) " " span.hint { (t("new members are invited to say hello there, on their first page and in their first email")) }
+                select name="intro_board" {
+                    option value="" selected[s.intro_board.is_none()] { (t("None")) }
+                    @for b in boards { option value=(b.id) selected[s.intro_board == Some(b.id)] { (b.name) } }
+                }
+            }
             (num("invite_quota", t("Open invites per member"), t("0 means no limit; admins are never limited"), s.invite_quota))
             div { button.primary type="submit" { (t("Save settings")) } }
         }
@@ -136,7 +142,7 @@ async fn settings_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let used = uploads::storage_used(&app, None).await?;
-    let body = html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, used)) };
+    let body = html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, &cx.boards, used)) };
     Ok(cx.page(t("Settings"), "admin", &flash, body))
 }
 
@@ -169,7 +175,7 @@ async fn settings_save(
                 t("Settings"),
                 "admin",
                 &flash,
-                html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&shown, used)) },
+                html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&shown, &cx.boards, used)) },
             );
             *r.status_mut() = axum::http::StatusCode::BAD_REQUEST;
             Ok(r)

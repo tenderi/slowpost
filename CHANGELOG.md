@@ -7,6 +7,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Added
 
 - Releases include a build for 64-bit ARM servers, such as a Raspberry Pi 3 or newer on a 64-bit system, or an ARM cloud server: `slowpost-aarch64-linux.tar.gz`. `SHA256SUMS` lists both archives, so check a download with `sha256sum -c --ignore-missing SHA256SUMS`.
+- A board can have a starting text for new threads, such as "Book: / Author: / Thoughts:" on a reading board. An admin sets it under Admin → Boards; the writing box of a new thread in that board starts with it, and the writer can change or delete it. Adds migration 0012.
 
 ## 0.3.0 (2026-12-24)
 

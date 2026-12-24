@@ -335,7 +335,7 @@ async fn boards_are_managed_by_admins() {
         .collect();
     assert_eq!(order, vec![a.id, c.id, b.id]);
     boards::shift(&h.app, &admin, a.id, true).await.unwrap(); // already first
-    boards::update(&h.app, &admin, a.id, "Food", "Eating")
+    boards::update(&h.app, &admin, a.id, "Food", "Eating", "")
         .await
         .unwrap();
     let a2 = boards::by_slug(&h.app, "ruoka-juoma").await.unwrap();

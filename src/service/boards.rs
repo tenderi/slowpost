@@ -11,11 +11,16 @@ pub struct Board {
     pub name: String,
     pub description: String,
     pub position: i64,
+    /// Markdown that a new thread's writing box starts with; empty for none.
+    pub template: String,
 }
+
+/// The longest starting text a board can have, in characters.
+pub const MAX_TEMPLATE: usize = 2000;
 
 macro_rules! cols {
     () => {
-        "id, slug, name, description, position"
+        "id, slug, name, description, position, template"
     };
 }
 
@@ -100,20 +105,27 @@ pub async fn create(app: &App, admin: &Member, name: &str, description: &str) ->
     get(app, id).await
 }
 
-/// Renames a board. Its address keeps the old slug, so links stay good.
+/// Renames a board and sets its starting text. Its address keeps the old
+/// slug, so links stay good.
 pub async fn update(
     app: &App,
     admin: &Member,
     id: i64,
     name: &str,
     description: &str,
+    template: &str,
 ) -> Result<()> {
     check_admin(admin)?;
     let (name, description) = clean(name, description)?;
+    let template = template.replace("\r\n", "\n").trim().to_string();
+    if template.chars().count() > MAX_TEMPLATE {
+        return invalid("Keep the starting text under 2000 characters.");
+    }
     get(app, id).await?;
-    sqlx::query("UPDATE boards SET name = ?, description = ? WHERE id = ?")
+    sqlx::query("UPDATE boards SET name = ?, description = ?, template = ? WHERE id = ?")
         .bind(name)
         .bind(description)
+        .bind(template)
         .bind(id)
         .execute(&app.db)
         .await?;

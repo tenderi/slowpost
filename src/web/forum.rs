@@ -1351,6 +1351,21 @@ fn same_text(f: &MultiForm, title: Option<&str>, body: &str) -> bool {
     same_title && f.get("body").replace("\r\n", "\n").trim_end() == body.trim_end()
 }
 
+/// Throws away the draft that was only started for an image, when the image
+/// couldn't be added. Not if the draft has been written in since then, or got
+/// another image: it's a draft like any other by now.
+async fn undo_draft(app: &App, cx: &Ctx, post_id: i64, write: u64) -> Result<(), AppError> {
+    let pages = app.pages.lock().await;
+    let draft = posts::get_post(app, post_id).await;
+    if draft.is_ok_and(|p| p.status == "draft")
+        && pages.untouched(post_id, write)
+        && uploads::of_posts(app, &[post_id]).await?.is_empty()
+    {
+        posts::discard_draft(app, &cx.me, post_id).await?;
+    }
+    Ok(())
+}
+
 /// Whether this is an autosave that something later from its own page got
 /// ahead of. There is nothing to save, and nothing to tell the writer.
 fn overtaken(pages: &Pages, f: &MultiForm, a: Act) -> bool {
@@ -1651,7 +1666,7 @@ async fn new_thread(
         Err(AppError::Invalid(m)) => return Ok(again(&m)),
         Err(e) => return Err(e.into()),
     };
-    pages.wrote(f.get("page"), f.get("turn"), post.id);
+    let write = pages.wrote(f.get("page"), f.get("turn"), post.id);
     // Before sending too: if the send is refused, the draft keeps its time.
     keep_plan(&app, &cx, post.id, &f).await?;
     let edit_url = format!("/p/{}/edit", post.id);
@@ -1668,7 +1683,7 @@ async fn new_thread(
             drop(pages);
             let image = store_image(&app, &cx.me, &post, &f).await;
             if image.is_err() && is_new {
-                posts::discard_draft(&app, &cx.me, post.id).await?;
+                undo_draft(&app, &cx, post.id, write).await?;
             }
             image_answer(image, saved)?
         }
@@ -1765,6 +1780,7 @@ async fn reply(
         });
     }
     let is_new = stored.is_none();
+    let mut started = None;
     let draft = match stored {
         // The script has saved the text already; this is only the image.
         Some(d) if a == Act::Attach => d,
@@ -1777,7 +1793,8 @@ async fn reply(
         },
     };
     if writes {
-        pages.wrote(f.get("page"), f.get("turn"), draft.id);
+        let write = pages.wrote(f.get("page"), f.get("turn"), draft.id);
+        started = is_new.then_some(write);
         // Before sending too: if the send is refused, the draft keeps its time.
         keep_plan(&app, &cx, draft.id, &f).await?;
     }
@@ -1799,8 +1816,8 @@ async fn reply(
         Act::Attach => {
             drop(pages);
             let image = store_image(&app, &cx.me, &draft, &f).await;
-            if image.is_err() && is_new {
-                posts::discard_draft(&app, &cx.me, draft.id).await?;
+            if let (Err(_), Some(write)) = (&image, started) {
+                undo_draft(&app, &cx, draft.id, write).await?;
             }
             image_answer(image, saved)?
         }

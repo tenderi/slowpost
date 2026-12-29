@@ -3638,6 +3638,49 @@ async fn an_image_does_not_make_an_older_page_the_newest() {
     }
 }
 
+#[tokio::test]
+async fn a_failed_image_takes_no_writing_with_it() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let page = format!("/t/{}", d.thread);
+        let (reply, new) = (format!("{page}/reply"), format!("/b/{}/new", d.slug));
+        let drafts = async || posts::my_queue(&d.h.app, &d.anna).await.unwrap().len();
+        for (page, path, title) in [(&new, &new, "Trip"), (&page, &reply, "")] {
+            for writes in [false, true] {
+                let open = d.open(page).await;
+                let before = drafts().await;
+                // The image, which turns out to be broken, starts the draft
+                // and is still being worked on while the text comes.
+                let permit = d.h.app.image_permits.clone().acquire_owned().await.unwrap();
+                let fields = [
+                    ("page", field(&open, "page")),
+                    ("was", field(&open, "was")),
+                    ("title", ""),
+                    ("body", ""),
+                    ("action", "attach"),
+                ];
+                let broken = b"\xff\xd8\xff\xe0\x00\x10JFIF and nothing more";
+                let image = send(&d.h, multipart(path, &d.c, &fields, Some(broken)));
+                let write = async {
+                    while drafts().await == before {
+                        tokio::task::yield_now().await;
+                    }
+                    if writes {
+                        let r = d.press(&open, path, "autosave", title, "Words").await;
+                        assert_eq!(r.status, StatusCode::NO_CONTENT);
+                    }
+                    drop(permit);
+                };
+                let (r, ()) = tokio::join!(image, write);
+                assert_eq!(r.status, StatusCode::BAD_REQUEST);
+                let kept = usize::from(writes);
+                assert_eq!(drafts().await, before + kept, "{path} {writes}");
+            }
+        }
+        assert_eq!(d.draft().await, "Words");
+    }
+}
+
 /// Closing a page sends its last save at once, also when another is on its
 /// way. They may arrive in either order.
 #[tokio::test]

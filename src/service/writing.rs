@@ -27,8 +27,11 @@ pub fn version(stored: Option<(Option<&str>, &str)>) -> String {
 pub struct Pages {
     /// The post each page wrote.
     posts: HashMap<String, i64>,
-    /// The page that wrote each post last.
-    last: HashMap<i64, String>,
+    /// The page that wrote each post last ("" if it had no name), and which
+    /// write that was.
+    last: HashMap<i64, (String, u64)>,
+    /// How many writes there have been.
+    writes: u64,
     /// The latest turn stored from each page.
     turns: HashMap<String, (String, u64)>,
 }
@@ -45,23 +48,33 @@ fn turn(s: &str) -> Option<(&str, u64)> {
 const MAX_PAGES: usize = 5000;
 
 impl Pages {
-    pub fn wrote(&mut self, page: &str, sent_as: &str, post_id: i64) {
+    /// A page's text was stored. Returns a number for `untouched`.
+    pub fn wrote(&mut self, page: &str, sent_as: &str, post_id: i64) -> u64 {
         if self.posts.len() >= MAX_PAGES || self.last.len() >= MAX_PAGES {
+            let writes = self.writes;
             *self = Pages::default();
+            self.writes = writes;
         }
+        self.writes += 1;
         // The form's own field: anything but the short name it was given
         // isn't worth remembering.
-        if page.is_empty() || page.len() > 64 {
-            self.last.remove(&post_id);
-            return;
+        let page = if page.len() > 64 { "" } else { page };
+        self.last.insert(post_id, (page.to_string(), self.writes));
+        if !page.is_empty() {
+            self.posts.insert(page.to_string(), post_id);
+            // One turn a page, so this never outgrows `posts`.
+            match turn(sent_as) {
+                Some((load, n)) => self.turns.insert(page.to_string(), (load.to_string(), n)),
+                None => self.turns.remove(page),
+            };
         }
-        self.posts.insert(page.to_string(), post_id);
-        self.last.insert(post_id, page.to_string());
-        // One turn a page, so this never outgrows `posts`.
-        match turn(sent_as) {
-            Some((load, n)) => self.turns.insert(page.to_string(), (load.to_string(), n)),
-            None => self.turns.remove(page),
-        };
+        self.writes
+    }
+
+    /// Whether nothing has been written in the post since `wrote` gave this
+    /// number.
+    pub fn untouched(&self, post_id: i64, write: u64) -> bool {
+        self.last.get(&post_id).is_some_and(|(_, w)| *w == write)
     }
 
     /// Whether something the page sent after this has been stored already.
@@ -83,7 +96,7 @@ impl Pages {
     }
 
     pub fn is_last(&self, page: &str, post_id: i64) -> bool {
-        self.last.get(&post_id).is_some_and(|p| p == page)
+        !page.is_empty() && self.last.get(&post_id).is_some_and(|(p, _)| p == page)
     }
 }
 
@@ -110,6 +123,12 @@ mod tests {
         p.wrote("a", "", 2);
         p.wrote("", "", 2);
         assert!(!p.is_last("a", 2) && !p.is_last("", 2));
+        let first = p.wrote("", "", 3);
+        assert!(p.untouched(3, first) && !p.untouched(4, first));
+        let second = p.wrote("a", "", 3);
+        assert!(!p.untouched(3, first) && p.untouched(3, second));
+        p.forget(3);
+        assert!(!p.untouched(3, second));
         for i in 0..2 * MAX_PAGES as i64 {
             p.wrote(&i.to_string(), "x-1", i);
         }

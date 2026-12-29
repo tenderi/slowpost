@@ -114,10 +114,13 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     clearTimeout(soon);
     soon = setTimeout(save, ms);
   }
-  const changed = () => {
-    dirty = true;
+  const watch = () => {
     if (!watching) addEventListener("beforeunload", leave);
     watching = true;
+  };
+  const changed = () => {
+    dirty = true;
+    watch();
     if (!auto) return;
     later(3000);
     late ??= setTimeout(save, 10000);
@@ -227,7 +230,7 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
   };
   const take = (files) => {
     const images = Array.from(files || []).filter((f) => f.type.startsWith("image/"));
-    if (images.length) trouble.hidden = true;
+    if (images.length) { trouble.hidden = true; watch(); }
     images.forEach((image) => {
       const mark = `![${trouble.dataset.adding} ${++count}…]()`;
       arriving.add(mark);

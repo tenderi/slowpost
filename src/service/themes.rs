@@ -376,10 +376,10 @@ pub async fn stylesheet(
 }
 
 /// What a member leaves behind when they leave and erase their posts.
-pub async fn delete_all_of(app: &App, member_id: i64) -> Result<()> {
+pub(super) async fn delete_all_of(conn: &mut sqlx::SqliteConnection, member_id: i64) -> Result<()> {
     sqlx::query("DELETE FROM themes WHERE owner_id = ?")
         .bind(member_id)
-        .execute(&app.db)
+        .execute(conn)
         .await?;
     Ok(())
 }

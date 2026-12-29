@@ -90,22 +90,48 @@ impl FromRequestParts<App> for Viewer {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let session = match cookie_value(&parts.headers, COOKIE) {
-            Some(raw) => auth_svc::session(app, &raw, app.now())
-                .await
-                .map_err(|e| WebError(e).into_response())?,
-            None => None,
-        };
-        match session {
-            // The form was drawn for the other account; see `layout::as_me`.
-            Some(m) if parts.method == Method::POST && drawn_for_another(&parts.uri, &m) => {
-                Err(WebError(AppError::Forbidden(SWITCHED.into())).into_response())
-            }
-            Some(m) => Ok(Viewer(m)),
-            None => Err(Redirect::to("/login").into_response()),
-        }
+        Ok(Viewer(signed_in(parts, app).await?.me))
     }
 }
+
+/// The request's session, or the answer that sends it away.
+async fn signed_in(parts: &Parts, app: &App) -> Result<auth_svc::SessionState, Response> {
+    let session = match cookie_value(&parts.headers, COOKIE) {
+        Some(raw) => auth_svc::session_state(app, &raw, app.now())
+            .await
+            .map_err(|e| WebError(e).into_response())?,
+        None => None,
+    };
+    match session {
+        // The form was drawn for the other account; see `layout::as_me`.
+        Some(s) if parts.method == Method::POST && drawn_for_another(&parts.uri, &s.me) => {
+            Err(WebError(AppError::Forbidden(SWITCHED.into())).into_response())
+        }
+        Some(s) => Ok(s),
+        None => Err(Redirect::to("/login").into_response()),
+    }
+}
+
+/// A member signed in to the account itself, not using it in admin mode.
+/// Whatever decides who can get into an account asks for this: admin mode is
+/// lent, and what's done in it mustn't open the account after it ends.
+pub struct Owner(pub Member);
+
+impl FromRequestParts<App> for Owner {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let s = signed_in(parts, app).await?;
+        if s.behind.is_some() {
+            return Err(WebError(AppError::Forbidden(OWNER_ONLY.into())).into_response());
+        }
+        Ok(Owner(s.me))
+    }
+}
+
+/// Shown when admin mode is used for something only the account's owner does.
+pub const OWNER_ONLY: &str =
+    "You can't do that in admin mode. Sign in to the admin account itself first.";
 
 /// Shown when a form was opened under one account and sent under another.
 pub const SWITCHED: &str = "You've switched accounts since you opened that page, so nothing was saved. Go back, reload the page and try again.";

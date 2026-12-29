@@ -258,8 +258,23 @@ async fn active_admins(app: &App) -> Result<i64> {
     .await?)
 }
 
+/// Refuses to leave the forum without an admin. Asked on the transaction that
+/// takes one away, since two admins may act at the same moment.
+async fn keep_an_admin(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM members WHERE role = 'admin' AND status = 'active'",
+    )
+    .fetch_one(conn)
+    .await?;
+    if left == 0 {
+        return invalid("The forum needs at least one active admin.");
+    }
+    Ok(())
+}
+
 /// Suspend, reactivate or remove a member. Suspended and removed members are
-/// signed out at once; their posts stay.
+/// signed out at once; their posts stay, and what they had waiting to be
+/// delivered goes back to their drafts.
 pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str) -> Result<()> {
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
@@ -271,15 +286,16 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
         return invalid("You can't change your own status.");
     }
     let target = get(app, target_id).await?;
-    if target.is_admin() && status != "active" && active_admins(app).await? <= 1 {
-        return invalid("The forum needs at least one active admin.");
-    }
     if target.status == status {
         return Ok(());
     }
     let now = app.now();
     let mut tx = app.db.begin().await?;
     apply_status(&mut tx, now, target_id, status).await?;
+    keep_an_admin(&mut tx).await?;
+    if status != "active" {
+        super::posts::withdraw_all_of(&mut tx, target_id).await?;
+    }
     let who = super::moderation::Target {
         member: Some(target_id),
         ..Default::default()
@@ -296,32 +312,40 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
     if me.is_admin() && active_admins(app).await? <= 1 {
         return invalid("You're the only admin. Make someone else an admin before you leave.");
     }
+    // Read before the transaction, which holds the only connection.
+    let mut ups = Vec::new();
     if erase {
-        super::posts::erase_posts_of(app, me.id).await?;
-        if me.avatar_upload_id.is_some() {
-            set_avatar(app, me, None).await?;
+        (_, ups) = super::posts::erase_plan(app, me.id).await?;
+        if let Some(avatar) = me.avatar_upload_id {
+            ups.push(super::uploads::get(app, avatar).await?);
         }
+    }
+    // One transaction: whoever may not leave after all keeps everything.
+    let mut tx = app.db.begin().await?;
+    apply_status(&mut tx, app.now(), me.id, "removed").await?;
+    keep_an_admin(&mut tx).await?;
+    if erase {
+        super::posts::erase_rows_of(&mut tx, me.id, &ups).await?;
         sqlx::query("UPDATE members SET bio = '', signature = '' WHERE id = ?")
             .bind(me.id)
-            .execute(&app.db)
+            .execute(&mut *tx)
             .await?;
-        super::themes::delete_all_of(app, me.id).await?;
+        super::themes::delete_all_of(&mut tx, me.id).await?;
     }
     sqlx::query("DELETE FROM thread_prefs WHERE member_id = ?")
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE members SET digest = 'off' WHERE id = ?")
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
-    let mut tx = app.db.begin().await?;
-    apply_status(&mut tx, app.now(), me.id, "removed").await?;
     sqlx::query("DELETE FROM undeliverable WHERE email = ?")
         .bind(&me.email)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    super::uploads::remove_all_files(app, &ups).await;
     Ok(())
 }
 
@@ -342,6 +366,7 @@ async fn apply_status(
             .execute(&mut *conn)
             .await?;
         super::alter_egos::stop_acting(&mut *conn, target_id, None).await?;
+        super::auth::cancel_links(&mut *conn, target_id, now).await?;
         // So does their private reading position.
         sqlx::query("DELETE FROM bookmarks WHERE member_id = ?")
             .bind(target_id)
@@ -373,9 +398,6 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
         return invalid("Unknown role.");
     }
     let target = get(app, target_id).await?;
-    if target.is_admin() && role == "member" && active_admins(app).await? <= 1 {
-        return invalid("The forum needs at least one active admin.");
-    }
     if target.role == role {
         return Ok(());
     }
@@ -391,7 +413,16 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
         ..Default::default()
     };
     if role != "admin" {
+        keep_an_admin(&mut tx).await?;
         super::alter_egos::stop_acting(&mut tx, target_id, None).await?;
+        // Making admins is an admin's power, so links that do it end too.
+        sqlx::query(
+            "UPDATE invites SET revoked_at = ? WHERE created_by = ? AND role = 'admin' AND used_by IS NULL AND revoked_at IS NULL",
+        )
+        .bind(crate::db::ts(now))
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
     }
     let what = super::moderation::action::ROLE;
     super::moderation::record(&mut tx, now, admin, what, who, role).await?;

@@ -502,23 +502,57 @@ pub async fn edit(
 pub async fn withdraw(app: &App, me: &Member, post_id: i64) -> Result<Post> {
     let p = get_post(app, post_id).await?;
     own_post(&p, me)?;
-    if p.status != "waiting" {
-        return invalid("Only a post that is waiting for delivery can be withdrawn.");
-    }
     let mut tx = app.db.begin().await?;
+    let Some(draft_id) = to_draft(&mut tx, post_id).await? else {
+        return invalid("Only a post that is waiting for delivery can be withdrawn.");
+    };
+    tx.commit().await?;
+    get_post(app, draft_id).await
+}
+
+/// Withdraws everything a member has waiting, on the caller's transaction:
+/// someone an admin shuts out mustn't go on posting. Nothing is lost, since
+/// the posts are drafts again if they're let back in.
+pub async fn withdraw_all_of(conn: &mut sqlx::SqliteConnection, member_id: i64) -> Result<()> {
+    let waiting: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM posts WHERE author_id = ? AND status = 'waiting' ORDER BY sent_at, id",
+    )
+    .bind(member_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for id in waiting {
+        to_draft(&mut *conn, id).await?;
+    }
+    Ok(())
+}
+
+/// Turns a waiting post into its author's draft in that thread and returns
+/// the draft's id. None if it isn't waiting (any more): the status is read
+/// here, on the transaction that changes it, because the scheduler may have
+/// delivered the post since the caller looked.
+async fn to_draft(tx: &mut sqlx::SqliteConnection, post_id: i64) -> Result<Option<i64>> {
+    let post: Option<(i64, i64, String)> = sqlx::query_as(
+        "SELECT thread_id, author_id, body_md FROM posts WHERE id = ? AND status = 'waiting'",
+    )
+    .bind(post_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((thread_id, author_id, body_md)) = post else {
+        return Ok(None);
+    };
     let existing: Option<(i64, String)> = sqlx::query_as(
         "SELECT id, body_md FROM posts WHERE thread_id = ? AND author_id = ? AND status = 'draft'",
     )
-    .bind(p.thread_id)
-    .bind(me.id)
+    .bind(thread_id)
+    .bind(author_id)
     .fetch_optional(&mut *tx)
     .await?;
     let draft_id = match existing {
         Some((id, body)) => {
             let merged = if body.trim().is_empty() {
-                p.body_md.clone()
+                body_md
             } else {
-                format!("{}\n\n{}", body.trim_end(), p.body_md)
+                format!("{}\n\n{body_md}", body.trim_end())
             };
             sqlx::query("UPDATE posts SET body_md = ? WHERE id = ?")
                 .bind(merged)
@@ -527,11 +561,11 @@ pub async fn withdraw(app: &App, me: &Member, post_id: i64) -> Result<Post> {
                 .await?;
             sqlx::query("UPDATE uploads SET post_id = ? WHERE post_id = ?")
                 .bind(id)
-                .bind(p.id)
+                .bind(post_id)
                 .execute(&mut *tx)
                 .await?;
             sqlx::query("DELETE FROM posts WHERE id = ?")
-                .bind(p.id)
+                .bind(post_id)
                 .execute(&mut *tx)
                 .await?;
             id
@@ -540,14 +574,13 @@ pub async fn withdraw(app: &App, me: &Member, post_id: i64) -> Result<Post> {
             sqlx::query(
                 "UPDATE posts SET status = 'draft', sent_at = NULL, not_before = NULL WHERE id = ?",
             )
-            .bind(p.id)
+            .bind(post_id)
             .execute(&mut *tx)
             .await?;
-            p.id
+            post_id
         }
     };
-    tx.commit().await?;
-    get_post(app, draft_id).await
+    Ok(Some(draft_id))
 }
 
 /// Throws a draft away, with its images. A thread left with no posts goes
@@ -630,20 +663,9 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     Ok(n)
 }
 
-/// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
-/// and the notes on threads they started.
-pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
-    let (n, ups) = erase_plan(app, member_id).await?;
-    let mut tx = app.db.begin().await?;
-    erase_rows_of(&mut tx, member_id, &ups).await?;
-    tx.commit().await?;
-    uploads::remove_all_files(app, &ups).await;
-    Ok(n)
-}
-
 /// What erasing a member's posts will remove, read before the transaction:
 /// how many posts, and their images.
-async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
+pub(super) async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )
@@ -653,9 +675,10 @@ async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Up
     Ok((ids.len(), uploads::of_posts(app, &ids).await?))
 }
 
-/// Erases a member's notes, post images (rows only; files after commit)
-/// and posts, on the caller's transaction.
-async fn erase_rows_of(
+/// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
+/// their images (rows only; files after commit) and the notes on threads
+/// they started, on the caller's transaction.
+pub(super) async fn erase_rows_of(
     conn: &mut sqlx::SqliteConnection,
     member_id: i64,
     ups: &[uploads::Upload],

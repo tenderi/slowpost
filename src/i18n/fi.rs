@@ -282,8 +282,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "jäsenet voivat valita oman kielensä profiilissaan",
     ),
     (
-        "Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).",
-        "Jäsenet näkyvät kutsujansa alla. Jäsenen jäädyttäminen tai poistaminen kirjaa hänet heti ulos ja peruu hänen avoimet kutsunsa; viestit jäävät, ellet poista niitä (esimerkiksi hänen pyynnöstään).",
+        "Members listed under the person who invited them. Suspending or removing someone signs them out at once, cancels their open invites and turns posts still waiting for delivery back into drafts; delivered posts stay unless you delete them (for example, when they ask).",
+        "Jäsenet näkyvät kutsujansa alla. Jäsenen jäädyttäminen tai poistaminen kirjaa hänet heti ulos, peruu hänen avoimet kutsunsa ja palauttaa julkaisua odottavat viestit luonnoksiksi; julkaistut viestit jäävät, ellet poista niitä (esimerkiksi hänen pyynnöstään).",
     ),
     ("Minimum hold, minutes", "Vähimmäisodotus, minuuttia"),
     ("More →", "Lisää →"),
@@ -809,8 +809,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Hei {},\n\navaa tämä linkki ottaaksesi tämän osoitteen käyttöön foorumilla {}:\n\n{}\n\nLinkki toimii kerran, 24 tunnin ajan. Jos et pyytänyt tätä, jätä viesti huomiotta, niin mikään ei muutu.\n",
     ),
     (
-        "Hello {},\n\nYour address on {} is now {}. If you didn't do this, tell an admin.\n",
-        "Hei {},\n\nosoitteesi foorumilla {} on nyt {}. Jos et tehnyt tätä itse, kerro ylläpitäjälle.\n",
+        "Hello {},\n\nYour account on {} now has a new email address, and this one can't sign in to it any more. If you didn't do this, tell an admin.\n",
+        "Hei {},\n\ntililläsi foorumilla {} on nyt uusi sähköpostiosoite, eikä tällä osoitteella voi enää kirjautua sille. Jos et tehnyt tätä itse, kerro ylläpitäjälle.\n",
     ),
     (
         "Your post in \"{}\" on {} arrived. It will be delivered {}.\nUntil then you can edit or withdraw it: {}\n",
@@ -1657,5 +1657,21 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "then press Send; until then you can edit or withdraw it",
         "paina sitten Lähetä; siihen asti voit muokata tai perua viestin",
+    ),
+    (
+        "A new address was asked for on {}",
+        "Foorumilla {} pyydettiin osoitteenvaihtoa",
+    ),
+    (
+        "Hello {},\n\nSomeone signed in to your account on {} asked to change its email address. Nothing changes until the link we sent to the new address is opened.\n\nIf it wasn't you, choose \"Sign out everywhere\" in your profile at once. That cancels the change. Then tell an admin:\n{}\n",
+        "Hei {},\n\ntilillesi foorumilla {} kirjautunut henkilö pyysi vaihtamaan sen sähköpostiosoitteen. Mikään ei muutu, ennen kuin uuteen osoitteeseen lähettämämme linkki avataan.\n\nJos se et ollut sinä, valitse heti profiilistasi ”Kirjaudu ulos kaikkialta”. Se peruu vaihdon. Kerro sitten ylläpitäjälle:\n{}\n",
+    ),
+    (
+        "You can't do that in admin mode. Sign in to the admin account itself first.",
+        "Tätä ei voi tehdä ylläpitotilassa. Kirjaudu ensin itse ylläpitotilille.",
+    ),
+    (
+        "To change this account's address, add a passkey to it or leave the forum with it, sign in to the account itself. Admin mode can't do that.",
+        "Jos haluat vaihtaa tämän tilin osoitteen, lisätä sille pääsyavaimen tai poistua sillä foorumilta, kirjaudu itse tilille. Ylläpitotilassa se ei onnistu.",
     ),
 ];

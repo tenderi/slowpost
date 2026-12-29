@@ -11,6 +11,20 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Security
 
 - The button on the sign-in link page can only sign in. Upgrading is recommended.
+- "Sign out everywhere" also cancels open sign-in and address-change links, and so does suspending or removing a member.
+- Asking for a new email address now also tells the current address, while the change can still be stopped. The notice sent once the address has changed no longer names the new one. A change also ends the private addresses for posting by email that were sent to the old mailbox.
+- Admin mode can no longer change who gets into the admin account: its email address, new passkeys, invites that make admins, linking other members to it, and leaving the forum. Sign in to the account itself for those.
+- An admin who becomes an ordinary member loses their open invites that make admins. Their other invites still work.
+
+### Changed
+
+- When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
+
+### Fixed
+
+- A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
+- Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
+- The only active admin couldn't demote or remove another admin who was already suspended.
 
 ## 0.4.0 (2026-12-24)
 

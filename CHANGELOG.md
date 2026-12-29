@@ -21,8 +21,18 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
 - Deploy on merge: the workflow builds in one job and sends from another, so the code that runs during a build never has the key to the server. `deploy/send.sh` sends the binary's SHA-256 along, and `deploy/receive.sh` refuses an upload that doesn't match it. Install the new receiver on your server after upgrading: `install -D -m 755 deploy/receive.sh /usr/local/lib/slowpost/receive`.
 
+- Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
+- The draft is saved at least every ten seconds while you type, not only when you pause, and also when you follow a link. The browser asks before you leave a page with text that isn't saved yet, also where nothing saves by itself (editing a sent post, a thread note, the profile).
+- Images that their post doesn't show are deleted once a day, instead of only when the post is sent. An image added in the last day is kept, since someone may still be writing the text around it, but only its owner can open it. An image taken out of a sent post is still deleted at once.
+
 ### Fixed
 
+- A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
+- Text typed while an image uploaded was lost.
+- Clicking Send twice could post twice.
+- "Draft saved" was shown for a post that had already been sent, though nothing was saved.
+- A thread could be published under the title "Untitled draft". It now asks for a title.
+- Copied spreadsheet cells were pasted as a picture of them instead of as text.
 - A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.

@@ -176,6 +176,8 @@ form.compose.dragging textarea { outline: 3px dashed var(--accent); }
 form.compose details.later > summary { cursor: pointer; color: var(--muted); font-family: var(--sans); font-size: 15px; }
 form.compose details.later[open] > summary { margin-bottom: 8px; }
 form.compose details.later input[type=datetime-local] { width: auto; display: block; margin-top: 4px; }
+.stored-text { margin-top: 28px; }
+.stored-text input { width: 100%; margin-bottom: 8px; }
 .saved.failed { color: var(--bad); font-weight: 600; }
 .title-row { align-items: flex-start; }
 form.segmented { display: inline-flex; border: var(--bw, 1px) solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }
@@ -215,6 +217,7 @@ fieldset.images { font-size: 15px; }
 fieldset.images button { justify-self: start; }
 .preview { background: var(--surface); border: 1px dashed var(--line); border-radius: var(--radius); padding: 12px 18px; }
 .preview::before { content: attr(data-label); display: block; font-family: var(--sans); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+[hidden] { display: none !important; }
 button, .button { font: inherit; font-size: 15px; font-weight: 600; border: var(--bw, 1px) solid var(--line); background: var(--surface); color: var(--text); border-radius: 8px; padding: 8px 16px; cursor: pointer; text-decoration: none; display: inline-block; }
 button:hover, .button:hover { border-color: var(--muted); }
 button.primary, .button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }

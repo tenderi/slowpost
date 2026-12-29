@@ -7,9 +7,10 @@ use super::{
     allow_body, go, go_error, with_v,
 };
 use crate::domain::markdown;
-use crate::i18n::{self, t, tf};
+use crate::i18n::{self, Lang, t, tf};
 use crate::service::posts::{self, Post};
 use crate::service::uploads::{self, Kind};
+use crate::service::writing::{self, Pages};
 use crate::service::{
     App, AppError, away, boards, bookmarks, email_tokens, members, notes, prefs, reports, search,
 };
@@ -684,96 +685,99 @@ async fn thread(
         &tp.thread.title,
     );
     let may_reply = tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin());
+    let was = writing::version(tp.draft.as_ref().map(|d| (None, d.body_md.as_str())));
     let body = html! {
-            (crumbs)
-            div.row.title-row {
-                h1.grow { (tp.thread.title) }
-                @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
+        (crumbs)
+        div.row.title-row {
+            h1.grow { (tp.thread.title) }
+            @if tp.thread.is_delivered() { (pref_form(tp.thread.id, pref, round)) }
+        }
+        @if tp.thread.is_delivered() {
+            p.small.print-link {
+                @if may_reply { a href="#reply" { (t("Write a reply")) } " · " }
+                a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) }
             }
-            @if tp.thread.is_delivered() {
-                p.small.print-link {
-                    @if may_reply { a href="#reply" { (t("Write a reply")) } " · " }
-                    a href={"/t/" (tp.thread.id) "/print"} { (t("Print view")) }
-                }
-            }
-            (note_box(&cx.me, tp.thread.id, &note, may, round))
-            @if cx.me.is_admin() && tp.thread.is_delivered() {
-                details.menu.admin-thread {
-                    summary.small { (t("Admin: rename, move or close")) }
-                    div {
-                        form.row method="post" action=(with_v(&format!("/t/{}/lock", tp.thread.id), round)) {
-                            @if tp.thread.is_locked() {
-                                input type="hidden" name="locked" value="0";
-                                button type="submit" { (t("Reopen for replies")) }
-                            } @else {
-                                input type="hidden" name="locked" value="1";
-                                button type="submit" { (t("Close to new replies")) }
+        }
+        (note_box(&cx.me, tp.thread.id, &note, may, round))
+        @if cx.me.is_admin() && tp.thread.is_delivered() {
+            details.menu.admin-thread {
+                summary.small { (t("Admin: rename, move or close")) }
+                div {
+                    form.row method="post" action=(with_v(&format!("/t/{}/lock", tp.thread.id), round)) {
+                        @if tp.thread.is_locked() {
+                            input type="hidden" name="locked" value="0";
+                            button type="submit" { (t("Reopen for replies")) }
+                        } @else {
+                            input type="hidden" name="locked" value="1";
+                            button type="submit" { (t("Close to new replies")) }
+                        }
+                    }
+                    form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
+                        input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
+                        select name="board_id" aria-label=(t("Board")) {
+                            @for b in &cx.boards {
+                                option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
                             }
                         }
-                        form.row method="post" action=(with_v(&format!("/t/{}/admin", tp.thread.id), round)) {
-                            input type="text" name="title" value=(tp.thread.title) maxlength="150" aria-label=(t("Title")) required;
-                            select name="board_id" aria-label=(t("Board")) {
-                                @for b in &cx.boards {
-                                    option value=(b.id) selected[b.id == tp.board.id] { (b.name) }
-                                }
-                            }
-                            button type="submit" { (t("Save")) }
-                        }
+                        button type="submit" { (t("Save")) }
                     }
                 }
             }
-            div.thread {
-                (show(&tp.posts[..fold.start]))
-                @if !fold.is_empty() {
-                    details.fold {
-                        summary { (tf("Show {} earlier posts", &[&fold.len()])) }
-                        (show(&tp.posts[fold.clone()]))
-                    }
-                }
-                (show(&tp.posts[fold.end..]))
-                @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
-            }
-            // Shown by the script beside a post whose quote didn't arrive.
-            template #quote-failed {
-                p.quote-failed role="alert" {
-                    (t("Couldn't get the quote. Your reply is as you left it.")) " "
-                    button.link type="button" { (t("Try again")) }
+        }
+        div.thread {
+            (show(&tp.posts[..fold.start]))
+            @if !fold.is_empty() {
+                details.fold {
+                    summary { (tf("Show {} earlier posts", &[&fold.len()])) }
+                    (show(&tp.posts[fold.clone()]))
                 }
             }
-            @if let Some(next) = &next { (round_box(next, round)) }
-            @if tp.thread.is_locked() {
-                p.closed-note { (t("An admin closed this thread to new replies.")) }
+            (show(&tp.posts[fold.end..]))
+            @for (v, eta) in &tp.waiting { (layout::waiting_post(v, *eta, &pc)) }
+        }
+        // Shown by the script beside a post whose quote didn't arrive.
+        template #quote-failed {
+            p.quote-failed role="alert" {
+                (t("Couldn't get the quote. Your reply is as you left it.")) " "
+                button.link type="button" { (t("Try again")) }
             }
-            @if may_reply {
-                section #reply {
-                    h2 { (t("Reply")) }
-                    (layout::composer(&Composer {
-                        action: &with_v(&format!("/t/{}/reply", tp.thread.id), round),
-                        title: None,
-                        body: &reply_body,
-                        eta: cx.eta_label(),
-                        status: "new",
-                        autosave: true,
-                        author: &cx.me,
-    switched: None,
-    send_at: &planned,
-                    }))
-                    @if let Some(a) = &reply_addr {
-                        p.small.muted.email-addr {
-                            (t("Or reply by email:")) " " a href={"mailto:" (a)} { (a) } " "
-                            (tf("(private to you; send it from {})", &[&cx.me.email]))
-                        }
+        }
+        @if let Some(next) = &next { (round_box(next, round)) }
+        @if tp.thread.is_locked() {
+            p.closed-note { (t("An admin closed this thread to new replies.")) }
+        }
+        @if may_reply {
+            section #reply {
+                h2 { (t("Reply")) }
+                (layout::composer(&Composer {
+                    action: &with_v(&format!("/t/{}/reply", tp.thread.id), round),
+                    title: None,
+                    body: &reply_body,
+                    eta: cx.eta_label(),
+                    status: "new",
+                    autosave: true,
+                    author: &cx.me,
+                    switched: None,
+                    send_at: &planned,
+                    was: &was,
+                    unsaved: false,
+                }))
+                @if let Some(a) = &reply_addr {
+                    p.small.muted.email-addr {
+                        (t("Or reply by email:")) " " a href={"mailto:" (a)} { (a) } " "
+                        (tf("(private to you; send it from {})", &[&cx.me.email]))
                     }
-                    @if let Some(d) = &tp.draft {
-                        details.confirm {
-                            summary.small { (t("Discard this draft")) }
-                            form method="post" action=(with_v(&format!("/p/{}/discard", d.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
-                        }
+                }
+                @if let Some(d) = &tp.draft {
+                    details.confirm {
+                        summary.small { (t("Discard this draft")) }
+                        form method="post" action=(with_v(&format!("/p/{}/discard", d.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
                     }
                 }
             }
-            (crumbs)
-        };
+        }
+        (crumbs)
+    };
     Ok(cx.page(&tp.thread.title, "boards", &flash, body))
 }
 
@@ -867,7 +871,7 @@ fn note_box(
                 summary.small {
                     @if note.body_md.is_empty() { (t("Add a thread note")) } @else { (t("Edit the thread note")) }
                 }
-                form.stack method="post" action=(layout::as_me(&with_v(&format!("/t/{thread_id}/note"), round), me)) {
+                form.stack data-guard method="post" action=(layout::as_me(&with_v(&format!("/t/{thread_id}/note"), round), me)) {
                     textarea name="note" rows="5" maxlength="2000" lang=(lang) aria-label=(t("Thread note")) { (note.body_md) }
                     p.small.muted { (t("A short summary at the top of the thread: decisions so far, dates, links. Markdown works. Leave it empty to remove the note.")) }
                     @if may.reveal {
@@ -1213,13 +1217,24 @@ enum Act {
     Draft,
     Save,
     Upload,
+    /// The script saves the draft now and then.
     Autosave,
+    /// The script adds an image and puts it in the text itself.
+    Attach,
+}
+
+impl Act {
+    /// Asked for by the script, which reads the answer; there is no page.
+    fn quiet(self) -> bool {
+        matches!(self, Act::Autosave | Act::Attach)
+    }
 }
 
 fn act(f: &MultiForm) -> Act {
     match f.get("action") {
         "upload" => Act::Upload,
         "autosave" => Act::Autosave,
+        "attach" => Act::Attach,
         // Without JavaScript, a chosen image arrives with whichever button
         // was pressed. Add it and keep the post as a draft to check, rather
         // than send without it or drop it.
@@ -1258,12 +1273,11 @@ fn image_notice(f: &MultiForm, usual: &'static str) -> &'static str {
     }
 }
 
-/// Stores the form's image for a post and returns the body with it added.
-async fn add_image(
+/// Stores the form's image for a post and returns the Markdown that shows it.
+async fn store_image(
     app: &App,
     cx_me: &crate::service::members::Member,
     post: &Post,
-    body: &str,
     f: &MultiForm,
 ) -> Result<String, AppError> {
     let Some(bytes) = f.file.clone() else {
@@ -1282,12 +1296,180 @@ async fn add_image(
         app.now(),
     )
     .await?;
-    let base = body.trim_end();
-    Ok(if base.is_empty() {
-        format!("![](/uploads/{})\n", u.id)
-    } else {
-        format!("{base}\n\n![](/uploads/{})\n", u.id)
+    Ok(format!("![](/uploads/{})", u.id))
+}
+
+/// Stores the form's image and adds it to the end of the post. That can take
+/// a while, so it goes to the text as it's stored by then: more may have been
+/// written meanwhile.
+async fn add_image(
+    app: &App,
+    cx: &Ctx,
+    post: &Post,
+    f: &MultiForm,
+    pages: tokio::sync::MutexGuard<'_, Pages>,
+) -> Result<(), AppError> {
+    // Nobody else's writing waits for the image.
+    drop(pages);
+    let image = store_image(app, &cx.me, post, f).await?;
+    let mut pages = app.pages.lock().await;
+    let now = posts::get_post(app, post.id).await?;
+    if post.status == "draft" && now.status != "draft" {
+        return Err(AppError::Invalid(
+            "The post was sent while the image was being added, so the image was left out.".into(),
+        ));
+    }
+    let base = now.body_md.trim_end();
+    let gap = if base.is_empty() { "" } else { "\n\n" };
+    let body = format!("{base}{gap}{image}\n");
+    posts::edit(app, &cx.me, post.id, None, &body, app.now()).await?;
+    // The page that sent the image is drawn again with it. If it's opened
+    // once more with Back, its text is the older one.
+    pages.forget(post.id);
+    Ok(())
+}
+
+/// The stand-in for the title of a draft that has none yet, in either
+/// language, or nothing at all. It must never be published.
+fn untitled(title: &str) -> bool {
+    let title = title.trim();
+    title.is_empty()
+        || Lang::ALL
+            .iter()
+            .any(|l| i18n::tr(*l, "Untitled draft") == title)
+}
+
+/// Whether the form holds just what is stored.
+fn same_text(f: &MultiForm, title: Option<&str>, body: &str) -> bool {
+    let same_title = match (title, f.fields.get("title")) {
+        (Some(stored), Some(sent)) => {
+            crate::domain::text::title(sent).is_ok_and(|s| s == stored)
+                || (untitled(sent) && untitled(stored))
+        }
+        _ => true,
+    };
+    same_title && f.get("body").replace("\r\n", "\n").trim_end() == body.trim_end()
+}
+
+/// Throws away the draft that was only started for an image, when the image
+/// couldn't be added. Not if the draft has been written in since then, or got
+/// another image: it's a draft like any other by now.
+async fn undo_draft(app: &App, cx: &Ctx, post_id: i64, write: u64) -> Result<(), AppError> {
+    let pages = app.pages.lock().await;
+    let draft = posts::get_post(app, post_id).await;
+    if draft.is_ok_and(|p| p.status == "draft")
+        && pages.untouched(post_id, write)
+        && uploads::of_posts(app, &[post_id]).await?.is_empty()
+    {
+        posts::discard_draft(app, &cx.me, post_id).await?;
+    }
+    Ok(())
+}
+
+/// Whether this is an autosave that something later from its own page got
+/// ahead of. There is nothing to save, and nothing to tell the writer.
+fn overtaken(pages: &Pages, f: &MultiForm, a: Act) -> bool {
+    a == Act::Autosave && pages.is_late(f.get("page"), f.get("turn"))
+}
+
+/// Whether the text was changed after the form was drawn, by anything but
+/// the form's own page (see `service::writing`).
+fn outdated(pages: &Pages, f: &MultiForm, stored: Option<(&Post, Option<&str>)>) -> bool {
+    // A page opened before the server knew to ask.
+    let Some(was) = f.fields.get("was") else {
+        return false;
+    };
+    let page = f.get("page");
+    match (stored, pages.post_of(page)) {
+        (Some((p, title)), _) => {
+            *was != writing::version(Some((title, &p.body_md)))
+                && !same_text(f, title, &p.body_md)
+                && !pages.is_last(page, p.id)
+        }
+        // This page's draft is gone. If the page wrote in it last, it also
+        // sent it, and what comes now was written after that.
+        (None, Some(gone)) => !pages.is_last(page, gone),
+        (None, None) => *was != writing::version(None),
+    }
+}
+
+/// The post the form's page has written already, if any: the answer to an
+/// autosave can get lost, and a button can be clicked twice.
+async fn written_by_page(app: &App, cx: &Ctx, pages: &Pages, f: &MultiForm) -> Option<Post> {
+    let p = posts::get_post(app, pages.post_of(f.get("page"))?)
+        .await
+        .ok()?;
+    (p.author_id == cx.me.id).then_some(p)
+}
+
+fn is_sent(p: &Post) -> bool {
+    matches!(p.status.as_str(), "waiting" | "delivered")
+}
+
+/// The answer to the second click on Send: the same as to the first.
+async fn sent_already(app: &App, cx: &Ctx, p: &Post, url: &str) -> WebResult {
+    let notice = match posts::waiting_eta(app, &cx.me, p).await? {
+        Some(eta) => cx.sent_notice(eta),
+        None => t("Posted.").to_string(),
+    };
+    Ok(go(url, Some(&notice)))
+}
+
+/// Tells the script that nothing was saved, since the text has changed
+/// somewhere else.
+fn not_saved() -> Response {
+    StatusCode::CONFLICT.into_response()
+}
+
+/// Tells the script what became of its image.
+fn image_answer(r: Result<String, AppError>, saved: [(&str, String); 2]) -> WebResult {
+    Ok(match r {
+        Ok(image) => (saved, image).into_response(),
+        Err(AppError::Invalid(m)) => (StatusCode::BAD_REQUEST, i18n::msg(&m)).into_response(),
+        Err(e) => return Err(e.into()),
     })
+}
+
+/// The writing page when the text was changed somewhere else after it was
+/// opened. What was written here stays in the box, with what is stored below
+/// it; the next press of a button is made knowing both.
+fn both_texts(
+    cx: &Ctx,
+    heading: &str,
+    c: Composer<'_>,
+    stored: Option<(Option<&str>, &str)>,
+) -> Response {
+    let why = match (stored, c.status) {
+        (None, _) => {
+            "The draft on this page was sent or discarded after you opened it, so nothing was saved. If you still want the text below, send or save it again."
+        }
+        (_, "waiting" | "delivered") => {
+            "This was sent or changed after you opened this page, so nothing was saved. Both versions are below. Saving yours replaces the other."
+        }
+        _ => {
+            "This draft was changed on another page after you opened this one, so nothing was saved. Both versions are below. Saving or sending yours replaces the other."
+        }
+    };
+    let flash = Flash {
+        notice: None,
+        error: Some(why.to_string()),
+    };
+    let body = html! {
+        h1 { (heading) }
+        (layout::composer(&c))
+        @if let Some((title, stored)) = stored {
+            section.stored-text {
+                h2 { (t("The version that is saved now")) }
+                @if let Some(title) = title {
+                    input type="text" readonly value=(title) lang=(i18n::content().code()) aria-label=(t("Title"));
+                }
+                textarea readonly rows="14" lang=(i18n::content().code()) aria-label=(t("The version that is saved now")) { (stored) }
+            }
+        }
+    };
+    let mut r = cx.page(heading, "boards", &flash, body);
+    *r.status_mut() = StatusCode::CONFLICT;
+    r
 }
 
 /// Whether a writing form was opened under another account than the one
@@ -1335,6 +1517,8 @@ async fn after_switch(
         author: &author,
         switched: (!chosen).then_some(&cx.me),
         send_at: f.get("send_at"),
+        was: if chosen { "new" } else { f.get("was") },
+        unsaved: true,
     };
     if chosen {
         let flash = Flash {
@@ -1390,20 +1574,22 @@ async fn new_thread_page(
     let b = boards::by_slug(&app, &slug).await?;
     cx.board_id = Some(b.id);
     let body = html! {
-            (layout::crumbs(&[("/boards", t("Boards")), (&format!("/b/{}", b.slug), &b.name)], t("Start a thread")))
-            h1 { (t("Start a thread")) }
-            (layout::composer(&Composer {
-                action: &format!("/b/{}/new", b.slug),
-                title: Some(""),
-                body: &b.template,
-                eta: cx.eta_label(),
-                status: "new",
-                autosave: true,
-                author: &cx.me,
-    switched: None,
-    send_at: "",
-            }))
-        };
+        (layout::crumbs(&[("/boards", t("Boards")), (&format!("/b/{}", b.slug), &b.name)], t("Start a thread")))
+        h1 { (t("Start a thread")) }
+        (layout::composer(&Composer {
+            action: &format!("/b/{}/new", b.slug),
+            title: Some(""),
+            body: &b.template,
+            eta: cx.eta_label(),
+            status: "new",
+            autosave: true,
+            author: &cx.me,
+            switched: None,
+            send_at: "",
+            was: "new",
+            unsaved: false,
+        }))
+    };
     Ok(cx.page(t("Start a thread"), "boards", &flash, body))
 }
 
@@ -1436,6 +1622,8 @@ async fn new_thread(
                 author: &cx.me,
                 switched: None,
                 send_at: f.get("send_at"),
+                was: "new",
+                unsaved: true,
             },
             msg,
         )
@@ -1443,10 +1631,10 @@ async fn new_thread(
     if let Some(r) = after_switch(&app, &cx, &f, t("Start a thread"), &action, Some(title)).await? {
         return Ok(r);
     }
-    if a == Act::Send && title.trim().is_empty() {
+    if a == Act::Send && untitled(title) {
         return Ok(again("The thread needs a title."));
     }
-    let title = if title.trim().is_empty() {
+    let title = if untitled(title) {
         t("Untitled draft")
     } else {
         title
@@ -1463,39 +1651,72 @@ async fn new_thread(
         Err(m) if a == Act::Send => return Ok(again(&m)),
         Err(_) => None,
     };
-    let send_now = a == Act::Send && later.is_none();
-    let (thread, post) =
-        match posts::new_thread(&app, &cx.me, b.id, title, body, send_now, cx.now).await {
-            Ok(x) => x,
-            Err(AppError::Invalid(m)) => return Ok(again(&m)),
-            Err(e) => return Err(e.into()),
-        };
+    let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
+        return Ok(saved_silently());
+    }
+    let written = written_by_page(&app, &cx, &pages, &f).await;
+    if let Some(p) = written.as_ref().filter(|p| a == Act::Send && is_sent(p)) {
+        let th = posts::get_thread(&app, p.thread_id).await?;
+        if same_text(&f, Some(&th.title), &p.body_md) {
+            return sent_already(&app, &cx, p, &format!("/t/{}", th.id)).await;
+        }
+    }
+    let draft = written.filter(|p| p.status == "draft" && pages.is_last(f.get("page"), p.id));
+    let is_new = draft.is_none();
+    let send_now = a == Act::Send && later.is_none() && is_new;
+    let stored = match draft {
+        Some(d) => match posts::edit(&app, &cx.me, d.id, Some(title), body, cx.now).await {
+            Ok(p) => posts::get_thread(&app, p.thread_id).await.map(|th| (th, p)),
+            Err(e) => Err(e),
+        },
+        None => posts::new_thread(&app, &cx.me, b.id, title, body, send_now, cx.now).await,
+    };
+    let (thread, post) = match stored {
+        Ok(x) => x,
+        Err(AppError::Invalid(m)) => return Ok(again(&m)),
+        Err(e) => return Err(e.into()),
+    };
+    let write = pages.wrote(f.get("page"), f.get("turn"), post.id);
     // Before sending too: if the send is refused, the draft keeps its time.
     keep_plan(&app, &cx, post.id, &f).await?;
     let edit_url = format!("/p/{}/edit", post.id);
+    let saved = [
+        ("x-edit-url", edit_url.clone()),
+        (
+            "x-was",
+            writing::version(Some((Some(&thread.title), &post.body_md))),
+        ),
+    ];
     Ok(match a {
-        Act::Autosave => ([("x-edit-url", edit_url)], StatusCode::NO_CONTENT).into_response(),
+        Act::Autosave => (saved, StatusCode::NO_CONTENT).into_response(),
+        Act::Attach => {
+            drop(pages);
+            let image = store_image(&app, &cx.me, &post, &f).await;
+            if image.is_err() && is_new {
+                undo_draft(&app, &cx, post.id, write).await?;
+            }
+            image_answer(image, saved)?
+        }
         Act::Send => {
-            let eta = match later {
-                None => posts::delivery_eta(&app, &cx.me, cx.now).await?,
-                Some(nb) => match posts::send_at(&app, &cx.me, post.id, Some(nb), cx.now).await {
+            let eta = if send_now {
+                posts::delivery_eta(&app, &cx.me, cx.now).await?
+            } else {
+                match posts::send_at(&app, &cx.me, post.id, later, cx.now).await {
                     Ok(eta) => eta,
                     Err(AppError::Invalid(m)) => {
                         return Ok(go_error(&edit_url, &format!("{m} Your draft is saved.")));
                     }
                     Err(e) => return Err(e.into()),
-                },
+                }
             };
             go(&format!("/t/{}", thread.id), Some(&cx.sent_notice(eta)))
         }
-        Act::Upload => match add_image(&app, &cx.me, &post, body, &f).await {
-            Ok(new_body) => {
-                posts::edit(&app, &cx.me, post.id, None, &new_body, cx.now).await?;
-                go(
-                    &format!("{edit_url}#compose"),
-                    Some(image_notice(&f, "Image added. Your draft is saved.")),
-                )
-            }
+        Act::Upload => match add_image(&app, &cx, &post, &f, pages).await {
+            Ok(()) => go(
+                &format!("{edit_url}#compose"),
+                Some(image_notice(&f, "Image added. Your draft is saved.")),
+            ),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &format!("{m} Your draft is saved.")),
             Err(e) => return Err(e.into()),
         },
@@ -1532,41 +1753,91 @@ async fn reply(
     if let Some(r) = after_switch(&app, &cx, &f, t("Reply"), &action, None).await? {
         return Ok(r);
     }
-    let draft = match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
-        Ok(d) => d,
-        Err(AppError::Invalid(m)) => {
-            return Ok(compose_again(
-                &cx,
-                t("Reply"),
-                Composer {
-                    action: &action,
-                    title: None,
-                    body,
-                    eta: cx.eta_label(),
-                    status: "new",
-                    autosave: false,
-                    author: &cx.me,
-                    switched: None,
-                    send_at: f.get("send_at"),
-                },
-                &m,
-            ));
-        }
-        Err(e) => return Err(e.into()),
+    let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
+        return Ok(saved_silently());
+    }
+    if a == Act::Send
+        && let Some(p) = written_by_page(&app, &cx, &pages, &f).await
+        && is_sent(&p)
+        && p.thread_id == id
+        && same_text(&f, None, &p.body_md)
+    {
+        return sent_already(&app, &cx, &p, &back_to(&format!("#p-{}", p.id))).await;
+    }
+    let stored = posts::reply_draft(&app, &cx.me, id).await?;
+    let was = writing::version(stored.as_ref().map(|p| (None, p.body_md.as_str())));
+    let given_back = Composer {
+        action: &action,
+        title: None,
+        body,
+        eta: cx.eta_label(),
+        status: "new",
+        autosave: false,
+        author: &cx.me,
+        switched: None,
+        send_at: f.get("send_at"),
+        was: &was,
+        unsaved: true,
     };
-    // Before sending too: if the send is refused, the draft keeps its time.
-    keep_plan(&app, &cx, draft.id, &f).await?;
-    Ok(match a {
-        Act::Autosave => saved_silently(),
-        Act::Draft | Act::Save => go(&back_to("#reply"), Some("Draft saved.")),
-        Act::Upload => match add_image(&app, &cx.me, &draft, body, &f).await {
-            Ok(new_body) => {
-                posts::edit(&app, &cx.me, draft.id, None, &new_body, cx.now).await?;
-                go(
-                    &back_to("#reply"),
-                    Some(image_notice(&f, "Image added. Your draft is saved.")),
-                )
+    // An image alone changes no text, unless it has to start the draft.
+    let writes = a != Act::Attach || stored.is_none();
+    if writes && outdated(&pages, &f, stored.as_ref().map(|p| (p, None))) {
+        return Ok(if a.quiet() {
+            not_saved()
+        } else {
+            let stored = stored.as_ref().map(|p| (None, p.body_md.as_str()));
+            both_texts(&cx, t("Reply"), given_back, stored)
+        });
+    }
+    let is_new = stored.is_none();
+    let mut started = None;
+    let draft = match stored {
+        // The script has saved the text already; this is only the image.
+        Some(d) if a == Act::Attach => d,
+        _ => match posts::save_reply(&app, &cx.me, id, body, cx.now).await {
+            Ok(d) => d,
+            Err(AppError::Invalid(m)) => {
+                return Ok(compose_again(&cx, t("Reply"), given_back, &m));
             }
+            Err(e) => return Err(e.into()),
+        },
+    };
+    if writes {
+        let write = pages.wrote(f.get("page"), f.get("turn"), draft.id);
+        started = is_new.then_some(write);
+        // Before sending too: if the send is refused, the draft keeps its time.
+        keep_plan(&app, &cx, draft.id, &f).await?;
+    }
+    let saved = [
+        ("x-edit-url", String::new()),
+        (
+            "x-was",
+            // Only for text that came from this page: with the name of a
+            // newer one, the page could save its older text over it.
+            if writes {
+                writing::version(Some((None, draft.body_md.as_str())))
+            } else {
+                String::new()
+            },
+        ),
+    ];
+    Ok(match a {
+        Act::Autosave => (saved, StatusCode::NO_CONTENT).into_response(),
+        Act::Attach => {
+            drop(pages);
+            let image = store_image(&app, &cx.me, &draft, &f).await;
+            if let (Err(_), Some(write)) = (&image, started) {
+                undo_draft(&app, &cx, draft.id, write).await?;
+            }
+            image_answer(image, saved)?
+        }
+        Act::Draft | Act::Save => go(&back_to("#reply"), Some("Draft saved.")),
+        Act::Upload => match add_image(&app, &cx, &draft, &f, pages).await {
+            Ok(()) => go(
+                &back_to("#reply"),
+                Some(image_notice(&f, "Image added. Your draft is saved.")),
+            ),
             Err(AppError::Invalid(m)) => {
                 go_error(&back_to("#reply"), &format!("{m} Your draft is saved."))
             }
@@ -1635,40 +1906,45 @@ async fn edit_page(
     if th.is_delivered() {
         path.push((&thread_href, &th.title));
     }
+    let title = is_first.then_some(th.title.as_str());
+    let was = writing::version(Some((title, &p.body_md)));
     let body = html! {
-            (layout::crumbs(&path, heading))
-            h1 { (heading) }
+        (layout::crumbs(&path, heading))
+        h1 { (heading) }
+        @if p.status == "waiting" {
+            @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }
+        }
+        div #compose {
+            (layout::composer(&Composer {
+                action: &with_v(&format!("/p/{}/edit", p.id), round),
+                // The stand-in would count as a title, and be published.
+                title: title.map(|x| if p.status == "draft" && untitled(x) { "" } else { x }),
+                body: &p.body_md,
+                eta,
+                status: &p.status,
+                autosave: p.status == "draft",
+                author: &cx.me,
+                switched: None,
+                send_at: &layout::local_input(p.not_before(), cx.tz()),
+                was: &was,
+                unsaved: false,
+            }))
+        }
+        div.row {
             @if p.status == "waiting" {
-                @if let Some(e) = &eta { p.notice { (tf("Sent. It will be delivered at {}. You can still change it until then.", &[e])) } }
-            }
-            div #compose {
-                (layout::composer(&Composer {
-                    action: &with_v(&format!("/p/{}/edit", p.id), round),
-                    title: is_first.then_some(th.title.as_str()),
-                    body: &p.body_md,
-                    eta,
-                    status: &p.status,
-                    autosave: p.status == "draft",
-                    author: &cx.me,
-    switched: None,
-    send_at: &layout::local_input(p.not_before(), cx.tz()),
-                }))
-            }
-            div.row {
-                @if p.status == "waiting" {
-                    form.inline method="post" action=(with_v(&format!("/p/{}/withdraw", p.id), round)) { button type="submit" { (t("Withdraw to drafts")) } }
-                    @if cx.me.is_admin() {
-                        form.inline method="post" action=(with_v(&format!("/p/{}/deliver-now", p.id), round)) { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
-                    }
-                }
-                @if p.status == "draft" {
-                    details.confirm {
-                        summary { (t("Discard draft")) }
-                        form method="post" action=(with_v(&format!("/p/{}/discard", p.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
-                    }
+                form.inline method="post" action=(with_v(&format!("/p/{}/withdraw", p.id), round)) { button type="submit" { (t("Withdraw to drafts")) } }
+                @if cx.me.is_admin() {
+                    form.inline method="post" action=(with_v(&format!("/p/{}/deliver-now", p.id), round)) { button type="submit" title=(t("For practical announcements only")) { (t("Deliver now")) } }
                 }
             }
-        };
+            @if p.status == "draft" {
+                details.confirm {
+                    summary { (t("Discard draft")) }
+                    form method="post" action=(with_v(&format!("/p/{}/discard", p.id), round)) { button.danger type="submit" { (t("Discard the draft and its images")) } }
+                }
+            }
+        }
+    };
     Ok(cx.page(heading, "mine", &flash, body))
 }
 
@@ -1704,58 +1980,107 @@ async fn edit(
                 author: &author,
                 switched: Some(&cx.me),
                 send_at: f.get("send_at"),
+                was: f.get("was"),
+                unsaved: true,
             },
             "You've switched accounts since you opened this page. Switch back to the account that wrote this, in another tab, and then save.",
         ));
     }
-    let p = own_post(&app, &cx.me, id).await?;
-    if a == Act::Autosave && p.status != "draft" {
+    let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
         return Ok(saved_silently());
     }
-    let body = f.get("body");
-    let title = f.fields.get("title").map(|title| {
-        if title.trim().is_empty() && p.status == "draft" {
-            t("Untitled draft")
-        } else {
-            title.as_str()
-        }
-    });
+    let p = own_post(&app, &cx.me, id).await?;
+    let th = posts::get_thread(&app, p.thread_id).await?;
+    let is_first =
+        posts::first_post_id(&app, th.id).await? == Some(p.id) && th.created_by == cx.me.id;
+    let stored_title = is_first.then_some(th.title.as_str());
     let edit_url = with_v(&format!("/p/{id}/edit"), round);
+    let in_thread = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
+    if a == Act::Send && is_sent(&p) && same_text(&f, stored_title, &p.body_md) {
+        return sent_already(&app, &cx, &p, &in_thread).await;
+    }
+    // These are only on a draft's page. The post has been sent since, and an
+    // old draft must not replace what others may have read.
+    let too_late = is_sent(&p)
+        && (matches!(f.get("action"), "draft" | "send" | "autosave") || f.get("drawn") == "draft");
+    let body = f.get("body");
+    let title = f.fields.get("title").map(String::as_str);
+    let was = writing::version(Some((stored_title, &p.body_md)));
+    let given_back = Composer {
+        action: &edit_url,
+        title,
+        body,
+        eta: None,
+        status: &p.status,
+        autosave: false,
+        author: &cx.me,
+        switched: None,
+        send_at: f.get("send_at"),
+        was: &was,
+        unsaved: true,
+    };
+    if too_late || (a != Act::Attach && outdated(&pages, &f, Some((&p, stored_title)))) {
+        return Ok(if a.quiet() {
+            not_saved()
+        } else {
+            both_texts(
+                &cx,
+                t("Edit post"),
+                given_back,
+                Some((stored_title, &p.body_md)),
+            )
+        });
+    }
+    if a == Act::Attach {
+        drop(pages);
+        let image = store_image(&app, &cx.me, &p, &f).await;
+        // No version to go on from: the page's text wasn't compared or saved.
+        return image_answer(
+            image,
+            [("x-edit-url", String::new()), ("x-was", String::new())],
+        );
+    }
+    let needs_title = p.status == "draft" && title.is_some_and(untitled);
+    if needs_title && is_first && a == Act::Send {
+        let c = Composer {
+            title: Some(""),
+            ..given_back
+        };
+        return Ok(compose_again(
+            &cx,
+            t("Edit draft"),
+            c,
+            "The thread needs a title.",
+        ));
+    }
+    let title = if needs_title {
+        Some(t("Untitled draft"))
+    } else {
+        title
+    };
     let p = match posts::edit(&app, &cx.me, id, title, body, cx.now).await {
         Ok(p) => p,
         Err(AppError::Invalid(m)) => {
-            return Ok(compose_again(
-                &cx,
-                t("Edit post"),
-                Composer {
-                    action: &edit_url,
-                    title,
-                    body,
-                    eta: None,
-                    status: &p.status,
-                    autosave: false,
-                    author: &cx.me,
-                    switched: None,
-                    send_at: f.get("send_at"),
-                },
-                &m,
-            ));
+            return Ok(compose_again(&cx, t("Edit post"), given_back, &m));
         }
         Err(e) => return Err(e.into()),
     };
+    pages.wrote(f.get("page"), f.get("turn"), p.id);
     // Before sending too: if the send is refused, the draft keeps its time.
     keep_plan(&app, &cx, p.id, &f).await?;
-    let in_thread = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
     Ok(match a {
-        Act::Autosave => saved_silently(),
-        Act::Upload => match add_image(&app, &cx.me, &p, body, &f).await {
-            Ok(new_body) => {
-                posts::edit(&app, &cx.me, p.id, None, &new_body, cx.now).await?;
-                go(
-                    &with_v(&format!("/p/{id}/edit#compose"), round),
-                    Some(image_notice(&f, "Image added.")),
-                )
-            }
+        Act::Autosave | Act::Attach => {
+            let th = posts::get_thread(&app, p.thread_id).await?;
+            let title = is_first.then_some(th.title.as_str());
+            let was = writing::version(Some((title, &p.body_md)));
+            ([("x-was", was)], StatusCode::NO_CONTENT).into_response()
+        }
+        Act::Upload => match add_image(&app, &cx, &p, &f, pages).await {
+            Ok(()) => go(
+                &with_v(&format!("/p/{id}/edit#compose"), round),
+                Some(image_notice(&f, "Image added.")),
+            ),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),
         },
@@ -1787,6 +2112,7 @@ async fn withdraw(
     Query(r): Query<Round>,
 ) -> WebResult {
     let d = posts::withdraw(&app, &me, id).await?;
+    app.pages.lock().await.forget(d.id);
     Ok(go(
         &with_v(&format!("/p/{}/edit", d.id), r.get()),
         Some("Withdrawn. It's a draft again; nobody saw it."),
@@ -1799,7 +2125,12 @@ async fn discard(
     Path(id): Path<i64>,
     Query(r): Query<Round>,
 ) -> WebResult {
-    Ok(match posts::discard_draft(&app, &me, id).await? {
+    let mut pages = app.pages.lock().await;
+    let left = posts::discard_draft(&app, &me, id).await?;
+    // Any page still open with it now has to ask before it starts another.
+    pages.forget(id);
+    drop(pages);
+    Ok(match left {
         Some(t) => go(
             &with_v(&format!("/t/{t}"), r.get()),
             Some("Draft discarded."),

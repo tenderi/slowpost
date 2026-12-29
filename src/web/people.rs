@@ -157,7 +157,7 @@ async fn profile_page(
                 }
             }
         }
-        form.stack method="post" action=(layout::as_me("/profile", m)) {
+        form.stack data-guard method="post" action=(layout::as_me("/profile", m)) {
             label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
             label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
                 textarea name="bio" rows="3" maxlength="500" { (m.bio) } }

@@ -1031,6 +1031,10 @@ async fn images_belong_to_posts_and_follow_their_visibility() {
     .await;
     assert!(err.is_err());
 
+    let body = format!("Look\n\n![](/uploads/{})", u.id);
+    posts::edit(&h.app, &anna, p.id, None, &body, h.now())
+        .await
+        .unwrap();
     posts::send(&h.app, &anna, p.id, h.now()).await.unwrap();
     h.set(hel(2026, 12, 19, 18, 0));
     h.deliver().await;

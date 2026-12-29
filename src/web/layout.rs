@@ -561,16 +561,25 @@ pub struct Composer<'a> {
     pub switched: Option<&'a Member>,
     /// The "send later" time as typed (`2027-01-08T09:00`), or empty.
     pub send_at: &'a str,
+    /// The text the form was drawn from (see `service::writing`).
+    pub was: &'a str,
+    /// The form holds writing that isn't stored anywhere yet.
+    pub unsaved: bool,
 }
 
 pub fn composer(c: &Composer<'_>) -> Html {
     let sending = c.status == "draft" || c.status == "new";
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
-            data-compose="" data-autosave=[c.autosave.then_some("on")] {
+            data-compose="" data-autosave=[c.autosave.then_some("on")] data-unsaved[c.unsaved] {
             input type="hidden" name="as" value=(c.author.id);
+            // Which page this is, what it was drawn from, and for what kind
+            // of post: a page left open must not undo newer writing.
+            input type="hidden" name="page" value=(&crate::service::random_token()[..16]);
+            @if !c.was.is_empty() { input type="hidden" name="was" value=(c.was); }
+            input type="hidden" name="drawn" value=(c.status);
             @if let Some(title) = c.title {
-                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required lang=(i18n::content().code()); }
+                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required placeholder=[(c.status == "draft").then(|| t("Untitled draft"))] lang=(i18n::content().code()); }
             }
             div.editor {
                 label {
@@ -581,9 +590,11 @@ pub fn composer(c: &Composer<'_>) -> Html {
             }
             fieldset.images {
                 legend { (t("Add an image")) " " span.hint { (t("or drop or paste one into the text")) } }
-                input type="file" name="image" accept="image/jpeg,image/png,image/webp";
+                // Before the file: choosing one uploads it at once.
                 label.check { input type="checkbox" name="full_quality"; " " (t("Keep full quality (for art and photography; uses more space)")) }
-                button type="submit" name="action" value="upload" { (t("Upload")) }
+                input type="file" name="image" accept="image/jpeg,image/png,image/webp";
+                button type="submit" name="action" value="upload" formnovalidate { (t("Upload")) }
+                p.errors.image-problem hidden role="alert" data-adding=(t("Adding the image")) data-text=(t("The image couldn't be added.")) {}
             }
             @if let (Some(now), "new") = (c.switched, c.status) {
                 div.row {
@@ -598,13 +609,14 @@ pub fn composer(c: &Composer<'_>) -> Html {
                 }
                 @if sending {
                     button.primary type="submit" name="action" value="send" { (t("Send")) }
-                    button type="submit" name="action" value="draft" { (t("Save draft")) }
+                    button type="submit" name="action" value="draft" formnovalidate { (t("Save draft")) }
                     @if let Some(eta) = &c.eta { span.muted.small { (tf("Sent now, it's delivered at {}.", &[eta])) } }
                 } @else {
                     button.primary type="submit" name="action" value="save" { (t("Save changes")) }
                     @if c.status == "delivered" { span.muted.small { (t("The post will be marked as edited.")) } }
                 }
-                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved")) {}
+                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved"))
+                    data-conflict=(t("Not saved: this draft was changed on another page. Press Save draft to see both.")) {}
             }
             @if sending {
                 details.later open[!c.send_at.is_empty()] {

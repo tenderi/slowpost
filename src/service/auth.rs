@@ -226,6 +226,18 @@ pub async fn check_invite(app: &App, raw: &str, now: DateTime<Utc>) -> Result<In
     }
 }
 
+/// Refuses a new account for an address that has one. A member's invite
+/// doesn't bring back someone who left: an admin may have removed them, and
+/// the two look the same.
+fn taken<T>(status: &str) -> Result<T> {
+    if status == "removed" {
+        return invalid(
+            "That address belonged to someone who has left. Ask an admin to let them back in.",
+        );
+    }
+    invalid("That address already belongs to a member here. Sign in instead.")
+}
+
 /// Someone with an invite chose a name and gave their address: email them a
 /// link that confirms the address and creates the account.
 pub async fn start_join(
@@ -238,8 +250,8 @@ pub async fn start_join(
     let inv = check_invite(app, raw_invite, now).await?;
     let email = text::email(email).map_err(AppError::Invalid)?;
     let name = text::display_name(display_name).map_err(AppError::Invalid)?;
-    if members::by_email(app, &email).await?.is_some() {
-        return invalid("That address already belongs to a member here. Sign in instead.");
+    if let Some(m) = members::by_email(app, &email).await? {
+        return taken(&m.status);
     }
     let raw = random_token();
     // The address is the visitor's to choose, so an invite must not become a
@@ -430,12 +442,13 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
                 );
             }
             let email = email.unwrap_or_default();
-            let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE email = ?")
-                .bind(&email)
-                .fetch_optional(&mut *tx)
-                .await?;
-            if taken.is_some() {
-                return invalid("That address already belongs to a member here. Sign in instead.");
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM members WHERE email = ?")
+                    .bind(&email)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some(status) = status {
+                return taken(&status);
             }
             let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
                 .fetch_one(&mut *tx)

@@ -2,7 +2,7 @@
 
 use super::members::Member;
 use super::{App, Result};
-use crate::domain::markdown;
+use crate::domain::{markdown, text};
 use crate::i18n::t;
 
 pub const PAGE: i64 = 20;
@@ -32,6 +32,7 @@ pub struct TitleHit {
 /// The words to look for, each once.
 fn terms(q: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
+    let q = text::composed(q);
     for t in q.split(|c: char| !c.is_alphanumeric()) {
         let t = t.to_lowercase();
         if !t.is_empty() && !terms.contains(&t) {
@@ -99,8 +100,9 @@ fn visible_snippet(text: &str, q: &str) -> String {
 /// Whether every word of `q` is somewhere in the title, whatever the case and
 /// the order. Also inside a word: "lämmitys" finds "Öljylämmitys".
 fn in_title(title: &str, q: &str) -> bool {
-    let title = title.to_lowercase();
-    q.to_lowercase()
+    let title = text::composed(title).to_lowercase();
+    text::composed(q)
+        .to_lowercase()
         .split_whitespace()
         .all(|word| title.contains(word))
 }

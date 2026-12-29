@@ -365,7 +365,7 @@ pub async fn send_at(
     get_thread(app, p.thread_id).await?.check_open_to(me)?;
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, p.thread_id, &s, now).await?;
+    check_daily_cap(app, me, p.thread_id, &s, not_before, now).await?;
     sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ? WHERE id = ?")
         .bind(ts(now))
         .bind(not_before.map(ts))
@@ -380,26 +380,38 @@ pub async fn send_at(
     Ok(eta_at(app, &s, me.hold_minutes, now, not_before))
 }
 
-/// Refuses a send that would break the posts-per-thread-per-day setting.
+/// Refuses a send that would break the posts-per-thread-per-day setting. A
+/// post counts on the day it's meant for: the day it was sent, or the one
+/// chosen with "send later".
 async fn check_daily_cap(
     app: &App,
     me: &Member,
     thread_id: i64,
     s: &settings::Settings,
+    not_before: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<()> {
     if s.posts_per_thread_per_day > 0 {
-        let today = now.with_timezone(&app.cfg.tz).date_naive();
-        let midnight = schedule::start_of_day(app.cfg.tz, today);
-        let today: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered') AND sent_at >= ?",
+        let day_of = |t: DateTime<Utc>| t.with_timezone(&app.cfg.tz).date_naive();
+        let day = day_of(not_before.unwrap_or(now));
+        let next = day.succ_opt().unwrap_or(day);
+        let that_day: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered')
+             AND COALESCE(not_before, sent_at) >= ? AND COALESCE(not_before, sent_at) < ?",
         )
         .bind(thread_id)
         .bind(me.id)
-        .bind(ts(midnight))
+        .bind(ts(schedule::start_of_day(app.cfg.tz, day)))
+        .bind(ts(schedule::start_of_day(app.cfg.tz, next)))
         .fetch_one(&app.db)
         .await?;
-        if today >= s.posts_per_thread_per_day {
+        if that_day >= s.posts_per_thread_per_day {
+            if day != day_of(now) {
+                return invalid(format!(
+                    "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+                    s.posts_per_thread_per_day
+                ));
+            }
             return invalid(format!(
                 "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
                 s.posts_per_thread_per_day
@@ -425,7 +437,7 @@ pub async fn reply_now(
     thread.check_open_to(me)?;
     let body = text::body(body, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, thread_id, &s, now).await?;
+    check_daily_cap(app, me, thread_id, &s, None, now).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO posts (thread_id, author_id, body_md, status, created_at, sent_at) VALUES (?, ?, ?, 'waiting', ?, ?) RETURNING id",
     )

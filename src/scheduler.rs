@@ -2,6 +2,7 @@
 //! slot comes, sends digests, reminds inviters of unused invites, and tidies
 //! expired links and unused images. No cron, no queue.
 
+use crate::service::health::{Job, Jobs};
 use crate::service::{App, auth, digest, health, posts, uploads};
 use std::time::Duration;
 
@@ -51,6 +52,26 @@ async fn work(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Does one round of a job on a task of its own, so that a panic in it ends
+/// the round and not the job: the next round comes all the same. The work
+/// records how it went; a panic is recorded here.
+pub async fn guarded(
+    app: &App,
+    job: fn(&Jobs) -> &Job,
+    what: &str,
+    work: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+) {
+    match tokio::spawn(work).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::error!("{what} failed: {e:#}"),
+        Err(e) => {
+            tracing::error!("{what} crashed: {e}");
+            let crashed: anyhow::Result<()> = Err(anyhow::anyhow!("it crashed"));
+            job(&app.jobs).record(&crashed, app.now());
+        }
+    }
+}
+
 /// Runs for as long as the program does. Deliveries also have a loop of their
 /// own: a tick can take minutes when the mail server is slow, and posts don't
 /// wait for emails.
@@ -64,18 +85,18 @@ pub async fn run(app: App, every: Duration) {
         let mut interval = interval();
         loop {
             interval.tick().await;
-            if let Err(e) = deliver(&app).await {
-                tracing::error!("delivering posts failed: {e:#}");
-            }
+            let round = app.clone();
+            let work = async move { deliver(&round).await };
+            guarded(&app, |j| &j.deliveries, "delivering posts", work).await;
         }
     };
     let ticks = async {
         let mut interval = interval();
         loop {
             interval.tick().await;
-            if let Err(e) = tick(&app).await {
-                tracing::error!("scheduler tick failed: {e:#}");
-            }
+            let round = app.clone();
+            let work = async move { tick(&round).await };
+            guarded(&app, |j| &j.background, "scheduler tick", work).await;
         }
     };
     tokio::join!(deliveries, ticks);

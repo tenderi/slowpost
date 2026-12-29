@@ -5795,6 +5795,14 @@ async fn a_refused_send_keeps_the_send_later_time() {
         let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
             .await
             .unwrap();
+        // That day is taken.
+        let d = posts::save_reply(&h.app, &admin, t.id, "Chapter 2", h.now())
+            .await
+            .unwrap();
+        let morning = hel(2026, 12, 25, 8, 0);
+        posts::send_at(&h.app, &admin, d.id, Some(morning), h.now())
+            .await
+            .unwrap();
         let c = sign_in(&h, &admin).await;
         let me = admin.id.to_string();
         let r = send(

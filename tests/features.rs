@@ -3745,3 +3745,80 @@ async fn emails_open_a_thread_at_their_first_post() {
         assert!(html.contains("Open on the forum") && !html.contains("Reply "));
     }
 }
+
+#[tokio::test]
+async fn letters_pasted_in_two_pieces_are_found() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "Sauna").await;
+    // "Sää" and "löyly" as a Mac or a PDF may give them.
+    let (title, body) = ("Sa\u{308}a\u{308} huomenna", "Lo\u{308}yly on hyva\u{308}.");
+    let t = thread(&h, &admin, b.id, title, body).await;
+    assert_eq!(
+        posts::get_thread(&h.app, t).await.unwrap().title,
+        "Sää huomenna"
+    );
+    for q in ["löyly", "lo\u{308}yly", "hyvä"] {
+        let found = search::posts(&h.app, &admin, q, Default::default(), 0);
+        assert_eq!(found.await.unwrap().0.len(), 1, "{q}");
+    }
+    for q in ["sää", "SA\u{308}A\u{308}"] {
+        let found = search::titles(&h.app, q, Default::default());
+        assert_eq!(found.await.unwrap().len(), 1, "{q}");
+    }
+}
+
+#[tokio::test]
+async fn an_invite_doesnt_bring_back_someone_who_left() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    let invite = async || {
+        auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap()
+            .1
+    };
+    let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Anna", h.now()).await;
+    let told = |r: Result<(), AppError>| r.unwrap_err().to_string();
+    assert!(told(join(&invite().await).await).contains("Sign in instead"));
+
+    // She confirms an address elsewhere and leaves before using the link.
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(told(join(&invite().await).await).contains("Ask an admin"));
+    sqlx::query("UPDATE members SET email = 'other@example.org' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    join(&invite().await).await.unwrap();
+    let token = h.last_link_token();
+    sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+        .bind(&anna.email)
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let err = auth::redeem(&h.app, &token, h.now()).await.unwrap_err();
+    assert!(err.to_string().contains("Ask an admin"), "{err}");
+    assert_eq!(h.reload(&anna).await.status, "removed");
+}
+
+#[tokio::test]
+async fn a_job_goes_on_after_a_crash() {
+    use slowpost::scheduler::guarded;
+    use slowpost::service::health;
+    let h = h().await;
+    let error = async || {
+        let report = health::report(&h.app, h.now()).await.unwrap();
+        report.background.error
+    };
+    let crash = async { panic!("a crash on purpose") };
+    guarded(&h.app, |j| &j.background, "test", crash).await;
+    assert_eq!(error().await.as_deref(), Some("it crashed"));
+    let app = h.app.clone();
+    let work = async move { slowpost::scheduler::tick(&app).await };
+    guarded(&h.app, |j| &j.background, "test", work).await;
+    assert_eq!(error().await, None);
+}

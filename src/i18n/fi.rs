@@ -722,8 +722,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Sinulla on {} viestiä odottamassa jakoa.",
     ),
     (
-        "You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.",
-        "Sinut kirjataan ulos, etkä voi enää kirjautua. Palataksesi tarvitset uuden kutsun.",
+        "You'll be signed out and won't be able to sign in again. To come back, ask an admin to let you in.",
+        "Sinut kirjataan ulos, etkä voi enää kirjautua sisään. Jos haluat palata, pyydä ylläpitäjää päästämään sinut takaisin.",
     ),
     (
         "Your address on {} was changed",
@@ -1766,5 +1766,13 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "This is a small, private forum for slow conversation. There are no likes or feeds.",
         "Tämä on pieni, yksityinen foorumi verkkaiselle keskustelulle. Tykkäyksiä tai syötteitä ei ole.",
+    ),
+    (
+        "That address belonged to someone who has left. Ask an admin to let them back in.",
+        "Osoite kuului jäsenelle, joka on lähtenyt. Pyydä ylläpitäjää päästämään hänet takaisin.",
+    ),
+    (
+        "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+        "Täällä otetaan rauhallisesti: {} viesti(ä) ketjuun päivässä. Luonnoksesi on tallessa; valitse sille toinen päivä.",
     ),
 ];

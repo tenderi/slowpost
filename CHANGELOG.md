@@ -49,6 +49,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The print view is light on a dark device too. An address with a mistake in it gives the forum's own page in the reader's language.
 - Clicking Send twice could post twice.
 - After signing out, the browser's Back button no longer shows the pages you had open.
+- Someone who left and uses a new invite is told to ask an admin to let them back in, and the page for leaving says so too. It used to say that a new invite is enough.
+- Letters pasted as two characters, which happens with ä and ö from a Mac or a PDF, are saved as one, so that searches find them.
+- The limit of posts per thread per day counts a post on the day it's meant for. Posts sent for later got around it.
+- If a background job crashes, its next round runs all the same. It used to stop until a restart.
 - A link from an email or another site can't show its own text in the forum's message box.
 - Over HTTPS, the session cookie has a name that other sites on the same domain can't use (`__Host-slowpost_session`). Everyone stays signed in.
 - Links in digests and follow emails open a thread at the first post in the email, not at its top.

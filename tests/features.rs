@@ -705,14 +705,19 @@ async fn the_last_place_in_an_hour_goes_to_one_request() {
     b.unwrap();
     assert_eq!(h.mail.take().len(), 1);
 
-    // The links expire after 20 minutes, but still count for the hour.
-    h.advance(Duration::minutes(21));
-    auth::cleanup(&h.app, h.now()).await.unwrap();
-    auth::request_login(&h.app, &admin.email, h.now())
-        .await
-        .unwrap();
-    assert_eq!(h.mail.take().len(), 0);
-    h.advance(Duration::minutes(40));
+    // The links expire after 20 minutes, but still count for the hour. Only
+    // one more comes at a time, so that the member always has a way in.
+    for _ in 0..2 {
+        h.advance(Duration::minutes(21));
+        auth::cleanup(&h.app, h.now()).await.unwrap();
+        for sent in [1, 0, 0] {
+            auth::request_login(&h.app, &admin.email, h.now())
+                .await
+                .unwrap();
+            assert_eq!(h.mail.take().len(), sent);
+        }
+    }
+    h.advance(Duration::minutes(61));
     auth::cleanup(&h.app, h.now()).await.unwrap();
     auth::request_login(&h.app, &admin.email, h.now())
         .await

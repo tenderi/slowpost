@@ -4,11 +4,11 @@
 //! (a POST) spends the link. Mail scanners that fetch every link in a message
 //! would otherwise use up sign-in links before their owner could.
 
-use super::{COOKIE, WebError, WebResult, cookie_value, layout};
+use super::{SIGNED_OUT, WebError, WebResult, layout, session_id, signed_out};
 use crate::i18n::{self, t, tf};
 use crate::service::{App, AppError, auth, members, settings};
 use axum::Router;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -33,7 +33,8 @@ async fn site(app: &App) -> String {
 pub fn session_cookie(app: &App, raw_id: &str) -> String {
     let secure = if app.cfg.https() { "; Secure" } else { "" };
     format!(
-        "{COOKIE}={raw_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        "{}={raw_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        super::session_cookie_name(app),
         auth::SESSION_TTL.num_seconds()
     )
 }
@@ -53,8 +54,18 @@ fn login_form(email: &str, error: Option<&str>, passkeys: bool) -> maud::Html {
     }
 }
 
-async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
-    if let Some(raw) = cookie_value(&headers, COOKIE)
+#[derive(Deserialize)]
+struct LoginQuery {
+    #[serde(rename = "signed-out")]
+    signed_out: Option<String>,
+}
+
+async fn login_page(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> WebResult {
+    if let Some(raw) = session_id(&app, &headers)
         && auth::session(&app, &raw, app.now()).await?.is_some()
     {
         return Ok(Redirect::to("/").into_response());
@@ -67,6 +78,7 @@ async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
             main.narrow {
                 h1 { (site) }
                 p { (t("A private forum. Members sign in with a link sent to their email, or with a passkey; there are no passwords.")) }
+                @if q.signed_out.is_some() { (layout::forget_pages()) }
                 (login_form("", None, app.cfg.passkeys_possible()))
                 p.muted.small { (t("New here? You need an invite link from a member.")) }
             }
@@ -152,11 +164,10 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
-    if let Some(raw) = cookie_value(&headers, COOKIE) {
+    if let Some(raw) = session_id(&app, &headers) {
         let _ = auth::logout(&app, &raw).await;
     }
-    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
+    (signed_out(&app), Redirect::to(SIGNED_OUT)).into_response()
 }
 
 fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Html {

@@ -1,6 +1,6 @@
 //! Switching a session to an admin account and back (`service::alter_egos`).
 
-use super::{COOKIE, WebResult, back_path, cookie_value, go};
+use super::{WebResult, back_path, go, session_id};
 use crate::i18n::tf;
 use crate::service::{App, alter_egos};
 use axum::Router;
@@ -16,7 +16,7 @@ pub fn routes() -> Router<App> {
 }
 
 async fn start(State(app): State<App>, headers: HeaderMap, Path(id): Path<i64>) -> WebResult {
-    let Some(raw) = cookie_value(&headers, COOKIE) else {
+    let Some(raw) = session_id(&app, &headers) else {
         return Ok(Redirect::to("/login").into_response());
     };
     let ego = alter_egos::act_as(&app, &raw, id, app.now()).await?;
@@ -26,7 +26,7 @@ async fn start(State(app): State<App>, headers: HeaderMap, Path(id): Path<i64>) 
 /// Back to the page it was pressed on, unless that page was the admin
 /// account's alone.
 async fn end(State(app): State<App>, headers: HeaderMap) -> WebResult {
-    let Some(raw) = cookie_value(&headers, COOKIE) else {
+    let Some(raw) = session_id(&app, &headers) else {
         return Ok(Redirect::to("/login").into_response());
     };
     alter_egos::step_back(&app, &raw).await?;

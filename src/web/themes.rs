@@ -1,7 +1,7 @@
 //! Theme pages: choosing a theme, writing one, and the theme stylesheets.
 
 use super::layout;
-use super::{Admin, COOKIE, Ctx, Flash, Viewer, WebError, WebResult, cookie_value, go, go_error};
+use super::{Admin, Ctx, Flash, Viewer, WebError, WebResult, go, go_error, session_id};
 use crate::domain::theme::{self, LowContrast, Problem};
 use crate::i18n::{t, tf};
 use crate::service::themes::{self, Pick, ThemeRow};
@@ -466,7 +466,7 @@ async fn stylesheet(
     let Some((key, hash)) = file.strip_suffix(".css").and_then(|s| s.rsplit_once('-')) else {
         return Err(WebError(AppError::NotFound));
     };
-    let session = match cookie_value(&headers, COOKIE) {
+    let session = match session_id(&app, &headers) {
         Some(raw) => auth::session_state(&app, &raw, app.now()).await?,
         None => None,
     };

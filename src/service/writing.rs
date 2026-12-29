@@ -29,13 +29,23 @@ pub struct Pages {
     posts: HashMap<String, i64>,
     /// The page that wrote each post last.
     last: HashMap<i64, String>,
+    /// The latest turn stored from each page.
+    turns: HashMap<String, (String, u64)>,
+}
+
+/// The script numbers what it sends: "abc-7" is the seventh request since the
+/// page was loaded, and "abc" that loading. (The browser may show a page again
+/// from its cache, under the same name, and count from one.)
+fn turn(s: &str) -> Option<(&str, u64)> {
+    let (load, n) = s.split_once('-')?;
+    (load.len() <= 32).then_some((load, n.parse().ok()?))
 }
 
 /// Far more pages than a small forum has open; past it, start over.
 const MAX_PAGES: usize = 5000;
 
 impl Pages {
-    pub fn wrote(&mut self, page: &str, post_id: i64) {
+    pub fn wrote(&mut self, page: &str, sent_as: &str, post_id: i64) {
         if self.posts.len() >= MAX_PAGES || self.last.len() >= MAX_PAGES {
             *self = Pages::default();
         }
@@ -47,6 +57,20 @@ impl Pages {
         }
         self.posts.insert(page.to_string(), post_id);
         self.last.insert(post_id, page.to_string());
+        // One turn a page, so this never outgrows `posts`.
+        match turn(sent_as) {
+            Some((load, n)) => self.turns.insert(page.to_string(), (load.to_string(), n)),
+            None => self.turns.remove(page),
+        };
+    }
+
+    /// Whether something the page sent after this has been stored already.
+    /// The last save of a page being closed can overtake the one before it.
+    pub fn is_late(&self, page: &str, sent_as: &str) -> bool {
+        match (self.turns.get(page), turn(sent_as)) {
+            (Some((load, latest)), Some((l, n))) => load == l && n < *latest,
+            _ => false,
+        }
     }
 
     /// The post was changed by something other than its last page.
@@ -76,19 +100,34 @@ mod tests {
         assert_ne!(v, version(Some((None, "body"))));
 
         let mut p = Pages::default();
-        p.wrote("a", 1);
-        p.wrote("b", 1);
+        p.wrote("a", "", 1);
+        p.wrote("b", "", 1);
         assert!(p.is_last("b", 1) && !p.is_last("a", 1));
         assert_eq!(p.post_of("a"), Some(1));
         p.forget(1);
         assert!(!p.is_last("b", 1));
         // A page without a name is nobody's; it still ends the last one's.
-        p.wrote("a", 2);
-        p.wrote("", 2);
+        p.wrote("a", "", 2);
+        p.wrote("", "", 2);
         assert!(!p.is_last("a", 2) && !p.is_last("", 2));
         for i in 0..2 * MAX_PAGES as i64 {
-            p.wrote(&i.to_string(), i);
+            p.wrote(&i.to_string(), "x-1", i);
         }
-        assert!(p.posts.len() <= MAX_PAGES);
+        assert!(p.posts.len() <= MAX_PAGES && p.turns.len() <= MAX_PAGES);
+    }
+
+    #[test]
+    fn a_page_overtakes_itself() {
+        let mut p = Pages::default();
+        assert!(!p.is_late("a", "x-1"));
+        p.wrote("a", "x-10", 1);
+        assert!(p.is_late("a", "x-9") && !p.is_late("a", "x-11"));
+        // Another page, the same one loaded again, or no script at all.
+        assert!(!p.is_late("b", "x-9") && !p.is_late("a", "y-1"));
+        assert!(!p.is_late("a", "") && !p.is_late("a", "x-") && !p.is_late("a", "9"));
+        p.wrote("a", "y-1", 1);
+        assert!(!p.is_late("a", "y-2") && !p.is_late("a", "x-9"));
+        p.wrote("a", "", 1);
+        assert!(!p.is_late("a", "y-0"));
     }
 }

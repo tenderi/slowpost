@@ -1351,6 +1351,12 @@ fn same_text(f: &MultiForm, title: Option<&str>, body: &str) -> bool {
     same_title && f.get("body").replace("\r\n", "\n").trim_end() == body.trim_end()
 }
 
+/// Whether this is an autosave that something later from its own page got
+/// ahead of. There is nothing to save, and nothing to tell the writer.
+fn overtaken(pages: &Pages, f: &MultiForm, a: Act) -> bool {
+    a == Act::Autosave && pages.is_late(f.get("page"), f.get("turn"))
+}
+
 /// Whether the text was changed after the form was drawn, by anything but
 /// the form's own page (see `service::writing`).
 fn outdated(pages: &Pages, f: &MultiForm, stored: Option<(&Post, Option<&str>)>) -> bool {
@@ -1620,6 +1626,9 @@ async fn new_thread(
         Err(_) => None,
     };
     let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
+        return Ok(saved_silently());
+    }
     let written = written_by_page(&app, &cx, &pages, &f).await;
     if let Some(p) = written.as_ref().filter(|p| a == Act::Send && is_sent(p)) {
         let th = posts::get_thread(&app, p.thread_id).await?;
@@ -1642,7 +1651,7 @@ async fn new_thread(
         Err(AppError::Invalid(m)) => return Ok(again(&m)),
         Err(e) => return Err(e.into()),
     };
-    pages.wrote(f.get("page"), post.id);
+    pages.wrote(f.get("page"), f.get("turn"), post.id);
     // Before sending too: if the send is refused, the draft keeps its time.
     keep_plan(&app, &cx, post.id, &f).await?;
     let edit_url = format!("/p/{}/edit", post.id);
@@ -1719,6 +1728,9 @@ async fn reply(
         return Ok(r);
     }
     let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
+        return Ok(saved_silently());
+    }
     if a == Act::Send
         && let Some(p) = written_by_page(&app, &cx, &pages, &f).await
         && is_sent(&p)
@@ -1742,7 +1754,9 @@ async fn reply(
         was: &was,
         unsaved: true,
     };
-    if a != Act::Attach && outdated(&pages, &f, stored.as_ref().map(|p| (p, None))) {
+    // An image alone changes no text, unless it has to start the draft.
+    let writes = a != Act::Attach || stored.is_none();
+    if writes && outdated(&pages, &f, stored.as_ref().map(|p| (p, None))) {
         return Ok(if a.quiet() {
             not_saved()
         } else {
@@ -1762,8 +1776,8 @@ async fn reply(
             Err(e) => return Err(e.into()),
         },
     };
-    if a != Act::Attach || is_new {
-        pages.wrote(f.get("page"), draft.id);
+    if writes {
+        pages.wrote(f.get("page"), f.get("turn"), draft.id);
         // Before sending too: if the send is refused, the draft keeps its time.
         keep_plan(&app, &cx, draft.id, &f).await?;
     }
@@ -1771,7 +1785,13 @@ async fn reply(
         ("x-edit-url", String::new()),
         (
             "x-was",
-            writing::version(Some((None, draft.body_md.as_str()))),
+            // Only for text that came from this page: with the name of a
+            // newer one, the page could save its older text over it.
+            if writes {
+                writing::version(Some((None, draft.body_md.as_str())))
+            } else {
+                String::new()
+            },
         ),
     ];
     Ok(match a {
@@ -1939,6 +1959,9 @@ async fn edit(
         ));
     }
     let mut pages = app.pages.lock().await;
+    if overtaken(&pages, &f, a) {
+        return Ok(saved_silently());
+    }
     let p = own_post(&app, &cx.me, id).await?;
     let th = posts::get_thread(&app, p.thread_id).await?;
     let is_first =
@@ -1979,7 +2002,11 @@ async fn edit(
     if a == Act::Attach {
         drop(pages);
         let image = store_image(&app, &cx.me, &p, &f).await;
-        return image_answer(image, [("x-edit-url", String::new()), ("x-was", was)]);
+        // No version to go on from: the page's text wasn't compared or saved.
+        return image_answer(
+            image,
+            [("x-edit-url", String::new()), ("x-was", String::new())],
+        );
     }
     let needs_title = p.status == "draft" && title.is_some_and(untitled);
     if needs_title && is_first && a == Act::Send {
@@ -2006,7 +2033,7 @@ async fn edit(
         }
         Err(e) => return Err(e.into()),
     };
-    pages.wrote(f.get("page"), p.id);
+    pages.wrote(f.get("page"), f.get("turn"), p.id);
     // Before sending too: if the send is refused, the draft keeps its time.
     keep_plan(&app, &cx, p.id, &f).await?;
     Ok(match a {

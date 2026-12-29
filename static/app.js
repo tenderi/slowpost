@@ -27,6 +27,11 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     arriving.forEach((mark) => { v = v.replace(mark, ""); });
     return v;
   };
+  // Everything sent is numbered, buttons included, so that the server can tell
+  // an earlier save that arrives late.
+  const load = Math.random().toString(36).slice(2);
+  let turn = 0;
+  form.addEventListener("formdata", (e) => e.formData.set("turn", `${load}-${++turn}`));
   const data = (action) => {
     const fd = new FormData(form);
     fd.delete("image");

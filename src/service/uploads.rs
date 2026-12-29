@@ -482,6 +482,50 @@ pub async fn prune(app: &App) -> Result<usize> {
 }
 
 /// `prune`, once a day.
+/// Takes the metadata out of the full-quality images stored before
+/// `imagemeta` learned to find all of it. Once: the images added since then
+/// are clean.
+pub async fn clean_stored_once(app: &App) -> Result<()> {
+    const KEY: &str = "images_cleaned";
+    if settings::get_state(app, KEY).await?.is_some() {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, path FROM uploads WHERE full_quality = 1 ORDER BY id")
+            .fetch_all(&app.db)
+            .await?;
+    let mut cleaned = 0;
+    for (id, path) in rows {
+        let path = abs(app, &path);
+        let Ok(before) = tokio::fs::read(&path).await else {
+            continue; // deleted meanwhile, or missing already
+        };
+        let size = before.len() as i64;
+        let after = tokio::task::spawn_blocking(move || {
+            let after = imagemeta::strip(&before);
+            after.map(|a| (a != before).then_some(a))
+        });
+        match after.await.map_err(anyhow::Error::from)? {
+            Ok(None) => {}
+            Ok(Some(after)) => {
+                write_atomic(&path, &after).await?;
+                sqlx::query("UPDATE uploads SET bytes = bytes + ? WHERE id = ?")
+                    .bind(after.len() as i64 - size)
+                    .bind(id)
+                    .execute(&app.db)
+                    .await?;
+                cleaned += 1;
+            }
+            Err(e) => tracing::warn!("upload {id} couldn't be cleaned of metadata: {e}"),
+        }
+    }
+    if cleaned > 0 {
+        tracing::info!("took the remaining metadata out of {cleaned} stored image(s)");
+    }
+    settings::set_state(app, KEY, "1").await?;
+    Ok(())
+}
+
 pub async fn prune_if_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
     const KEY: &str = "images_pruned";
     let last = settings::get_state(app, KEY).await?;

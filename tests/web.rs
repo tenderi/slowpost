@@ -6281,3 +6281,29 @@ async fn signing_out_clears_the_pages_the_browser_kept() {
     assert_eq!(r.headers.get("clear-site-data").unwrap(), "\"cache\"");
     assert_eq!(r.headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
 }
+
+#[tokio::test]
+async fn an_image_is_sent_whole_with_its_length() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "Cat", "Look.", true, h.now())
+        .await
+        .unwrap();
+    let kind = slowpost::service::uploads::Kind::Post { full_quality: true };
+    let photo = jpeg(1200, 900);
+    let u = slowpost::service::uploads::store(&h.app, &admin, Some(p.id), photo, kind, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    for (path, file) in [("", &u.path), ("/thumb", &u.thumb_path)] {
+        let r = send(&h, get(&format!("/uploads/{}{path}", u.id), Some(&c))).await;
+        let stored = std::fs::read(h.app.cfg.uploads_dir().join(file)).unwrap();
+        assert_eq!(r.bytes, stored, "{path}");
+        let len = r.headers.get(header::CONTENT_LENGTH).unwrap();
+        assert_eq!(len.to_str().unwrap(), stored.len().to_string());
+    }
+    std::fs::remove_file(h.app.cfg.uploads_dir().join(&u.path)).unwrap();
+    let r = send(&h, get(&format!("/uploads/{}", u.id), Some(&c))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}

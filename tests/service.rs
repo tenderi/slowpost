@@ -1013,7 +1013,12 @@ async fn images_belong_to_posts_and_follow_their_visibility() {
         !uploads::can_view(&h.app, &admin, &u).await.unwrap(),
         "not before delivery"
     );
-    let (bytes, mime) = uploads::read(&h.app, &u, true).await.unwrap();
+    let (mut file, len, mime) = uploads::open(&h.app, &u, true).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes)
+        .await
+        .unwrap();
+    assert_eq!(bytes.len() as u64, len);
     assert_eq!(mime, "image/jpeg");
     assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 480);
 

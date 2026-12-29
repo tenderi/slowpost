@@ -23,6 +23,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
 - The draft is saved at least every ten seconds while you type, not only when you pause, and also when you follow a link. The browser asks before you leave a page with text that isn't saved yet, also where nothing saves by itself (editing a sent post, a thread note, the profile).
 - Images that their post doesn't show are deleted once a day, instead of only when the post is sent. An image added in the last day is kept, since someone may still be writing the text around it, but only its owner can open it. An image taken out of a sent post is still deleted at once.
+- On a forum with alter egos, the members page no longer says who invited whom. Admins have the invite tree.
+- A report about a post isn't emailed to the admin account its author can switch to, and the form says what a writer who is also an admin can see.
 - Images can have up to 65 megapixels. Larger ones, such as a phone's 108 or 200 megapixel photos, are refused with a message, because working on them could take more memory than a small server has.
 - `deploy/slowpost.service` sets `TimeoutStopSec=20` and `LimitNOFILE=8192`. Upgrades don't change an installed unit: copy the new one to `/etc/systemd/system/`, run `systemctl daemon-reload` and restart Slowpost. Adds migration 0015, an index.
 

@@ -1674,4 +1674,27 @@ pub static TABLE: &[(&str, &str)] = &[
         "To change this account's address, add a passkey to it or leave the forum with it, sign in to the account itself. Admin mode can't do that.",
         "Jos haluat vaihtaa tämän tilin osoitteen, lisätä sille pääsyavaimen tai poistua sillä foorumilta, kirjaudu itse tilille. Ylläpitotilassa se ei onnistu.",
     ),
+    (
+        "Not saved: this draft was changed on another page. Press Save draft to see both.",
+        "Ei tallennettu: tätä luonnosta on muutettu toisella sivulla. Paina Tallenna luonnos, niin näet molemmat.",
+    ),
+    ("Adding the image", "Lisätään kuvaa"),
+    ("The image couldn't be added.", "Kuvaa ei voitu lisätä."),
+    (
+        "The post was sent while the image was being added, so the image was left out.",
+        "Viesti lähetettiin, kun kuvaa vasta lisättiin, joten kuva jäi pois.",
+    ),
+    (
+        "The draft on this page was sent or discarded after you opened it, so nothing was saved. If you still want the text below, send or save it again.",
+        "Tämän sivun luonnos lähetettiin tai hylättiin sen jälkeen, kun avasit sivun, joten mitään ei tallennettu. Jos haluat yhä käyttää alla olevaa tekstiä, lähetä tai tallenna se uudelleen.",
+    ),
+    (
+        "This was sent or changed after you opened this page, so nothing was saved. Both versions are below. Saving yours replaces the other.",
+        "Tämä lähetettiin tai sitä muutettiin sen jälkeen, kun avasit sivun, joten mitään ei tallennettu. Molemmat versiot ovat alla. Jos tallennat omasi, se korvaa toisen.",
+    ),
+    (
+        "This draft was changed on another page after you opened this one, so nothing was saved. Both versions are below. Saving or sending yours replaces the other.",
+        "Luonnosta muutettiin toisella sivulla sen jälkeen, kun avasit tämän, joten mitään ei tallennettu. Molemmat versiot ovat alla. Jos tallennat tai lähetät omasi, se korvaa toisen.",
+    ),
+    ("The version that is saved now", "Tallennettu versio"),
 ];

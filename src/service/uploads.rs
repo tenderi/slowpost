@@ -366,13 +366,15 @@ pub async fn delete(app: &App, id: i64) -> Result<()> {
 
 /// Deletes the images of a post (or, with None, of every sent post) that its
 /// text no longer shows. Drafts are left alone: their text is still moving.
+/// So is, in a sweep over every post, an image added in the last day: it may
+/// belong to an edit that isn't saved yet.
 pub async fn prune(app: &App, post_id: Option<i64>) -> Result<usize> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT u.id, p.id, p.body_md FROM uploads u JOIN posts p ON p.id = u.post_id
-         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND (? IS NULL OR p.id = ?)",
+         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND (p.id = ?1 OR (?1 IS NULL AND u.created_at < ?2))",
     )
     .bind(post_id)
-    .bind(post_id)
+    .bind(ts(app.now() - chrono::Duration::days(1)))
     .fetch_all(&app.db)
     .await?;
     let mut n = 0;

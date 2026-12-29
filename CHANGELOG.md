@@ -20,8 +20,17 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
 
+- Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
+- The draft is saved at least every ten seconds while you type, not only when you pause, and also when you leave the page. Where nothing saves by itself (editing a sent post, a thread note, the profile), the browser asks before unsaved text is lost.
+
 ### Fixed
 
+- A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
+- Text typed while an image uploaded was lost.
+- Clicking Send twice could post twice.
+- "Draft saved" was shown for a post that had already been sent, though nothing was saved.
+- A thread could be published under the title "Untitled draft". It now asks for a title.
+- Copied spreadsheet cells were pasted as a picture of them instead of as text.
 - A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.

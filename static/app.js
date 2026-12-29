@@ -1,7 +1,7 @@
 // Slowpost: optional niceties. Everything works without this file.
 // - live Markdown preview (rendered by the server, so it matches the post)
-// - draft autosave
-// - images by drag and drop or paste
+// - draft autosave, and a question before unsaved writing is left behind
+// - images added while you write: chosen, dropped or pasted
 // - quoting a post, or the part of it you selected, into the reply
 // - keyboard shortcuts (press ? on any page)
 "use strict";
@@ -11,27 +11,47 @@ function debounce(fn, ms) {
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
 
-function formData(form, action) {
-  const fd = new FormData(form);
-  fd.delete("image");
-  fd.set("action", action);
-  return fd;
-}
-
 document.querySelectorAll("form[data-compose]").forEach((form) => {
   const body = form.querySelector("textarea[name=body]");
   const preview = form.querySelector(".preview");
   const saved = form.querySelector(".saved");
+  const buttons = form.querySelectorAll("button[type=submit]");
   if (!body) return;
 
+  // The buttons are named "action", which hides form.action: use the attribute.
+  const target = () => form.getAttribute("action");
+  // Images on their way have a stand-in in the text, which is never sent.
+  const arriving = new Set();
+  const text = () => {
+    let v = body.value;
+    arriving.forEach((mark) => { v = v.replace(mark, ""); });
+    return v;
+  };
+  const data = (action) => {
+    const fd = new FormData(form);
+    fd.delete("image");
+    fd.set("body", text());
+    fd.set("action", action);
+    return fd;
+  };
+  const post = (fd, more) => fetch(target(), { method: "POST", body: fd, credentials: "same-origin", ...more });
+  const say = (msg, failed) => {
+    if (!saved) return;
+    saved.textContent = msg;
+    saved.classList.toggle("failed", !!failed);
+  };
+
+  let asked = 0;
   const showPreview = debounce(async () => {
-    if (!body.value.trim()) { preview.innerHTML = ""; return; }
+    const mine = ++asked;
+    if (!text().trim()) { preview.innerHTML = ""; return; }
     const fd = new FormData();
-    fd.set("body", body.value);
+    fd.set("body", text());
     try {
       const r = await fetch("/preview", { method: "POST", body: fd, credentials: "same-origin" });
-      if (!r.ok) return;
+      if (!r.ok || r.redirected) return;
       const html = await r.text();
+      if (mine !== asked) return; // a later answer came first
       // Spoilers opened in the preview stay open while the text changes.
       const open = Array.from(preview.querySelectorAll("details.spoiler"), (d) => d.open);
       preview.innerHTML = html;
@@ -39,59 +59,191 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     } catch (_) { /* offline: no preview */ }
   }, 400);
 
-  // The buttons are named "action", which hides form.action: use the attribute.
-  const target = () => form.getAttribute("action");
-  let dirty = false;
-  // A failure stays on screen until a save works.
-  const notSaved = () => {
-    dirty = true;
-    if (saved) { saved.textContent = saved.dataset.failed; saved.classList.add("failed"); }
+  // ---- autosave: 3 seconds after the last key, and at least every 10 while
+  // the writing goes on.
+  const auto = form.dataset.autosave === "on";
+  let dirty = "unsaved" in form.dataset; // something here isn't stored
+  let failing = false; // the last save didn't work
+  let conflict = false; // changed on another page: only a button can go on
+  let leaving = false; // a button was pressed
+  let saving = null; // the save on its way
+  let soon, late;
+
+  // The server's names for what is stored now and where it lives.
+  const accept = (r) => {
+    const next = r.headers.get("x-edit-url");
+    if (next) { form.setAttribute("action", next); history.replaceState(null, "", next); }
+    const was = r.headers.get("x-was");
+    if (was && form.elements.was) form.elements.was.value = was;
   };
-  const autosave = debounce(async () => {
-    if (!dirty || form.dataset.autosave !== "on") return;
+  const send = async (more) => {
     dirty = false;
     try {
-      const r = await fetch(target(), { method: "POST", body: formData(form, "autosave"), credentials: "same-origin" });
+      const r = await post(data("autosave"), more);
       // Refused, or sent to the sign-in page: nothing was saved.
-      if (!r.ok || r.redirected) { notSaved(); return; }
-      const next = r.headers.get("x-edit-url");
-      if (next) { form.setAttribute("action", next); history.replaceState(null, "", next); }
-      if (saved) {
-        saved.classList.remove("failed");
-        const now = new Date();
-        saved.textContent = (saved.dataset.label || "Draft saved {}").replace("{}", now.toTimeString().slice(0, 5));
+      if (!r.ok || r.redirected) {
+        dirty = failing = true;
+        conflict = r.status === 409;
+        say((conflict ? saved?.dataset.conflict : saved?.dataset.failed) || "", true);
+        return;
       }
-    } catch (_) { notSaved(); }
-  }, 3000);
+      failing = false;
+      accept(r);
+      say((saved?.dataset.label || "Draft saved {}").replace("{}", new Date().toTimeString().slice(0, 5)));
+    } catch (_) {
+      dirty = failing = true;
+      say(saved?.dataset.failed || "", true);
+      later(10000);
+    }
+  };
+  const save = () => {
+    clearTimeout(soon);
+    clearTimeout(late);
+    late = undefined;
+    if (saving) return saving.then(save);
+    if (!auto || !dirty || conflict || leaving) return Promise.resolve();
+    saving = send({ signal: AbortSignal.timeout(10000) }).finally(() => { saving = null; });
+    return saving;
+  };
+  function later(ms) {
+    clearTimeout(soon);
+    soon = setTimeout(save, ms);
+  }
+  const changed = () => {
+    dirty = true;
+    if (!watching) addEventListener("beforeunload", leave);
+    watching = true;
+    if (!auto) return;
+    later(3000);
+    late ??= setTimeout(save, 10000);
+  };
 
-  const onInput = () => { dirty = true; showPreview(); autosave(); if (saved && !saved.classList.contains("failed")) saved.textContent = ""; };
-  body.addEventListener("input", onInput);
+  // Leaving the page saves what isn't saved yet; where that can't be, the
+  // browser asks first. A request that outlives its page holds 64 KB at most.
+  let watching = false;
+  function leave(e) {
+    if (leaving || !(dirty || saving || uploads.size)) return;
+    const fits = new Blob([body.value]).size < 60000;
+    if (auto && fits && !failing && !conflict && !uploads.size) send({ keepalive: true });
+    else e.preventDefault();
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
+
+  body.addEventListener("input", () => {
+    showPreview();
+    changed();
+    if (!failing) say("");
+  });
   const title = form.querySelector("input[name=title]");
-  if (title) title.addEventListener("input", () => { dirty = true; autosave(); });
+  title?.addEventListener("input", changed);
+  // Enter would press the form's first button; the text comes next.
+  title?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.isComposing) { e.preventDefault(); body.focus(); }
+  });
   // The "send later" time is saved with the draft too.
-  const sendAt = form.querySelector("input[name=send_at]");
-  if (sendAt) sendAt.addEventListener("input", () => { dirty = true; autosave(); });
+  form.querySelector("input[name=send_at]")?.addEventListener("input", changed);
   if (body.value.trim()) showPreview();
+  if (dirty) changed();
 
-  // Pressing a submit button saves for real; don't autosave on top of it.
-  form.addEventListener("submit", () => { dirty = false; });
+  // ---- the buttons
+  let waiting = false;
+  let unstick;
+  const free = () => {
+    clearTimeout(unstick);
+    leaving = false;
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  form.addEventListener("submit", (e) => {
+    if (leaving) { e.preventDefault(); return; } // pressed twice
+    // A save or an image on its way comes first: it may give the draft its
+    // address, and nothing is sent without an image that was meant to be in it.
+    if (saving || uploads.size) {
+      e.preventDefault();
+      if (waiting) return;
+      waiting = true;
+      const button = e.submitter;
+      Promise.all([saving, ...uploads]).then((done) => {
+        waiting = false;
+        if (!done.includes(false)) form.requestSubmit(button);
+      });
+      return;
+    }
+    leaving = true;
+    clearTimeout(soon);
+    clearTimeout(late);
+    late = undefined;
+    // Once is enough. After this event, so that the pressed button is sent;
+    // pressable again soon, in case the page is still here.
+    setTimeout(() => buttons.forEach((b) => { b.disabled = true; }));
+    unstick = setTimeout(() => { free(); dirty = true; }, 10000);
+  });
+  // Back on a page whose text was sent: that text is stored.
+  addEventListener("pagehide", () => { clearTimeout(unstick); if (leaving) dirty = false; });
+  addEventListener("pageshow", (e) => { if (e.persisted) free(); });
 
-  // Choosing a file uploads it straight away (the draft is saved with it).
+  // ---- images: choosing, dropping or pasting one uploads it while the
+  // writing goes on, and puts it where the cursor was.
+  const uploads = new Set();
+  const trouble = form.querySelector(".image-problem");
+  let count = 0;
+  let touched = false;
+  body.addEventListener("focus", () => { touched = true; });
+  const place = (mark) => {
+    const at = touched ? body.selectionEnd : body.value.length;
+    const before = body.value.slice(0, at);
+    const after = body.value.slice(at);
+    const gap = (s) => (s === "" || /^\n\n|\n\n$/.test(s) ? "" : /^\n|\n$/.test(s) ? "\n" : "\n\n");
+    body.setRangeText(gap(before) + mark + (after ? gap(after) : "\n\n"), at, at, "end");
+  };
+  // Resolves to whether the image is in the text.
+  const upload = async (image, mark) => {
+    let found = "";
+    let problem = "";
+    try {
+      // The text first, so that the draft exists and is up to date.
+      dirty = true;
+      await save();
+      const fd = data("attach");
+      fd.set("image", image);
+      const r = await post(fd);
+      const answer = await r.text();
+      if (r.ok && !r.redirected) { found = answer; accept(r); }
+      else problem = (r.status === 400 && answer.length < 300 && answer) || trouble.dataset.text;
+    } catch (_) { problem = trouble.dataset.text; }
+    arriving.delete(mark);
+    const at = body.value.indexOf(mark);
+    if (at >= 0) {
+      // "preserve" keeps the cursor of someone who went on writing meanwhile.
+      body.setRangeText(found, at, at + mark.length, "preserve");
+      body.dispatchEvent(new Event("input"));
+    }
+    if (problem) { trouble.textContent = problem; trouble.hidden = false; }
+    return !problem;
+  };
+  const take = (files) => {
+    const images = Array.from(files || []).filter((f) => f.type.startsWith("image/"));
+    if (images.length) trouble.hidden = true;
+    images.forEach((image) => {
+      const mark = `![${trouble.dataset.adding} ${++count}…]()`;
+      arriving.add(mark);
+      place(mark);
+      // One after another, in the order they were given.
+      const job = Promise.all(uploads).then(() => upload(image, mark));
+      uploads.add(job);
+      job.finally(() => uploads.delete(job));
+    });
+    return images.length > 0;
+  };
   const file = form.querySelector("input[type=file][name=image]");
-  const upload = form.querySelector("button[value=upload]");
-  if (file && upload) {
-    file.addEventListener("change", () => { if (file.files.length) form.requestSubmit(upload); });
-    const takeImage = (files) => {
-      const img = Array.from(files || []).find((f) => f.type.startsWith("image/"));
-      if (!img) return false;
-      const dt = new DataTransfer();
-      dt.items.add(img);
-      file.files = dt.files;
-      form.requestSubmit(upload);
-      return true;
-    };
+  const button = form.querySelector("button[value=upload]");
+  if (file && button) {
+    button.hidden = true; // choosing the file is enough
+    file.addEventListener("change", () => { if (take(file.files)) file.value = ""; });
     body.addEventListener("paste", (e) => {
-      if (takeImage(e.clipboardData && e.clipboardData.files)) e.preventDefault();
+      // A spreadsheet copies its cells as text and as a picture of them.
+      const c = e.clipboardData;
+      const cells = c?.types.includes("text/plain") && c.types.includes("text/html");
+      if (c && !cells && take(c.files)) e.preventDefault();
     });
     form.addEventListener("dragover", (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
@@ -104,7 +256,7 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     });
     form.addEventListener("drop", (e) => {
       form.classList.remove("dragging");
-      if (e.dataTransfer && takeImage(e.dataTransfer.files)) e.preventDefault();
+      if (e.dataTransfer && take(e.dataTransfer.files)) e.preventDefault();
     });
   }
 
@@ -125,6 +277,14 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
       if (b) { e.preventDefault(); form.requestSubmit(b); }
     }
   });
+});
+
+// Forms that are saved only by their button: ask before what was typed in
+// one is lost to another button or a link.
+document.querySelectorAll("form[data-guard]").forEach((form) => {
+  const ask = (e) => e.preventDefault();
+  form.addEventListener("input", () => addEventListener("beforeunload", ask));
+  form.addEventListener("submit", () => removeEventListener("beforeunload", ask));
 });
 
 // [text](address): the selection becomes the text, or the address if it

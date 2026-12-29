@@ -740,6 +740,7 @@ async fn log_page(
         a::EGO_GRANT => t("Let a member act as an admin account"),
         a::EGO_REVOKE => t("Ended a member's use of an admin account"),
         a::EGO_USE => t("Admin mode started by"),
+        a::INVITE_ADMIN => t("Made an invite for a new admin"),
         _ => t("Other"),
     };
     let detail = |e: &moderation::Entry| -> String {

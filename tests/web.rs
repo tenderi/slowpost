@@ -215,12 +215,15 @@ async fn sign_in_flow_and_link_scanners() {
     let token = h.last_link_token();
     // A mail scanner opening the link doesn't use it up.
     let r = send(&h, get(&format!("/login/{token}"), None)).await;
-    assert!(r.body.contains("Sign in"));
+    // The page says whose it is: it may be somebody else's, sent as a trick.
+    assert!(r.body.contains("Sign in as Admin"));
     assert!(r.headers.get(header::SET_COOKIE).is_none());
     let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
     assert_eq!(r.location(), "/");
     let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "single use");
+    let r = send(&h, get(&format!("/login/{token}"), None)).await;
+    assert!(!r.body.contains("Admin") && r.body.contains("Sign in"));
 
     let c = sign_in(&h, &admin).await;
     let r = send(&h, get("/login", Some(&c))).await;
@@ -6676,6 +6679,82 @@ async fn a_crash_gives_a_page_in_the_readers_language() {
     let r = send(&h, multipart(&edit, &c, &fields, None)).await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
+}
+
+
+#[tokio::test]
+async fn a_browser_used_daily_stays_signed_in() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let kept = async |path: &str| {
+        let r = send(&h, get(path, Some(&c))).await;
+        assert_eq!(r.status, StatusCode::OK);
+        r.headers
+            .get(header::SET_COOKIE)
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+    assert_eq!(kept("/").await, None, "it was given just now");
+    for day in 1..=100 {
+        h.advance(chrono::Duration::days(1));
+        let cookie = kept("/").await.expect("a new time for the cookie");
+        assert!(
+            cookie.contains(&format!("={c};")) && cookie.contains("Max-Age="),
+            "{day}"
+        );
+        assert_eq!(kept("/boards").await, None, "at most once an hour");
+    }
+}
+
+#[tokio::test]
+async fn admins_see_each_others_invites_for_admins() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let other = h.join(Some(&admin), "Ville", "admin").await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        for (by, role) in [
+            (Some(&other), "admin"),
+            (Some(&other), "member"),
+            (None, "admin"),
+        ] {
+            auth::create_invite(&h.app, by, role, h.now())
+                .await
+                .unwrap();
+        }
+        let (a, v, m) = (
+            sign_in(&h, &admin).await,
+            sign_in(&h, &other).await,
+            sign_in(&h, &anna).await,
+        );
+        let title = "Other open invites that make admins";
+        let page = send(&h, get("/invites", Some(&a))).await.body;
+        let list = page.split(title).nth(1).expect(layout);
+        assert_eq!(list.matches("/revoke\"").count(), 2, "{layout}: {list}");
+        assert!(list.contains("Ville") && list.contains("Made on the server"));
+        // Its maker has it among their own; others know nothing of it.
+        let page = send(&h, get("/invites", Some(&v))).await.body;
+        let (own, others) = page.split_once(title).expect(layout);
+        assert_eq!(own.matches("/revoke\"").count(), 2, "{layout}");
+        assert_eq!(others.matches("/revoke\"").count(), 1, "{layout}");
+        assert!(
+            !send(&h, get("/invites", Some(&m)))
+                .await
+                .body
+                .contains(title)
+        );
+        let log = send(&h, get("/admin/log", Some(&a))).await.body;
+        // Ville's own, and the one by which Ville joined.
+        assert_eq!(log.matches("Made an invite for a new admin").count(), 2);
+        // Any admin can end it.
+        let path = list.split("action=\"").nth(2).unwrap();
+        let path = path.split('"').next().unwrap();
+        let r = send(&h, form(path, Some(&a), "")).await;
+        assert!(r.location().contains("notice="), "{layout} {path}");
+        let page = send(&h, get("/invites", Some(&v))).await.body;
+        assert_eq!(page.matches("/revoke\"").count(), 2, "{layout}");
+    }
 }
 
 /// The page asks for whoever has the address as it was typed: letters in

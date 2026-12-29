@@ -23,6 +23,8 @@ pub mod action {
     pub const EGO_GRANT: &str = "ego_grant";
     pub const EGO_REVOKE: &str = "ego_revoke";
     pub const EGO_USE: &str = "ego_use";
+    /// Making an invite whose user becomes an admin.
+    pub const INVITE_ADMIN: &str = "invite_admin";
 }
 
 /// Who and what an entry is about. Leave out what doesn't apply.

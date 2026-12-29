@@ -5,7 +5,7 @@
 use super::alter_egos;
 use super::members::{self, Member};
 use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
-use crate::db::{parse_ts, returned, ts};
+use crate::db::{parse_ts, ts};
 use crate::domain::text;
 use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
@@ -72,6 +72,7 @@ pub async fn create_invite(
         }
     }
     let raw = random_token();
+    let mut tx = crate::db::begin(&app.db).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO invites (token_hash, created_by, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
     )
@@ -80,9 +81,15 @@ pub async fn create_invite(
     .bind(role)
     .bind(ts(now))
     .bind(ts(now + INVITE_TTL))
-    .fetch_all(&app.db)
-    .await
-    .and_then(returned)?;
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(m) = by
+        && role == "admin"
+    {
+        let what = super::moderation::action::INVITE_ADMIN;
+        super::moderation::record(&mut tx, now, m, what, Default::default(), "").await?;
+    }
+    tx.commit().await?;
     let inv = sqlx::query_as(concat!(
         "SELECT ",
         invite_cols!(),
@@ -100,6 +107,36 @@ pub async fn open_invites(app: &App, m: &Member, now: DateTime<Utc>) -> Result<V
     .fetch_all(&app.db)
     .await?;
     Ok(all.into_iter().filter(|i| i.is_open(now)).collect())
+}
+
+/// Open invites that make admins and somebody else made, with the maker's
+/// name, for admins to see. None for one made on the command line.
+pub async fn others_admin_invites(
+    app: &App,
+    admin: &Member,
+    now: DateTime<Utc>,
+) -> Result<Vec<(Invite, Option<String>)>> {
+    if !admin.is_admin() {
+        return forbidden("Only admins can do that.");
+    }
+    let all: Vec<Invite> = sqlx::query_as(concat!(
+        "SELECT ",
+        invite_cols!(),
+        " FROM invites WHERE role = 'admin' AND created_by IS NOT ?",
+        " AND used_by IS NULL AND revoked_at IS NULL ORDER BY id DESC"
+    ))
+    .bind(admin.id)
+    .fetch_all(&app.db)
+    .await?;
+    let mut out = Vec::new();
+    for i in all.into_iter().filter(|i| i.is_open(now)) {
+        let by = match i.created_by {
+            Some(id) => Some(members::get(app, id).await?.display_name),
+            None => None,
+        };
+        out.push((i, by));
+    }
+    Ok(out)
 }
 
 pub async fn revoke_invite(app: &App, me: &Member, id: i64, now: DateTime<Utc>) -> Result<()> {
@@ -375,6 +412,21 @@ pub struct NewSession {
     pub joined: bool,
 }
 
+/// Whose account a sign-in link opens, without spending it. None if it's no
+/// good (any more).
+pub async fn link_is_for(app: &App, raw: &str, now: DateTime<Utc>) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(m.display_name, l.display_name) FROM login_tokens l
+         LEFT JOIN members m ON m.id = l.member_id
+         WHERE l.token_hash = ? AND l.purpose IN ('login', 'join')
+           AND l.used_at IS NULL AND l.expires_at > ?",
+    )
+    .bind(sha256_hex(raw))
+    .bind(ts(now))
+    .fetch_optional(&app.db)
+    .await?)
+}
+
 /// Spends a sign-in link: opens a session, creating the member first if the
 /// link came from an invite.
 pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSession> {
@@ -497,6 +549,9 @@ pub struct SessionState {
     pub me: Member,
     /// The member behind an admin account in use (see `alter_egos`).
     pub behind: Option<Member>,
+    /// Whether it was given another SESSION_TTL just now, so that the browser
+    /// has to keep its cookie for longer too.
+    pub renewed: bool,
 }
 
 impl SessionState {
@@ -543,7 +598,8 @@ pub async fn session_state(
         return Ok(None);
     }
     // At most one write an hour per session.
-    if now - parse_ts(&seen) >= Duration::hours(1) {
+    let renewed = now - parse_ts(&seen) >= Duration::hours(1);
+    if renewed {
         sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?")
             .bind(ts(now))
             .bind(ts(now + SESSION_TTL))
@@ -555,6 +611,7 @@ pub async fn session_state(
         return Ok(Some(SessionState {
             me: m,
             behind: None,
+            renewed,
         }));
     };
     let until = acting_until.as_deref().map(parse_ts).unwrap_or(now);
@@ -564,6 +621,7 @@ pub async fn session_state(
         return Ok(Some(SessionState {
             me: m,
             behind: None,
+            renewed,
         }));
     }
     // At most one write every five minutes.
@@ -578,6 +636,7 @@ pub async fn session_state(
     Ok(Some(SessionState {
         me: ego,
         behind: Some(m),
+        renewed,
     }))
 }
 
@@ -649,9 +708,8 @@ pub async fn request_email_change(
     if email.eq_ignore_ascii_case(&text::composed(&me.email)) {
         return invalid("That's already your address.");
     }
-    if members::by_email(app, &email).await?.is_some() {
-        return invalid("That address belongs to another member.");
-    }
+    // Not said to the one who asks: who has which address is for admins only.
+    let taken = members::by_email(app, &email).await?;
     let raw = random_token();
     let added = sqlx::query(
         "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at)
@@ -690,6 +748,24 @@ pub async fn request_email_change(
     };
     if let Err(e) = app.send_mail(notice).await {
         tracing::warn!("couldn't tell a member about an address change: {e:#}");
+    }
+    if let Some(owner) = taken {
+        // Also one who has left: whoever asked may be the same person.
+        let lang = owner.lang(s.language);
+        let mail = Email {
+            to: owner.email.clone(),
+            subject: trf(lang, "Your address on {}", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nSomeone with an account on {} asked to use this address for it. It's the address of your account there already, and an address can have only one, so nothing changed.\n\nIf it was you, choose another address. If it wasn't, you don't need to do anything.\n",
+                &[&owner.display_name, &s.instance_name],
+            ),
+            ..Default::default()
+        };
+        if let Err(e) = app.send_mail(mail).await {
+            tracing::warn!("couldn't tell a member about their address: {e:#}");
+        }
+        return Ok(());
     }
     let url = app.cfg.url(&format!("/email/{raw}"));
     app.send_mail(Email {

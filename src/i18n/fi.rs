@@ -509,10 +509,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Osoite kuuluu jo täkäläiselle jäsenelle. Kirjaudu sisään.",
     ),
     (
-        "That address belongs to another member.",
-        "Osoite kuuluu toiselle jäsenelle.",
-    ),
-    (
         "That address belongs to another member now.",
         "Osoite kuuluu nyt toiselle jäsenelle.",
     ),
@@ -1787,4 +1783,19 @@ pub static TABLE: &[(&str, &str)] = &[
         "That post was withdrawn just now. Its text is in your drafts.",
         "Viesti peruttiin juuri. Sen teksti on luonnoksissasi.",
     ),
+    ("Sign in as {}", "Kirjaudu nimellä {}"),
+    ("Your address on {}", "Osoitteesi foorumilla {}"),
+    (
+        "Hello {},\n\nSomeone with an account on {} asked to use this address for it. It's the address of your account there already, and an address can have only one, so nothing changed.\n\nIf it was you, choose another address. If it wasn't, you don't need to do anything.\n",
+        "Hei {},\n\nJoku, jolla on tunnus foorumilla {}, pyysi saada käyttää tätä osoitetta. Se on jo sinun tunnuksesi osoite, ja osoite voi kuulua vain yhdelle tunnukselle, joten mikään ei muuttunut.\n\nJos se olit sinä, valitse toinen osoite. Jos et ollut, sinun ei tarvitse tehdä mitään.\n",
+    ),
+    (
+        "Made an invite for a new admin",
+        "Loi kutsun uudelle ylläpitäjälle",
+    ),
+    (
+        "Other open invites that make admins",
+        "Muiden avoimet kutsut, joilla tulee ylläpitäjäksi",
+    ),
+    ("Made on the server", "Luotu palvelimella"),
 ];

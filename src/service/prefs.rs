@@ -1,7 +1,7 @@
 //! Per-thread preferences: mute or follow.
 
 use super::members::Member;
-use super::{App, Result, invalid};
+use super::{App, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -42,7 +42,7 @@ pub async fn get(app: &App, me: &Member, thread_id: i64) -> Result<Mode> {
 pub async fn set(app: &App, me: &Member, thread_id: i64, mode: Mode) -> Result<()> {
     let t = super::posts::get_thread(app, thread_id).await?;
     if !t.visible_to(me) {
-        return invalid("That thread isn't there.");
+        return Err(super::AppError::NotFound);
     }
     let mut tx = crate::db::begin(&app.db).await?;
     // An explicit choice for this thread: automatic following leaves it be.

@@ -346,10 +346,24 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
     let admin = h.admin().await;
     let anna = h.join(Some(&admin), "Anna", "member").await;
     h.mail.take();
-    let err = auth::request_email_change(&h.app, &anna, &admin.email, h.now())
+    // Whose an address is isn't told to whoever asks, but to its owner.
+    auth::request_email_change(&h.app, &anna, &admin.email, h.now())
         .await
-        .unwrap_err();
-    assert!(matches!(err, AppError::Invalid(_)));
+        .unwrap();
+    let mail = h.mail.take();
+    assert_eq!((mail[0].to.as_str(), mail.len()), ("anna@example.org", 2));
+    assert_eq!(mail[1].to, admin.email);
+    assert!(mail[1].text.contains("nothing changed"));
+    assert!(!mail[1].text.contains("/email/") && !mail[1].text.contains("Anna"));
+    // The address of someone who has left can't be used either, and only the
+    // email says so.
+    let left = h.join(Some(&admin), "Left", "member").await;
+    members::leave(&h.app, &left, false).await.unwrap();
+    h.mail.take();
+    auth::request_email_change(&h.app, &anna, &left.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take()[1].to, left.email);
     auth::request_email_change(&h.app, &anna, "anna.new@example.org", h.now())
         .await
         .unwrap();

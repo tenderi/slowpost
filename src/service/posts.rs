@@ -239,11 +239,15 @@ async fn deliver_if_instant(
 /// Edits this soon after delivery fix typos; they aren't marked as edits.
 pub const EDIT_GRACE: Duration = Duration::minutes(5);
 
+/// Someone else's post nobody has seen yet is no post at all to `me`: even
+/// that it exists tells that somebody is writing.
 fn own_post(p: &Post, me: &Member) -> Result<()> {
     if p.author_id == me.id {
         Ok(())
-    } else {
+    } else if matches!(p.status.as_str(), "delivered" | "deleted") {
         forbidden("That's someone else's post.")
+    } else {
+        Err(AppError::NotFound)
     }
 }
 
@@ -688,8 +692,8 @@ pub async fn discard_draft(app: &App, me: &Member, post_id: i64) -> Result<Optio
 /// in the thread; the text and images are gone.
 pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
     let p = get_post(app, post_id).await?;
-    if p.author_id != me.id && !me.is_admin() {
-        return forbidden("That's someone else's post.");
+    if !me.is_admin() || matches!(p.status.as_str(), "draft" | "waiting") {
+        own_post(&p, me)?;
     }
     match p.status.as_str() {
         "delivered" => {}

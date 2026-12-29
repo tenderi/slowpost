@@ -1301,7 +1301,8 @@ pub async fn my_queue(app: &App, me: &Member) -> Result<Vec<Queued>> {
 
 pub async fn queue_counts(app: &App, me: &Member) -> Result<(i64, i64)> {
     Ok(sqlx::query_as(
-        "SELECT COALESCE(SUM(status = 'draft'), 0), COALESCE(SUM(status = 'waiting'), 0) FROM posts WHERE author_id = ?",
+        "SELECT COALESCE(SUM(status = 'draft'), 0), COALESCE(SUM(status = 'waiting'), 0)
+         FROM posts WHERE author_id = ? AND status IN ('draft', 'waiting')",
     )
     .bind(me.id)
     .fetch_one(&app.db)
@@ -1318,16 +1319,21 @@ pub struct Overview {
 
 pub async fn overview(app: &App, me: &Member) -> Result<Overview> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT t.board_id, count(DISTINCT t.id)
+        // The thread's newest seq rules most threads out without a look at
+        // their posts, of which there may be very many.
+        "SELECT t.board_id, count(*)
          FROM threads t
          LEFT JOIN read_marks rm ON rm.thread_id = t.id AND rm.member_id = ?
-         JOIN posts p ON p.thread_id = t.id AND p.status = 'delivered'
-                     AND p.seq > COALESCE(rm.last_read_seq, ?) AND p.author_id != ?
-         WHERE NOT EXISTS (SELECT 1 FROM thread_prefs tp
+         WHERE t.last_seq > COALESCE(rm.last_read_seq, ?)
+           AND EXISTS (SELECT 1 FROM posts p
+                       WHERE p.thread_id = t.id AND p.status = 'delivered'
+                         AND p.seq > COALESCE(rm.last_read_seq, ?) AND p.author_id != ?)
+           AND NOT EXISTS (SELECT 1 FROM thread_prefs tp
                            WHERE tp.thread_id = t.id AND tp.member_id = ? AND tp.mode = 'muted')
          GROUP BY t.board_id",
     )
     .bind(me.id)
+    .bind(me.joined_seq)
     .bind(me.joined_seq)
     .bind(me.id)
     .bind(me.id)

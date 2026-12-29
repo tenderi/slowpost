@@ -645,7 +645,7 @@ pub struct Flash {
 #[derive(Debug, Default)]
 pub struct MultiForm {
     pub fields: HashMap<String, String>,
-    pub file: Option<Vec<u8>>,
+    pub file: Option<axum::body::Bytes>,
 }
 
 impl MultiForm {
@@ -665,7 +665,7 @@ impl MultiForm {
                 // A named but empty file is a broken upload: keep it, so it
                 // fails validation instead of vanishing.
                 if !bytes.is_empty() || !file_name.is_empty() {
-                    f.file = Some(bytes.to_vec());
+                    f.file = Some(bytes);
                 }
             } else {
                 let text = field.text().await.map_err(bad)?;

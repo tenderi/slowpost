@@ -246,7 +246,7 @@ pub async fn store(
     app: &App,
     me: &Member,
     post_id: Option<i64>,
-    bytes: Vec<u8>,
+    bytes: impl AsRef<[u8]> + Send + 'static,
     kind: Kind,
     now: DateTime<Utc>,
 ) -> Result<Upload> {
@@ -264,7 +264,7 @@ pub async fn store(
         Kind::Post { full_quality: true } => s.max_full_quality_mb,
         _ => s.max_upload_mb,
     };
-    if bytes.len() as i64 > limit_mb * 1024 * 1024 {
+    if bytes.as_ref().len() as i64 > limit_mb * 1024 * 1024 {
         return invalid(format!("That file is over the {limit_mb} MB limit."));
     }
     let processed = {
@@ -272,7 +272,7 @@ pub async fn store(
         let permit = permits.acquire_owned().await.map_err(anyhow::Error::from)?;
         // The permit goes along: the work goes on after its sender has left,
         // and the next image must wait for it all the same.
-        let work = move || (process(&bytes, kind), permit).0;
+        let work = move || (process(bytes.as_ref(), kind), permit).0;
         tokio::task::spawn_blocking(work)
             .await
             .map_err(anyhow::Error::from)?
@@ -402,18 +402,23 @@ pub async fn only_in(app: &App, post_id: i64) -> Result<Vec<Upload>> {
     Ok(going)
 }
 
-/// The file to send: (bytes, mime).
-pub async fn read(app: &App, u: &Upload, thumb: bool) -> Result<(Vec<u8>, String)> {
+/// The file to send, open, with its length and type. It is read as it is
+/// sent: an original can be large, and a slow reader takes minutes.
+pub async fn open(app: &App, u: &Upload, thumb: bool) -> Result<(tokio::fs::File, u64, String)> {
     let (rel, mime) = if thumb {
         (&u.thumb_path, &u.thumb_mime)
     } else {
         (&u.path, &u.mime)
     };
-    let bytes = tokio::fs::read(abs(app, rel)).await.map_err(|e| {
+    let missing = |e: std::io::Error| {
         tracing::error!("upload {} is missing on disk: {e}", u.id);
         AppError::NotFound
-    })?;
-    Ok((bytes, mime.clone()))
+    };
+    let file = tokio::fs::File::open(abs(app, rel))
+        .await
+        .map_err(missing)?;
+    let len = file.metadata().await.map_err(missing)?.len();
+    Ok((file, len, mime.clone()))
 }
 
 async fn remove_files(app: &App, u: &Upload) {

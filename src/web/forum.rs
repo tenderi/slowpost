@@ -2244,10 +2244,11 @@ async fn serve_upload(
     if !uploads::can_view(app, me, &u).await? {
         return Err(WebError(AppError::NotFound));
     }
-    let (bytes, mime) = uploads::read(app, &u, thumb).await?;
+    let (file, len, mime) = uploads::open(app, &u, thumb).await?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),
+            (header::CONTENT_LENGTH, len.to_string()),
             // An upload never changes; only signed-in browsers have it.
             (
                 header::CACHE_CONTROL,
@@ -2255,7 +2256,7 @@ async fn serve_upload(
             ),
             (header::CONTENT_DISPOSITION, "inline".to_string()),
         ],
-        bytes,
+        axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024)),
     )
         .into_response())
 }

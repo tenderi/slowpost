@@ -29,15 +29,34 @@ pub struct TitleHit {
     pub board_name: String,
 }
 
+/// The words to look for, each once.
+fn terms(q: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for t in q.split(|c: char| !c.is_alphanumeric()) {
+        let t = t.to_lowercase();
+        if !t.is_empty() && !terms.contains(&t) {
+            terms.push(t);
+        }
+        if terms.len() == 12 {
+            break;
+        }
+    }
+    terms
+}
+
+/// Whether a term finds words that only begin with it. A single letter
+/// begins so many that looking them all up takes seconds in a big forum.
+fn is_prefix(term: &str) -> bool {
+    term.chars().nth(1).is_some()
+}
+
 /// Turns what someone typed into a safe FTS5 query: every word must appear,
-/// and each matches as a prefix ("kahv" finds "kahvi"). Returns None when
-/// nothing searchable is left.
+/// and each matches as a prefix ("kahv" finds "kahvi"), except a single
+/// letter. Returns None when nothing searchable is left.
 pub fn fts_query(q: &str) -> Option<String> {
-    let terms: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .take(12)
-        .map(|t| format!("\"{}\"*", t.to_lowercase()))
+    let terms: Vec<String> = terms(q)
+        .iter()
+        .map(|t| format!("\"{t}\"{}", if is_prefix(t) { "*" } else { "" }))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
 }
@@ -45,17 +64,15 @@ pub fn fts_query(q: &str) -> Option<String> {
 /// A snippet of a post with spoilers, from the text outside them: around the
 /// first matching word, or the beginning when the match is in a spoiler.
 fn visible_snippet(text: &str, q: &str) -> String {
-    let terms: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .take(12)
-        .map(str::to_lowercase)
-        .collect();
+    let terms = terms(q);
     let words: Vec<&str> = text.split_whitespace().collect();
     let matches = |w: &str| {
         let w = w.to_lowercase();
-        w.split(|c: char| !c.is_alphanumeric())
-            .any(|part| terms.iter().any(|t| part.starts_with(t.as_str())))
+        w.split(|c: char| !c.is_alphanumeric()).any(|part| {
+            terms
+                .iter()
+                .any(|t| part == t || is_prefix(t) && part.starts_with(t.as_str()))
+        })
     };
     let first = words.iter().position(|w| matches(w)).unwrap_or(0);
     let from = first.saturating_sub(10);
@@ -230,8 +247,14 @@ mod tests {
         );
         assert_eq!(
             fts_query("\"x\" OR y*").as_deref(),
-            Some("\"x\"* \"or\"* \"y\"*")
+            Some("\"x\" \"or\"* \"y\"")
         );
+        assert_eq!(
+            fts_query("tee Tee, k k ö TEE").as_deref(),
+            Some("\"tee\"* \"k\" \"ö\"")
+        );
+        let many = ('a'..='z').map(String::from).collect::<Vec<_>>().join(" ");
+        assert_eq!(terms(&many).len(), 12);
         assert_eq!(fts_query("  -- ' "), None);
     }
 

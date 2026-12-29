@@ -289,11 +289,15 @@ where
         }
     }
     if added {
-        sqlx::query("UPDATE posts SET body_md = ? WHERE id = ?")
-            .bind(&text)
-            .bind(p.id)
-            .execute(&app.db)
-            .await?;
+        // Unless it was edited or deleted while the images were worked on.
+        sqlx::query(
+            "UPDATE posts SET body_md = ? WHERE id = ? AND body_md = ? AND status != 'deleted'",
+        )
+        .bind(&text)
+        .bind(p.id)
+        .bind(&p.body_md)
+        .execute(&app.db)
+        .await?;
     }
     Ok((posts::get_post(app, p.id).await?, eta))
 }

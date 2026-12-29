@@ -2167,8 +2167,11 @@ async fn withdraw(
     Path(id): Path<i64>,
     Query(r): Query<Round>,
 ) -> WebResult {
+    // The text may join a draft that a page is saving or sending just now.
+    let mut pages = app.pages.lock().await;
     let d = posts::withdraw(&app, &me, id).await?;
-    app.pages.lock().await.forget(d.id);
+    pages.forget(d.id);
+    drop(pages);
     Ok(go(
         &with_v(&format!("/p/{}/edit", d.id), r.get()),
         Some("Withdrawn. It's a draft again; nobody saw it."),

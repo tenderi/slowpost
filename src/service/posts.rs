@@ -517,6 +517,10 @@ pub async fn edit(
         .fetch_optional(&mut *tx)
         .await?;
     match (p.status.as_str(), status.as_deref().unwrap_or("deleted")) {
+        // Withdrawn into the draft that its author has in the thread.
+        ("waiting", "deleted") => {
+            return invalid("That post was withdrawn just now. Its text is in your drafts.");
+        }
         (_, "deleted") => return invalid("That post was deleted."),
         ("draft", "waiting" | "delivered") => return invalid("That post was sent already."),
         _ => {}
@@ -553,7 +557,11 @@ pub async fn edit(
     if p.status != "draft" {
         uploads::taken_out(app, post_id, &p.body_md, &body).await?;
     }
-    get_post(app, post_id).await
+    match get_post(app, post_id).await {
+        // Withdrawn into another draft since, with the text saved here.
+        Err(AppError::NotFound) => Ok(Post { body_md: body, ..p }),
+        saved => saved,
+    }
 }
 
 /// Waiting → draft. If the member already has a reply draft in the thread,
@@ -691,10 +699,16 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
     let ups = uploads::only_in(app, p.id).await?;
     let mut tx = crate::db::begin(&app.db).await?;
     uploads::delete_rows(&mut tx, &ups).await?;
-    sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")
-        .bind(p.id)
-        .execute(&mut *tx)
-        .await?;
+    let gone = sqlx::query(
+        "UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ? AND status = 'delivered'",
+    )
+    .bind(p.id)
+    .execute(&mut *tx)
+    .await?;
+    if gone.rows_affected() == 0 {
+        // Somebody else was first, and it's in the log if it should be.
+        return Ok(());
+    }
     if p.author_id != me.id {
         let target = moderation::Target {
             member: Some(p.author_id),
@@ -768,11 +782,12 @@ pub(super) async fn erase_rows_of(
 
 // ---------------------------------------------------------------- delivery
 
-async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Result<()> {
+/// Delivers the posts that are still waiting, and returns how many were.
+async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Result<usize> {
     let mut tx = crate::db::begin(&app.db).await?;
-    deliver_in(&mut tx, ids, now).await?;
+    let delivered = deliver_in(&mut tx, ids, now).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(delivered)
 }
 
 /// The same, as a part of the caller's transaction.
@@ -780,7 +795,8 @@ async fn deliver_in(
     conn: &mut sqlx::SqliteConnection,
     ids: &[(i64, i64)],
     now: DateTime<Utc>,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut delivered = 0;
     let mut seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
         .fetch_one(&mut *conn)
         .await?;
@@ -798,6 +814,7 @@ async fn deliver_in(
             seq -= 1;
             continue;
         }
+        delivered += 1;
         sqlx::query("UPDATE threads SET last_delivered_at = ?, last_seq = ? WHERE id = ?")
             .bind(ts(now))
             .bind(seq)
@@ -805,7 +822,7 @@ async fn deliver_in(
             .execute(&mut *conn)
             .await?;
     }
-    Ok(())
+    Ok(delivered)
 }
 
 /// Delivers every waiting post whose slot has come. Safe to run at any time
@@ -885,8 +902,15 @@ pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc
             .execute(&mut *tx)
             .await?;
     }
-    deliver_in(&mut tx, &[(p.id, p.thread_id)], now).await?;
+    let delivered = deliver_in(&mut tx, &[(p.id, p.thread_id)], now).await?;
     tx.commit().await?;
+    if delivered == 0
+        && !get_post(app, p.id)
+            .await
+            .is_ok_and(|p| p.status == "delivered")
+    {
+        return invalid("That post was withdrawn just now. Its text is in your drafts.");
+    }
     Ok(())
 }
 

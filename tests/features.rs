@@ -1507,6 +1507,25 @@ async fn search_keeps_finnish_letters_apart() {
     assert_eq!(titles("sää").await, ["Sää"]);
     assert_eq!(titles("SÄÄ").await, ["Sää"], "capitals still match");
     assert_eq!(titles("saa").await, ["Lupa"]);
+
+    // In titles too, in either case, and with the words in any order.
+    for title in ["Öljylämmitys ja äiti", "Tee ja kahvi"] {
+        posts::new_thread(&h.app, &admin, board.id, title, "x", true, h.now())
+            .await
+            .unwrap();
+    }
+    h.deliver().await;
+    for (q, found) in [
+        ("öljy", 1),
+        ("ÖLJY", 1),
+        ("Äiti", 1),
+        ("lämmitys", 1),
+        ("kahvi tee", 1),
+        ("aiti", 0),
+    ] {
+        let hits = search::titles(&h.app, q, Default::default()).await.unwrap();
+        assert_eq!(hits.len(), found, "{q}");
+    }
 }
 
 // ---------------------------------------------------------------- personal hold

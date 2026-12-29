@@ -21,7 +21,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
 
 - Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
-- The draft is saved at least every ten seconds while you type, not only when you pause, and also when you leave the page. Where nothing saves by itself (editing a sent post, a thread note, the profile), the browser asks before unsaved text is lost.
+- The draft is saved at least every ten seconds while you type, not only when you pause, and also when you follow a link. The browser asks before you leave a page with text that isn't saved yet, also where nothing saves by itself (editing a sent post, a thread note, the profile).
+- Images that their post doesn't show are deleted once a day, instead of only when the post is sent. An image added in the last day is kept, since someone may still be writing the text around it, but only its owner can open it. An image taken out of a sent post is still deleted at once.
 
 ### Fixed
 

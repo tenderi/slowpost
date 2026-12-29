@@ -213,8 +213,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Images", "Kuvat"),
     ("Images take {} in all.", "Kuvat vievät yhteensä {}."),
     (
-        "Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post.",
-        "Viestin tekstistä poistetut kuvat poistetaan, kun viesti lähetetään tai tallennetaan. Tämä tarkistaa myös kaikki vanhemmat viestit.",
+        "Images that their post doesn't show are deleted once a day. This does it now. Those added in the last 24 hours are left alone, since someone may still be writing the text around them.",
+        "Kuvat, joita niiden viesti ei näytä, poistetaan kerran päivässä. Tämä tekee sen heti. Viimeisen vuorokauden aikana lisätyt jätetään rauhaan, koska joku voi vielä kirjoittaa tekstiä niiden ympärille.",
     ),
     ("in {}", "alueella {}"),
     ("in 1 thread", "1 ketjussa"),

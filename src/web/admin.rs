@@ -496,14 +496,14 @@ async fn data_page(
         p { a.button href="/admin/export" download { (t("Download the whole forum")) } }
         p.small.muted { (t("Drafts and waiting posts are private to their authors and are not included. For a full backup, use the backups described in the deployment guide.")) }
         h2 { (t("Tidy up images")) }
-        p { (t("Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post.")) }
+        p { (t("Images that their post doesn't show are deleted once a day. This does it now. Those added in the last 24 hours are left alone, since someone may still be writing the text around them.")) }
         form method="post" action="/admin/data/prune" { button type="submit" { (t("Delete unused images")) } }
     };
     Ok(cx.page(t("Admin: data"), "admin", &flash, body))
 }
 
 async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
-    let n = crate::service::uploads::prune(&app, None).await?;
+    let n = crate::service::uploads::prune(&app).await?;
     let msg = match n {
         0 => t("No unused images.").to_string(),
         1 => t("Deleted 1 unused image.").to_string(),

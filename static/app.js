@@ -107,9 +107,13 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     late = undefined;
     if (saving) return saving.then(save);
     if (!auto || !dirty || conflict || leaving) return Promise.resolve();
-    saving = send({ signal: AbortSignal.timeout(10000) }).finally(() => { saving = null; });
-    return saving;
+    return track(send({ signal: AbortSignal.timeout(10000) }));
   };
+  function track(sent) {
+    const all = Promise.all([saving, sent]).finally(() => { if (saving === all) saving = null; });
+    saving = all;
+    return all;
+  }
   function later(ms) {
     clearTimeout(soon);
     soon = setTimeout(save, ms);
@@ -126,14 +130,38 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
     late ??= setTimeout(save, 10000);
   };
 
-  // Leaving the page saves what isn't saved yet; where that can't be, the
-  // browser asks first. A request that outlives its page holds 64 KB at most.
+  const unsaved = () => !leaving && (dirty || saving || uploads.size > 0);
+  // A link or another form on the page: save first, then go on. If that
+  // didn't work, or takes long, the browser asks (below).
+  let passing = false;
+  const saveFirst = (e, go) => {
+    if (passing || e.defaultPrevented || !auto || !unsaved()) return;
+    e.preventDefault();
+    Promise.race([save(), new Promise((r) => { setTimeout(r, 3000); })]).then(() => {
+      passing = true;
+      go();
+      passing = false;
+    });
+  };
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest?.("a[href]");
+    if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if ((a.target && a.target !== "_self") || a.hasAttribute("download")) return;
+    if (a.hash && a.href.split("#")[0] === location.href.split("#")[0]) return; // on this page
+    saveFirst(e, () => location.assign(a.href));
+  });
+  document.addEventListener("submit", (e) => {
+    if (e.target !== form) saveFirst(e, () => e.target.requestSubmit(e.submitter));
+  });
+  // Any other way: the browser asks, because only an answer from the server
+  // tells that the text is stored. It's sent all the same. A request that
+  // outlives its page holds 64 KB at most, line breaks as two characters.
   let watching = false;
   function leave(e) {
-    if (leaving || !(dirty || saving || uploads.size)) return;
-    const fits = new Blob([body.value]).size < 60000;
-    if (auto && fits && !failing && !conflict && !uploads.size) send({ keepalive: true });
-    else e.preventDefault();
+    if (!unsaved()) return;
+    e.preventDefault();
+    const fits = new Blob([text().replace(/\n/g, "\r\n")]).size < 60000;
+    if (auto && dirty && fits && !conflict) track(send({ keepalive: true }));
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
 
@@ -456,6 +484,14 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
     return el && el !== document.body && !typing(el) ? el : null;
   };
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  // As a click, so that unsaved writing is saved on the way.
+  const visit = (to) => {
+    const a = document.createElement("a");
+    a.href = to;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
   let pendingG = false;
   const dialog = document.getElementById("shortcuts");
 
@@ -465,7 +501,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
     if (pendingG) {
       pendingG = false;
       const to = { n: "/", b: "/boards", y: "/mine", m: "/members" }[e.key];
-      if (to) { e.preventDefault(); location.href = to; }
+      if (to) { e.preventDefault(); visit(to); }
       return;
     }
     // Use the resulting character. On Finnish keyboards / requires Shift.
@@ -484,7 +520,7 @@ document.querySelectorAll("input[data-select-on-focus]").forEach((i) => {
         if (e.key === "Enter" && focused()?.matches("a[href], button, summary")) break;
         const el = selected();
         const a = el?.querySelector("a[data-nav-open]");
-        if (a) { e.preventDefault(); location.href = a.href; }
+        if (a) { e.preventDefault(); a.click(); }
         break;
       }
       case "r": {

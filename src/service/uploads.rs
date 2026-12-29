@@ -311,11 +311,16 @@ pub async fn can_view(app: &App, me: &Member, u: &Upload) -> Result<bool> {
         return Ok(true);
     }
     if let Some(pid) = u.post_id {
-        let status: Option<String> = sqlx::query_scalar("SELECT status FROM posts WHERE id = ?")
-            .bind(pid)
-            .fetch_optional(&app.db)
-            .await?;
-        return Ok(status.as_deref() == Some("delivered"));
+        // A post's unsaved or removed images are nobody else's to see, and
+        // their numbers are easy to guess.
+        let body: Option<String> =
+            sqlx::query_scalar("SELECT body_md FROM posts WHERE id = ? AND status = 'delivered'")
+                .bind(pid)
+                .fetch_optional(&app.db)
+                .await?;
+        return Ok(
+            body.is_some_and(|b| crate::domain::markdown::referenced_uploads(&b).contains(&u.id))
+        );
     }
     let avatar: Option<i64> =
         sqlx::query_scalar("SELECT id FROM members WHERE avatar_upload_id = ?")
@@ -364,26 +369,48 @@ pub async fn delete(app: &App, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the images of a post (or, with None, of every sent post) that its
-/// text no longer shows. Drafts are left alone: their text is still moving.
-/// So is, in a sweep over every post, an image added in the last day: it may
-/// belong to an edit that isn't saved yet.
-pub async fn prune(app: &App, post_id: Option<i64>) -> Result<usize> {
-    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT u.id, p.id, p.body_md FROM uploads u JOIN posts p ON p.id = u.post_id
-         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND (p.id = ?1 OR (?1 IS NULL AND u.created_at < ?2))",
+/// Deletes the images that an edit took out of a post.
+pub async fn taken_out(app: &App, post_id: i64, before: &str, after: &str) -> Result<()> {
+    use crate::domain::markdown::referenced_uploads;
+    let left = referenced_uploads(after);
+    for id in referenced_uploads(before) {
+        if !left.contains(&id) && get(app, id).await.is_ok_and(|u| u.post_id == Some(post_id)) {
+            delete(app, id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes images that their post doesn't show, except in drafts. One added
+/// in the last day is left alone: the text it is meant for may still be open
+/// on somebody's page. Until then `can_view` hides it.
+pub async fn prune(app: &App) -> Result<usize> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT u.id, p.body_md FROM uploads u JOIN posts p ON p.id = u.post_id
+         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND u.created_at < ?",
     )
-    .bind(post_id)
     .bind(ts(app.now() - chrono::Duration::days(1)))
     .fetch_all(&app.db)
     .await?;
     let mut n = 0;
-    for (upload_id, _, body) in rows {
+    for (upload_id, body) in rows {
         if !crate::domain::markdown::referenced_uploads(&body).contains(&upload_id) {
             delete(app, upload_id).await?;
             n += 1;
         }
     }
+    Ok(n)
+}
+
+/// `prune`, once a day.
+pub async fn prune_if_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
+    const KEY: &str = "images_pruned";
+    let last = settings::get_state(app, KEY).await?;
+    if last.is_some_and(|l| crate::db::parse_ts(&l) + chrono::Duration::days(1) > now) {
+        return Ok(0);
+    }
+    let n = prune(app).await?;
+    settings::set_state(app, KEY, &ts(now)).await?;
     Ok(n)
 }
 

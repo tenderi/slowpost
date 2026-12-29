@@ -1379,14 +1379,17 @@ fn outdated(pages: &Pages, f: &MultiForm, stored: Option<(&Post, Option<&str>)>)
     let Some(was) = f.fields.get("was") else {
         return false;
     };
-    if *was == writing::version(stored.map(|(p, title)| (title, p.body_md.as_str()))) {
-        return false;
-    }
-    match stored {
-        Some((p, title)) => !same_text(f, title, &p.body_md) && !pages.is_last(f.get("page"), p.id),
-        // The draft is gone. If this page sent it, what comes now was
-        // written after that.
-        None => pages.post_of(f.get("page")).is_none(),
+    let page = f.get("page");
+    match (stored, pages.post_of(page)) {
+        (Some((p, title)), _) => {
+            *was != writing::version(Some((title, &p.body_md)))
+                && !same_text(f, title, &p.body_md)
+                && !pages.is_last(page, p.id)
+        }
+        // This page's draft is gone. If the page wrote in it last, it also
+        // sent it, and what comes now was written after that.
+        (None, Some(gone)) => !pages.is_last(page, gone),
+        (None, None) => *was != writing::version(None),
     }
 }
 
@@ -1430,7 +1433,12 @@ fn image_answer(r: Result<String, AppError>, saved: [(&str, String); 2]) -> WebR
 /// The writing page when the text was changed somewhere else after it was
 /// opened. What was written here stays in the box, with what is stored below
 /// it; the next press of a button is made knowing both.
-fn both_texts(cx: &Ctx, heading: &str, c: Composer<'_>, stored: Option<&str>) -> Response {
+fn both_texts(
+    cx: &Ctx,
+    heading: &str,
+    c: Composer<'_>,
+    stored: Option<(Option<&str>, &str)>,
+) -> Response {
     let why = match (stored, c.status) {
         (None, _) => {
             "The draft on this page was sent or discarded after you opened it, so nothing was saved. If you still want the text below, send or save it again."
@@ -1449,9 +1457,12 @@ fn both_texts(cx: &Ctx, heading: &str, c: Composer<'_>, stored: Option<&str>) ->
     let body = html! {
         h1 { (heading) }
         (layout::composer(&c))
-        @if let Some(stored) = stored {
+        @if let Some((title, stored)) = stored {
             section.stored-text {
                 h2 { (t("The version that is saved now")) }
+                @if let Some(title) = title {
+                    input type="text" readonly value=(title) lang=(i18n::content().code()) aria-label=(t("Title"));
+                }
                 textarea readonly rows="14" lang=(i18n::content().code()) aria-label=(t("The version that is saved now")) { (stored) }
             }
         }
@@ -1775,7 +1786,7 @@ async fn reply(
         return Ok(if a.quiet() {
             not_saved()
         } else {
-            let stored = stored.as_ref().map(|p| p.body_md.as_str());
+            let stored = stored.as_ref().map(|p| (None, p.body_md.as_str()));
             both_texts(&cx, t("Reply"), given_back, stored)
         });
     }
@@ -2013,7 +2024,12 @@ async fn edit(
         return Ok(if a.quiet() {
             not_saved()
         } else {
-            both_texts(&cx, t("Edit post"), given_back, Some(&p.body_md))
+            both_texts(
+                &cx,
+                t("Edit post"),
+                given_back,
+                Some((stored_title, &p.body_md)),
+            )
         });
     }
     if a == Act::Attach {
@@ -2109,7 +2125,12 @@ async fn discard(
     Path(id): Path<i64>,
     Query(r): Query<Round>,
 ) -> WebResult {
-    Ok(match posts::discard_draft(&app, &me, id).await? {
+    let mut pages = app.pages.lock().await;
+    let left = posts::discard_draft(&app, &me, id).await?;
+    // Any page still open with it now has to ask before it starts another.
+    pages.forget(id);
+    drop(pages);
+    Ok(match left {
         Some(t) => go(
             &with_v(&format!("/t/{t}"), r.get()),
             Some("Draft discarded."),

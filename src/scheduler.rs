@@ -1,8 +1,8 @@
 //! The background loop inside the binary: delivers waiting posts when their
 //! slot comes, sends digests, reminds inviters of unused invites, and tidies
-//! expired links. No cron, no queue.
+//! expired links and unused images. No cron, no queue.
 
-use crate::service::{App, auth, digest, health, posts};
+use crate::service::{App, auth, digest, health, posts, uploads};
 use std::time::Duration;
 
 pub const TICK: Duration = Duration::from_secs(20);
@@ -34,6 +34,10 @@ async fn work(app: &App) -> anyhow::Result<()> {
         tracing::info!("sent {reminded} invite reminder(s)");
     }
     auth::cleanup(app, now).await?;
+    let pruned = uploads::prune_if_due(app, now).await?;
+    if pruned > 0 {
+        tracing::info!("deleted {pruned} unused image(s)");
+    }
     health::mark(app, now).await?;
     Ok(())
 }

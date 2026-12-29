@@ -368,8 +368,6 @@ pub async fn send_at(
         .bind(post_id)
         .execute(&app.db)
         .await?;
-    // Images uploaded and then taken out of the text go now.
-    uploads::prune(app, Some(post_id)).await?;
     if not_before.is_some() {
         super::prefs::auto_follow(app, me, p.thread_id).await?;
     } else {
@@ -492,7 +490,7 @@ pub async fn edit(
     }
     tx.commit().await?;
     if p.status != "draft" {
-        uploads::prune(app, Some(post_id)).await?;
+        uploads::taken_out(app, post_id, &p.body_md, &body).await?;
     }
     get_post(app, post_id).await
 }

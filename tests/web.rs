@@ -3523,6 +3523,106 @@ async fn a_page_whose_draft_is_gone_asks_before_it_starts_another() {
 }
 
 #[tokio::test]
+async fn a_page_that_saved_a_draft_is_not_the_one_that_sent_it() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let (page, reply) = (format!("/t/{}", d.thread), format!("/t/{}/reply", d.thread));
+        let laptop = d.open(&page).await;
+        d.press(&laptop, &reply, "autosave", "", "Half").await;
+        let desktop = d.open(&page).await;
+        d.press(&desktop, &reply, "send", "", "Half and the rest")
+            .await;
+        for action in ["autosave", "send"] {
+            let r = d.press(&laptop, &reply, action, "", "Half a").await;
+            assert_eq!(r.status, StatusCode::CONFLICT, "{action}");
+        }
+        assert_eq!((d.sent().await, d.draft().await.as_str()), (1, "(none)"));
+
+        // The same when the draft was discarded.
+        let laptop = d.open(&page).await;
+        d.press(&laptop, &reply, "autosave", "", "Another").await;
+        let id = posts::reply_draft(&d.h.app, &d.anna, d.thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        send(&d.h, form(&format!("/p/{id}/discard"), Some(&d.c), "")).await;
+        let r = d
+            .press(&laptop, &reply, "autosave", "", "Another one")
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        assert_eq!(d.draft().await, "(none)");
+    }
+}
+
+#[tokio::test]
+async fn both_versions_come_with_their_titles() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let new = format!("/b/{}/new", d.slug);
+        let open = d.open(&new).await;
+        let r = d.press(&open, &new, "draft", "Trip", "Pack").await;
+        let edit = r.location().split('?').next().unwrap().to_string();
+        let (old, newer) = (d.open(&edit).await, d.open(&edit).await);
+        d.press(&newer, &edit, "draft", "Trip to Tampere", "Pack")
+            .await;
+        let r = d.press(&old, &edit, "draft", "Trip", "Pack a tent").await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        assert!(r.body.contains("readonly value=\"Trip to Tampere\""));
+        assert!(r.body.contains("name=\"title\" value=\"Trip\""));
+    }
+}
+
+/// An image is stored before the text that shows it. Saving the same post on
+/// another page must not take it away, and nobody else sees it yet.
+#[tokio::test]
+async fn an_image_waits_for_its_text() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let page = format!("/t/{}", d.thread);
+        let open = d.open(&page).await;
+        d.press(&open, &format!("{page}/reply"), "send", "", "Look:")
+            .await;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM posts WHERE author_id = ?")
+            .bind(d.anna.id)
+            .fetch_one(&d.h.app.db)
+            .await
+            .unwrap();
+        let edit = format!("/p/{id}/edit");
+        let (first, second) = (d.open(&edit).await, d.open(&edit).await);
+        let fields = [
+            ("page", field(&first, "page")),
+            ("was", field(&first, "was")),
+            ("body", "Look:"),
+            ("action", "attach"),
+        ];
+        let r = send(&d.h, multipart(&edit, &d.c, &fields, Some(&jpeg(60, 40)))).await;
+        let image = r.body;
+        let path = image
+            .strip_prefix("![](")
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap();
+        d.press(&second, &edit, "save", "", "Look here:").await;
+        let other = sign_in(&d.h, &d.admin).await;
+        let status = async |c: &str| send(&d.h, get(path, Some(c))).await.status;
+        assert_eq!(status(&d.c).await, StatusCode::OK);
+        assert_eq!(status(&other).await, StatusCode::NOT_FOUND);
+
+        // Anna chooses the version with the image.
+        let text = format!("Look: {image}");
+        let r = d.press(&first, &edit, "save", "", &text).await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+        let r = d.press(&r.body, &edit, "save", "", &text).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER);
+        assert_eq!(status(&other).await, StatusCode::OK);
+        // Taken out of the post, it goes at once.
+        let open = d.open(&edit).await;
+        d.press(&open, &edit, "save", "", "Look:").await;
+        assert_eq!(status(&d.c).await, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn text_written_while_an_image_uploads_is_kept() {
     for layout in ["cards", "classic"] {
         let d = desk(layout).await;

@@ -177,6 +177,7 @@ form.compose details.later > summary { cursor: pointer; color: var(--muted); fon
 form.compose details.later[open] > summary { margin-bottom: 8px; }
 form.compose details.later input[type=datetime-local] { width: auto; display: block; margin-top: 4px; }
 .stored-text { margin-top: 28px; }
+.stored-text input { width: 100%; margin-bottom: 8px; }
 .saved.failed { color: var(--bad); font-weight: 600; }
 .title-row { align-items: flex-start; }
 form.segmented { display: inline-flex; border: var(--bw, 1px) solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 4px; }

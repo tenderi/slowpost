@@ -790,10 +790,19 @@ async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
     // Still a draft: nothing pruned yet.
     assert!(uploads::get(&h.app, drop.id).await.is_ok());
     posts::send(&h.app, &admin, p.id, h.now()).await.unwrap();
-    assert!(uploads::get(&h.app, drop.id).await.is_err());
-    assert!(uploads::get(&h.app, keep.id).await.is_ok());
+    // Sent. It may belong to text that is still open somewhere, so it stays
+    // for a day, but nobody else can open it.
     h.set(hel(2026, 12, 19, 18, 1));
     h.deliver().await;
+    let other = h.join(Some(&admin), "Pekka", "member").await;
+    let sees = async |u: &uploads::Upload| uploads::can_view(&h.app, &other, u).await.unwrap();
+    assert!(sees(&keep).await && !sees(&drop).await);
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    assert!(uploads::get(&h.app, drop.id).await.is_ok());
+    h.advance(chrono::Duration::hours(25));
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    assert!(uploads::get(&h.app, drop.id).await.is_err());
+    assert!(uploads::get(&h.app, keep.id).await.is_ok());
 
     let path = export::build(&h.app, &admin, export::Scope::Everything)
         .await

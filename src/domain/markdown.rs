@@ -232,6 +232,7 @@ fn transform<'a>(
     let mut in_def: Option<(Label, Vec<Event<'a>>)> = None;
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
+    let mut linked = false; // inside a link
     for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
         let out = match in_def.as_mut() {
             Some((_, events)) => events,
@@ -241,7 +242,7 @@ fn transform<'a>(
             match ev {
                 Event::End(TagEnd::Image) => {
                     let (dest, alt) = image.take().expect("inside an image");
-                    out.push(image_html(&dest, &alt, target));
+                    out.push(image_html(&dest, &alt, target, linked));
                 }
                 Event::Text(t) | Event::Code(t) => alt.push_str(&t),
                 _ => {}
@@ -263,6 +264,11 @@ fn transform<'a>(
         };
         if too_deep {
             continue;
+        }
+        match &ev {
+            Event::Start(Tag::Link { .. }) => linked = true,
+            Event::End(TagEnd::Link) => linked = false,
+            _ => {}
         }
         match ev {
             Event::Start(Tag::Image { dest_url, .. }) => {
@@ -366,22 +372,33 @@ fn transform<'a>(
     main
 }
 
-fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>) -> Event<'a> {
+/// An image that opens in full, except inside a link (`linked`): links
+/// can't nest, and that one is the writer's.
+fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>, linked: bool) -> Event<'a> {
     let alt_e = escape(alt);
     let html = match (upload_id(dest), target) {
-        (Some(id), Target::Web { .. }) => format!(
-            "<a class=\"img\" href=\"/uploads/{id}\"><img src=\"/uploads/{id}/thumb\" alt=\"{alt_e}\" loading=\"lazy\"></a>"
-        ),
+        (Some(id), Target::Web { .. }) => {
+            let img = format!("<img src=\"/uploads/{id}/thumb\" alt=\"{alt_e}\" loading=\"lazy\">");
+            if linked {
+                img
+            } else {
+                format!("<a class=\"img\" href=\"/uploads/{id}\">{img}</a>")
+            }
+        }
         (Some(id), Target::Email { base_url, .. }) => {
             let label = if alt.trim().is_empty() {
                 "image".to_string()
             } else {
                 alt_e
             };
-            format!(
-                "<a href=\"{}/uploads/{id}\">[{label}]</a>",
-                escape(base_url)
-            )
+            if linked {
+                format!("[{label}]")
+            } else {
+                format!(
+                    "<a href=\"{}/uploads/{id}\">[{label}]</a>",
+                    escape(base_url)
+                )
+            }
         }
         (None, _) => format!(
             "[image: {}]",
@@ -615,8 +632,14 @@ fn parsed_text(md: &str, names: &[String]) -> String {
                 out.push_str(&t)
             }
             Event::SoftBreak | Event::HardBreak => out.push(' '),
-            Event::End(
-                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
+            // An item's own text ends where a list inside it begins.
+            Event::Start(Tag::List(_))
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::CodeBlock
+                | TagEnd::TableCell,
             ) => out.push(' '),
             Event::Start(Tag::Image { .. }) => out.push_str("[image] "),
             Event::Start(Tag::Item) => {
@@ -1227,6 +1250,29 @@ mod tests {
         assert!(!h.contains("<img"));
         let unnamed = render("![](/uploads/3)", email(base));
         assert!(unnamed.contains("[image]"));
+    }
+
+    #[test]
+    fn a_linked_image_keeps_its_link() {
+        let md = "[![map](/uploads/12)](https://example.org/map) ![cat](/uploads/13)";
+        let h = web(md);
+        assert!(!h.contains("href=\"/uploads/12\""), "{h}");
+        let link = &h[h.find("href=\"https://example.org/map\"").unwrap()..];
+        assert!(link.find("/uploads/12/thumb").unwrap() < link.find("</a>").unwrap());
+        assert!(h.contains("href=\"/uploads/13\""), "{h}");
+        let h = render(md, email("https://forum.test"));
+        assert!(
+            h.contains(">[map]</a>") && !h.contains("/uploads/12"),
+            "{h}"
+        );
+    }
+
+    #[test]
+    fn plain_text_keeps_words_apart() {
+        let md = "- Shopping\n  - milk\n  - bread\n- Clean\n\n| Name | Points |\n| --- | --- |\n| Anna | 5 |\n| Bo | 7 |\n";
+        let want = "Shopping milk bread Clean Name Points Anna 5 Bo 7";
+        assert_eq!(plain_text(md, "Spoiler"), want);
+        assert_eq!(word_count(md), 10);
     }
 
     #[test]

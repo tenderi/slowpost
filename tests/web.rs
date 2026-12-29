@@ -6307,3 +6307,82 @@ async fn an_image_is_sent_whole_with_its_length() {
     let r = send(&h, get(&format!("/uploads/{}", u.id), Some(&c))).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn small_things_on_the_pages() {
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let (a, n) = (sign_in(&h, &admin).await, sign_in(&h, &anna).await);
+        let b = h.board(&admin, "General").await;
+        let mut ids = Vec::new();
+        for title in ["First", "Second"] {
+            let new = posts::new_thread(&h.app, &admin, b.id, title, "Hello.", true, h.now());
+            ids.push(new.await.unwrap().0.id);
+            h.advance(chrono::Duration::hours(12));
+            h.deliver().await;
+        }
+        everyone_uses(&h, layout).await;
+
+        // Two replies in one batch: the later one's thread comes first.
+        for id in [ids[1], ids[0]] {
+            posts::reply_now(&h.app, &anna, id, "More.", h.now())
+                .await
+                .unwrap();
+        }
+        h.advance(chrono::Duration::hours(12));
+        h.deliver().await;
+        let open = async |path: &str, c: &str| send(&h, get(path, Some(c))).await;
+        let page = open(&format!("/b/{}", b.slug), &n).await.body;
+        assert!(page.find(">First<") < page.find(">Second<"), "{layout}");
+
+        // Past the last page.
+        let page = open(&format!("/b/{}?page=3", b.slug), &n).await.body;
+        assert!(page.contains("To the newest threads") && !page.contains("No threads yet"));
+
+        // A closed thread: quoting is for admins, who can still reply.
+        let url = format!("/t/{}", ids[0]);
+        assert!(open(&url, &n).await.body.contains("data-quote"), "{layout}");
+        slowpost::service::moderation::set_locked(&h.app, &admin, ids[0], true)
+            .await
+            .unwrap();
+        assert!(!open(&url, &n).await.body.contains("data-quote"));
+        assert!(open(&url, &a).await.body.contains("data-quote"), "{layout}");
+
+        // Away: the button is beside the text, not in its paragraph.
+        send(&h, form("/away", Some(&n), "back_on=2027-01-10")).await;
+        for path in ["/", "/profile"] {
+            let page = open(path, &n).await.body;
+            assert!(page.contains("/away/back"), "{layout} {path}");
+            no_form_inside_a_paragraph(&page);
+        }
+
+        // Addresses with a mistake in them.
+        for path in [
+            "/t/abc",
+            "/t/1?quote=x",
+            "/p/12x",
+            "/b/general?page=abc",
+            "/search?q=a&page=",
+            "/search?author=",
+        ] {
+            let r = open(path, &n).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}");
+            assert!(r.body.contains("Back to the forum"), "{path}: {}", r.body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_invite_page_says_how_posts_are_delivered() {
+    for (h, batched) in [(h().await, true), (h_instant().await, false)] {
+        let admin = h.admin().await;
+        let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap();
+        let page = send(&h, get(&format!("/invite/{raw}"), None)).await.body;
+        assert!(page.contains("small, private forum"));
+        assert_eq!(page.contains("a few times a day"), batched);
+    }
+}

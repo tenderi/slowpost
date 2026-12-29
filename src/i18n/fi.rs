@@ -1762,4 +1762,9 @@ pub static TABLE: &[(&str, &str)] = &[
         "Vain JPEG-, PNG- ja WebP-kuvia voi lisätä.",
     ),
     ("{} Your draft is saved.", "{} Luonnoksesi on tallessa."),
+    ("To the newest threads", "Uusimpiin ketjuihin"),
+    (
+        "This is a small, private forum for slow conversation. There are no likes or feeds.",
+        "Tämä on pieni, yksityinen foorumi verkkaiselle keskustelulle. Tykkäyksiä tai syötteitä ei ole.",
+    ),
 ];

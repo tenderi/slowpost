@@ -1,13 +1,15 @@
 //! Theme pages: choosing a theme, writing one, and the theme stylesheets.
 
 use super::layout;
-use super::{Admin, Ctx, Flash, Viewer, WebError, WebResult, go, go_error, session_id};
+use super::{
+    Admin, Ctx, Flash, Path, Query, Viewer, WebError, WebResult, go, go_error, session_id,
+};
 use crate::domain::theme::{self, LowContrast, Problem};
 use crate::i18n::{t, tf};
 use crate::service::themes::{self, Pick, ThemeRow};
 use crate::service::{App, AppError, auth};
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};

@@ -1,10 +1,10 @@
 //! Switching a session to an admin account and back (`service::alter_egos`).
 
-use super::{WebResult, back_path, go, session_id};
+use super::{Path, WebResult, back_path, go, session_id};
 use crate::i18n::tf;
 use crate::service::{App, alter_egos};
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect};
 use axum::routing::post;

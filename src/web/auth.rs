@@ -4,11 +4,11 @@
 //! (a POST) spends the link. Mail scanners that fetch every link in a message
 //! would otherwise use up sign-in links before their owner could.
 
-use super::{SIGNED_OUT, WebError, WebResult, layout, session_id, signed_out};
+use super::{Path, Query, SIGNED_OUT, WebError, WebResult, layout, session_id, signed_out};
 use crate::i18n::{self, t, tf};
 use crate::service::{App, AppError, auth, members, settings};
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -185,6 +185,7 @@ fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud:
 async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
     let inv = auth::check_invite(&app, &token, app.now()).await?;
     let site = site(&app).await;
+    let batched = crate::service::settings::load(&app).await?.batched;
     let inviter = match inv.created_by {
         Some(id) => Some(members::get(&app, id).await?.display_name),
         None => None,
@@ -197,7 +198,8 @@ async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebRe
                 h1 { (tf("You're invited to {}", &[&site])) }
                 p {
                     @if let Some(n) = &inviter { (tf("{} invited you.", &[n])) " " }
-                    (t("This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds."))
+                    @if batched { (t("This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds.")) }
+                    @else { (t("This is a small, private forum for slow conversation. There are no likes or feeds.")) }
                 }
                 (join_form(&token, "", "", None))
             }

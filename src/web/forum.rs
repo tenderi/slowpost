@@ -3,8 +3,8 @@
 
 use super::layout::{self, Composer};
 use super::{
-    Ctx, Flash, MultiForm, Round, TEXT_LIMIT, UPLOAD_LIMIT, Viewer, WebError, WebResult,
-    allow_body, go, go_error, with_v,
+    Ctx, Flash, MultiForm, Path, Query, Round, TEXT_LIMIT, UPLOAD_LIMIT, Viewer, WebError,
+    WebResult, allow_body, go, go_error, with_v,
 };
 use crate::domain::markdown;
 use crate::i18n::{self, Lang, t, tf};
@@ -15,7 +15,7 @@ use crate::service::{
     App, AppError, away, boards, bookmarks, email_tokens, members, notes, prefs, reports, search,
 };
 use axum::Router;
-use axum::extract::{Form, Multipart, Path, Query, State};
+use axum::extract::{Form, Multipart, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -357,8 +357,8 @@ fn away_box(cx: &Ctx, summary: Option<away::Summary>, round: Option<i64>) -> Htm
             .unwrap_or_default();
         return html! {
             section.away-box {
-                p {
-                    (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until])) " "
+                div.row {
+                    span { (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until])) }
                     form.inline method="post" action="/away/back" {
                         input type="hidden" name="since" value=(cx.me.away_since.as_deref().unwrap_or_default());
                         button type="submit" { (t("I'm back")) }
@@ -536,7 +536,9 @@ async fn board(
             a.button.primary href={"/b/" (b.slug) "/new"} { (t("Start a thread")) }
         }
         @if !b.description.is_empty() { p.muted { (b.description) } }
-        @if rows.is_empty() { p.muted { (t("No threads yet. Start the first one?")) } }
+        @if rows.is_empty() && page > 0 {
+            p.muted { (t("There's nothing here.")) " " a href={"/b/" (b.slug)} { (t("To the newest threads")) } }
+        } @else if rows.is_empty() { p.muted { (t("No threads yet. Start the first one?")) } }
         @if cx.me.classic() && !rows.is_empty() {
             (thread_table(&cx, &rows, &drafts))
         }
@@ -573,7 +575,7 @@ async fn board(
             }
         } }
         nav.pager {
-            @if page > 0 { a href={"/b/" (b.slug) "?page=" (page - 1)} { (t("← Newer")) } }
+            @if page > 0 && !rows.is_empty() { a href={"/b/" (b.slug) "?page=" (page - 1)} { (t("← Newer")) } }
             @if more { a href={"/b/" (b.slug) "?page=" (page + 1)} { (t("Older →")) } }
         }
         @if !rows.is_empty() { (crumbs) }
@@ -673,6 +675,8 @@ async fn thread(
         .filter(|b| b.thread_id == tp.thread.id)
         .map(|b| b.post_id);
     let mut pc = cx.post_ctx(&tp.authors);
+    let may_reply = tp.thread.is_delivered() && tp.thread.is_open_to(&cx.me);
+    pc.may_reply = may_reply;
     pc.bookmark = saved.map(|b| b.post_id);
     let read_before = tp
         .first_unread_id
@@ -710,7 +714,6 @@ async fn thread(
         &[("/boards", t("Boards")), (&board_href, &tp.board.name)],
         &tp.thread.title,
     );
-    let may_reply = tp.thread.is_delivered() && (!tp.thread.is_locked() || cx.me.is_admin());
     let was = writing::version(tp.draft.as_ref().map(|d| (None, d.body_md.as_str())));
     let body = html! {
         (crumbs)

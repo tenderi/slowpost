@@ -42,6 +42,11 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Someone who goes away again before dismissing "While you were away" gets both times in one summary. The first one used to disappear.
 - Home and the unsubscribe page say which emails stop. Invite reminders still come.
 - After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
+- After a batch, a board lists its threads by their newest post, as the board index does.
+- A wide table scrolls by itself, and a long word in a title breaks, instead of the whole page scrolling sideways.
+- A picture inside a link opens the link. Excerpts and reading times keep the words of lists and tables apart.
+- Quote is no longer offered where nobody can reply. The invite page says when posts are delivered only on a forum that does so in batches.
+- The print view is light on a dark device too. An address with a mistake in it gives the forum's own page in the reader's language.
 - Clicking Send twice could post twice.
 - After signing out, the browser's Back button no longer shows the pages you had open.
 - A link from an email or another site can't show its own text in the forum's message box.

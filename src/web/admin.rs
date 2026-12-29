@@ -1,7 +1,7 @@
 //! Admin pages: community settings, boards, members.
 
 use super::layout;
-use super::{Admin, Ctx, Flash, TEXT_LIMIT, WebResult, allow_body, go, go_error};
+use super::{Admin, Ctx, Flash, Owner, TEXT_LIMIT, WebResult, allow_body, go, go_error};
 use crate::db::parse_ts;
 use crate::domain::health::State as Health;
 use crate::domain::schedule;
@@ -311,7 +311,7 @@ async fn members_page(
                 a href=(url) target="_blank" rel="noopener noreferrer" { (t("Allow it")) }
             }
         }
-        p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).")) }
+        p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once, cancels their open invites and turns posts still waiting for delivery back into drafts; delivered posts stay unless you delete them (for example, when they ask).")) }
         ul.tree {
             @for (m, path) in &tree {
                 li class={"depth" (path.len().min(6))} {
@@ -343,7 +343,7 @@ async fn members_page(
                                             button type="submit" { (tf("Stop them acting as {}", &[&ego.display_name])) }
                                         }
                                     }
-                                    @if m.is_active() && !links.contains(&(m.id, cx.me.id)) {
+                                    @if m.is_active() && !links.contains(&(m.id, cx.me.id)) && layout::behind().is_none() {
                                         form method="post" action=(layout::as_me(&format!("/admin/members/{}/alter-ego", m.id), &cx.me)) {
                                             button type="submit" { (tf("Let them act as {} (this account)", &[&cx.me.display_name])) }
                                         }
@@ -436,7 +436,7 @@ async fn member_mail(State(app): State<App>, Admin(_me): Admin, Path(id): Path<i
 }
 
 /// Lets the member act as the account the admin is using.
-async fn ego_grant(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
+async fn ego_grant(State(app): State<App>, Owner(me): Owner, Path(id): Path<i64>) -> WebResult {
     back_members(
         alter_egos::grant(&app, &me, id)
             .await

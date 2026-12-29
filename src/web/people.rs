@@ -1,7 +1,9 @@
 //! Members, your profile, invites and the About page.
 
 use super::layout;
-use super::{Ctx, Flash, MultiForm, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go, go_error};
+use super::{
+    Ctx, Flash, MultiForm, Owner, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go, go_error,
+};
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::service::uploads::{self, Kind};
@@ -120,6 +122,7 @@ async fn profile_page(
     let keys = crate::service::passkeys::list(&app, &cx.me).await?;
     let egos = alter_egos::available(&app, &cx.me).await?;
     let m = &cx.me;
+    let owner = layout::behind().is_none();
     let today = cx.now.with_timezone(&cx.tz()).date_naive();
     let digest_opt = |v: &str, label: &str| {
         html! {
@@ -212,11 +215,15 @@ async fn profile_page(
         }
         h2 #email { (t("Email address")) }
         p { (m.email) span.small.muted { " · " (t("only admins see it")) } }
-        form.row method="post" action=(layout::as_me("/profile/email", m)) {
-            input.grow type="email" name="email" placeholder="new@example.org" required aria-label=(t("New address"));
-            button type="submit" { (t("Change address")) }
+        @if owner {
+            form.row method="post" action=(layout::as_me("/profile/email", m)) {
+                input.grow type="email" name="email" placeholder="new@example.org" required aria-label=(t("New address"));
+                button type="submit" { (t("Change address")) }
+            }
+            p.small.muted { (t("We send a link to the new address; it takes over once you open it.")) }
+        } @else {
+            p.small.muted { (t("To change this account's address, add a passkey to it or leave the forum with it, sign in to the account itself. Admin mode can't do that.")) }
         }
-        p.small.muted { (t("We send a link to the new address; it takes over once you open it.")) }
         h2 { (t("Picture")) }
         div.row {
             (layout::avatar(&m.display_name, m.avatar_upload_id, "big"))
@@ -228,7 +235,7 @@ async fn profile_page(
                 form.inline method="post" action=(layout::as_me("/profile/avatar/remove", m)) { button.link type="submit" { (t("Remove")) } }
             }
         }
-        @if app.cfg.passkeys_possible() || !keys.is_empty() {
+        @if (owner && app.cfg.passkeys_possible()) || !keys.is_empty() {
         h2 { (t("Passkeys")) }
         p.small.muted { (t("Sign in with your device's fingerprint, face or PIN instead of waiting for an email. Email links keep working too.")) }
         @if !keys.is_empty() {
@@ -248,14 +255,14 @@ async fn profile_page(
                 }
             }
         }
-        @if app.cfg.passkeys_possible() { div.passkey-add hidden data-passkey-register="" data-exists-text=(t("This device already has a passkey for this forum.")) {
+        @if owner && app.cfg.passkeys_possible() { div.passkey-add hidden data-passkey-register="" data-exists-text=(t("This device already has a passkey for this forum.")) {
             div.row {
                 input type="text" name="passkey_name" placeholder=(t("Name it, e.g. “Laptop”")) maxlength="60" aria-label=(t("Name for the new passkey"));
                 button type="button" { (t("Add a passkey")) }
             }
             p.errors.passkey-error hidden role="alert" {}
         } }
-        noscript { p.small.muted { (t("Adding a passkey needs JavaScript.")) } }
+        @if owner { noscript { p.small.muted { (t("Adding a passkey needs JavaScript.")) } } }
         }
         h2 { (t("Theme")) }
         p { (t("Choose how the forum looks to you, or write a theme of your own.")) " " a href="/themes" { (t("Themes")) } }
@@ -287,14 +294,16 @@ async fn profile_page(
         h2 { (t("Your data")) }
         p { a.button href="/profile/export" download { (t("Download everything you wrote")) } }
         p.small.muted { (t("A zip of Markdown files, one per thread you posted in, with your pictures and profile.")) }
-        h2 { (t("Leave the forum")) }
-        details.confirm {
-            summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
-            form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
-                p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
-                label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture, my bio and my signature")) }
-                label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
-                div { button.danger type="submit" { (t("Leave the forum")) } }
+        @if owner {
+            h2 { (t("Leave the forum")) }
+            details.confirm {
+                summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
+                form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
+                    p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
+                    label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture, my bio and my signature")) }
+                    label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
+                    div { button.danger type="submit" { (t("Leave the forum")) } }
+                }
             }
         }
     };
@@ -447,7 +456,7 @@ async fn render_invites(
             }
         }
         form method="post" action=(layout::as_me("/invites", &cx.me)) {
-            @if cx.me.is_admin() {
+            @if cx.me.is_admin() && layout::behind().is_none() {
                 label.check { input type="checkbox" name="admin"; " " (t("Make the new member an admin")) }
             }
             button.primary type="submit" { (t("Create an invite link")) }
@@ -476,9 +485,14 @@ struct InviteForm {
 async fn invite_create(
     State(app): State<App>,
     Viewer(me): Viewer,
+    owner: Result<Owner, axum::response::Response>,
     Form(f): Form<InviteForm>,
 ) -> WebResult {
-    let role = if f.admin.is_some() { "admin" } else { "member" };
+    let (me, role) = match (f.admin.is_some(), owner) {
+        (false, _) => (me, "member"),
+        (true, Ok(Owner(me))) => (me, "admin"),
+        (true, Err(refused)) => return Ok(refused),
+    };
     match auth::create_invite(&app, Some(&me), role, app.now()).await {
         Ok((_, raw)) => render_invites(&app, me, Some(raw), Flash::default()).await,
         Err(AppError::Invalid(m)) => Ok(go_error("/invites", &m)),
@@ -536,7 +550,7 @@ struct EmailForm {
 
 async fn email_change(
     State(app): State<App>,
-    Viewer(me): Viewer,
+    Owner(me): Owner,
     Form(f): Form<EmailForm>,
 ) -> WebResult {
     match auth::request_email_change(&app, &me, &f.email, app.now()).await {
@@ -607,7 +621,7 @@ struct LeaveForm {
     sure: Option<String>,
 }
 
-async fn leave(State(app): State<App>, Viewer(me): Viewer, Form(f): Form<LeaveForm>) -> WebResult {
+async fn leave(State(app): State<App>, Owner(me): Owner, Form(f): Form<LeaveForm>) -> WebResult {
     if f.sure.is_none() {
         return Ok(go_error(
             "/profile",

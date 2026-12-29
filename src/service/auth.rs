@@ -657,6 +657,25 @@ pub async fn request_email_change(
     }
     let s = settings::load(app).await?;
     let lang = me.lang(s.language);
+    // Tell the current address now, while the change can still be stopped:
+    // whoever asked may only have borrowed an open browser.
+    let notice = Email {
+        to: me.email.clone(),
+        subject: trf(
+            lang,
+            "A new address was asked for on {}",
+            &[&s.instance_name],
+        ),
+        text: trf(
+            lang,
+            "Hello {},\n\nSomeone signed in to your account on {} asked to change its email address. Nothing changes until the link we sent to the new address is opened.\n\nIf it wasn't you, choose \"Sign out everywhere\" in your profile at once. That cancels the change. Then tell an admin:\n{}\n",
+            &[&me.display_name, &s.instance_name, &app.cfg.url("/profile")],
+        ),
+        ..Default::default()
+    };
+    if let Err(e) = app.send_mail(notice).await {
+        tracing::warn!("couldn't tell a member about an address change: {e:#}");
+    }
     let url = app.cfg.url(&format!("/email/{raw}"));
     app.send_mail(Email {
             to: email,
@@ -721,8 +740,10 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
     // Every open link of theirs goes too: whoever can read the old mailbox
     // must not sign in with a link sent there earlier, or change the address
     // again.
-    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE member_id = ? AND used_at IS NULL")
-        .bind(ts(now))
+    cancel_links(&mut tx, id, now).await?;
+    // So do the private addresses for posting by email that were sent there;
+    // new ones are made when needed. Unsubscribe links in old emails still work.
+    sqlx::query("DELETE FROM email_tokens WHERE member_id = ? AND kind IN ('reply', 'new')")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -747,8 +768,8 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
             subject: trf(lang, "Your address on {} was changed", &[&s.instance_name]),
             text: trf(
                 lang,
-                "Hello {},\n\nYour address on {} is now {}. If you didn't do this, tell an admin.\n",
-                &[&old.display_name, &s.instance_name, &email],
+                "Hello {},\n\nYour account on {} now has a new email address, and this one can't sign in to it any more. If you didn't do this, tell an admin.\n",
+                &[&old.display_name, &s.instance_name],
             ),
             ..Default::default()
         })
@@ -768,11 +789,30 @@ pub async fn session_count(app: &App, me: &Member, now: DateTime<Utc>) -> Result
 }
 
 /// Signs the member out on every device. For an admin account, that includes
-/// everyone acting as it.
+/// everyone acting as it. Open links go too: one of those sessions may have
+/// asked for a new address that only waits to be confirmed.
 pub async fn logout_everywhere(app: &App, me: &Member) -> Result<()> {
+    let now = app.now();
+    let mut tx = app.db.begin().await?;
     sqlx::query("DELETE FROM sessions WHERE member_id = ?1 OR acting_as = ?1")
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
+        .await?;
+    cancel_links(&mut tx, me.id, now).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Ends a member's open sign-in and address-change links.
+pub(super) async fn cancel_links(
+    conn: &mut sqlx::SqliteConnection,
+    member_id: i64,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query("UPDATE login_tokens SET used_at = ? WHERE member_id = ? AND used_at IS NULL")
+        .bind(ts(now))
+        .bind(member_id)
+        .execute(conn)
         .await?;
     Ok(())
 }

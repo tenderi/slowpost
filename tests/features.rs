@@ -353,8 +353,13 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
         .await
         .unwrap();
     let mail = h.mail.take();
-    assert_eq!(mail[0].to, "anna.new@example.org");
-    let token = mail[0]
+    // The current address hears of it while it can still be stopped, but
+    // isn't told the new one: someone else may be reading that mailbox.
+    assert_eq!(mail[0].to, "anna@example.org");
+    assert!(mail[0].text.contains("Sign out everywhere"));
+    assert!(!mail[0].text.contains("anna.new") && !mail[0].text.contains("/email/"));
+    assert_eq!(mail[1].to, "anna.new@example.org");
+    let token = mail[1]
         .text
         .lines()
         .find(|l| l.contains("/email/"))
@@ -371,7 +376,9 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
         .unwrap();
     assert_eq!(m.email, "anna.new@example.org");
     // The old address is told.
-    assert_eq!(h.mail.take()[0].to, "anna@example.org");
+    let told = h.mail.take().remove(0);
+    assert_eq!(told.to, "anna@example.org");
+    assert!(!told.text.contains("anna.new"));
     assert!(
         auth::confirm_email_change(&h.app, &token, h.now())
             .await
@@ -422,6 +429,121 @@ async fn a_new_address_cancels_links_sent_to_the_old_one() {
     assert!(auth::redeem(&h.app, &admins, h.now()).await.is_ok());
 }
 
+/// The link in the newest email that has one to `path`.
+fn mailed_token(h: &H, path: &str) -> String {
+    let mail = h.mail.take();
+    let text = &mail.iter().rfind(|m| m.text.contains(path)).unwrap().text;
+    let rest = text.split(path).nth(1).unwrap();
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn losing_access_ends_a_waiting_address_change() {
+    for how in ["sign out everywhere", "suspended", "removed"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        auth::request_email_change(&h.app, &anna, "other@example.org", h.now())
+            .await
+            .unwrap();
+        let change = mailed_token(&h, "/email/");
+        auth::request_login(&h.app, &anna.email, h.now())
+            .await
+            .unwrap();
+        let login = mailed_token(&h, "/login/");
+        if how == "sign out everywhere" {
+            auth::logout_everywhere(&h.app, &anna).await.unwrap();
+        } else {
+            // Letting them back in doesn't bring the links back.
+            for status in [how, "active"] {
+                members::set_status(&h.app, &admin, anna.id, status)
+                    .await
+                    .unwrap();
+            }
+        }
+        let r = auth::confirm_email_change(&h.app, &change, h.now()).await;
+        assert!(r.is_err(), "{how}");
+        assert!(auth::redeem(&h.app, &login, h.now()).await.is_err());
+        assert_eq!(h.reload(&anna).await.email, "anna@example.org", "{how}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_address_ends_the_old_ones_posting_addresses() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    let old = email_tokens::reply_address(&h.app, &anna, t).await.unwrap();
+    assert!(old.is_some());
+    auth::request_email_change(&h.app, &anna, "new@example.org", h.now())
+        .await
+        .unwrap();
+    let change = mailed_token(&h, "/email/");
+    let anna = auth::confirm_email_change(&h.app, &change, h.now())
+        .await
+        .unwrap();
+    let new = email_tokens::reply_address(&h.app, &anna, t).await.unwrap();
+    assert!(new.is_some() && new != old);
+}
+
+#[tokio::test]
+async fn a_demoted_admins_open_invites_make_no_admins() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let inka = h.join(Some(&admin), "Inka", "admin").await;
+    let (_, makes_admin) = auth::create_invite(&h.app, Some(&inka), "admin", h.now())
+        .await
+        .unwrap();
+    let (_, ordinary) = auth::create_invite(&h.app, Some(&inka), "member", h.now())
+        .await
+        .unwrap();
+    members::set_role(&h.app, &admin, inka.id, "member")
+        .await
+        .unwrap();
+    let check = async |raw: &str| auth::check_invite(&h.app, raw, h.now()).await.is_ok();
+    assert!(!check(&makes_admin).await);
+    assert!(check(&ordinary).await, "a member may still invite");
+}
+
+#[tokio::test]
+async fn admins_acting_at_once_leave_one_admin() {
+    for how in ["suspend", "demote", "leave"] {
+        let h = h().await;
+        let a = h.admin().await;
+        let b = h.join(Some(&a), "Inka", "admin").await;
+        let step = async |by: &Member, other: &Member| match how {
+            "suspend" => members::set_status(&h.app, by, other.id, "suspended").await,
+            "demote" => members::set_role(&h.app, by, other.id, "member").await,
+            _ => members::leave(&h.app, by, false).await,
+        };
+        let (x, y) = tokio::join!(step(&a, &b), step(&b, &a));
+        assert!(x.is_ok() != y.is_ok(), "{how}: {x:?} {y:?}");
+        let admins = members::list(&h.app).await.unwrap();
+        let left = admins.iter().filter(|m| m.is_admin() && m.is_active());
+        assert_eq!(left.count(), 1, "{how}");
+    }
+}
+
+/// A suspended admin isn't one the forum could be left without.
+#[tokio::test]
+async fn the_only_active_admin_can_demote_a_suspended_one() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let inka = h.join(Some(&admin), "Inka", "admin").await;
+    for status in ["suspended", "removed"] {
+        members::set_status(&h.app, &admin, inka.id, status)
+            .await
+            .unwrap();
+    }
+    members::set_role(&h.app, &admin, inka.id, "member")
+        .await
+        .unwrap();
+    let me = members::set_role(&h.app, &admin, admin.id, "member").await;
+    assert!(matches!(me, Err(AppError::Invalid(_))));
+}
+
 #[tokio::test]
 async fn confirmation_emails_are_limited() {
     let h = h().await;
@@ -437,7 +559,8 @@ async fn confirmation_emails_are_limited() {
         assert_eq!(join.is_ok(), i < auth::LOGIN_RATE_MAX);
         assert_eq!(change.is_ok(), i < auth::LOGIN_RATE_MAX);
     }
-    assert_eq!(h.mail.take().len() as i64, 2 * auth::LOGIN_RATE_MAX);
+    // Each change also tells the current address.
+    assert_eq!(h.mail.take().len() as i64, 3 * auth::LOGIN_RATE_MAX);
     h.advance(Duration::minutes(61));
     auth::start_join(&h.app, &invite, "p@example.org", "P", h.now())
         .await
@@ -461,7 +584,9 @@ async fn address_changes_and_sign_in_links_do_not_race() {
                 .await
                 .unwrap();
         }
-        let changes: Vec<String> = h.mail.take().iter().map(|m| token(&m.text)).collect();
+        let mut mail = h.mail.take();
+        mail.retain(|m| m.text.contains("/email/"));
+        let changes: Vec<String> = mail.iter().map(|m| token(&m.text)).collect();
         let login = async {
             for _ in 0..delay {
                 slowpost::service::settings::load(&h.app).await.unwrap();
@@ -2789,6 +2914,88 @@ async fn a_scheduled_post_waits_for_its_time_without_batches() {
     h.set(friday);
     assert_eq!(h.deliver().await, 1);
     assert_eq!(status(&h, id).await, "delivered");
+}
+
+#[tokio::test]
+async fn a_suspended_member_posts_nothing_more() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let board = h.board(&admin, "Books").await;
+    let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+    h.advance(Duration::days(1));
+    h.deliver().await;
+    let friday = h.now() + Duration::days(6);
+    let (first, _) = reply_at(&h, &anna, t, friday).await;
+    posts::reply_now(&h.app, &anna, t, "And one for the next batch", h.now())
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, anna.id, "suspended")
+        .await
+        .unwrap();
+    h.set(friday + Duration::days(1));
+    assert_eq!(h.deliver().await, 0);
+
+    // Nothing is lost if they're let back in: one draft holds both.
+    members::set_status(&h.app, &admin, anna.id, "active")
+        .await
+        .unwrap();
+    h.advance(Duration::days(1));
+    assert_eq!(h.deliver().await, 0);
+    let anna = h.reload(&anna).await;
+    let d = posts::reply_draft(&h.app, &anna, t).await.unwrap().unwrap();
+    assert!(d.body_md.contains("chapter 3") && d.body_md.contains("next batch"));
+    assert_eq!((d.not_before, d.id), (None, first));
+}
+
+/// What someone sends before leaving on their own, such as a goodbye, goes
+/// out as they meant it to.
+#[tokio::test]
+async fn a_leaving_members_waiting_post_still_goes_out() {
+    for erase in [false, true] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let board = h.board(&admin, "Books").await;
+        let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+        h.advance(Duration::days(1));
+        h.deliver().await;
+        posts::reply_now(&h.app, &anna, t, "Goodbye, all", h.now())
+            .await
+            .unwrap();
+        members::leave(&h.app, &anna, erase).await.unwrap();
+        h.advance(Duration::days(1));
+        assert_eq!(h.deliver().await, usize::from(!erase));
+    }
+}
+
+/// A post delivered at the moment its author presses "Withdraw" is out:
+/// calling it a draft again would leave it in everyone's thread.
+#[tokio::test]
+async fn withdrawing_and_delivering_do_not_race() {
+    for head_start in 0..8 {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let board = h.board(&admin, "Books").await;
+        let t = thread(&h, &admin, board.id, "Club", "Hello").await;
+        h.advance(Duration::days(1));
+        h.deliver().await;
+        let (p, eta) = posts::reply_now(&h.app, &anna, t, "Oops", h.now())
+            .await
+            .unwrap();
+        h.set(eta);
+        let withdraw = async {
+            for _ in 0..head_start {
+                slowpost::service::settings::load(&h.app).await.unwrap();
+            }
+            posts::withdraw(&h.app, &anna, p.id).await
+        };
+        let (withdrawn, _) = tokio::join!(withdraw, posts::deliver_due(&h.app, eta));
+        let page = posts::thread_page(&h.app, &admin, t).await.unwrap();
+        let seen = page.posts.iter().any(|v| v.post.id == p.id);
+        assert_eq!(withdrawn.is_ok(), !seen, "head start {head_start}");
+    }
 }
 
 #[tokio::test]

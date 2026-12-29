@@ -1,7 +1,7 @@
 //! Passkey endpoints. The browser side is in `static/app.js`; these speak
 //! JSON with base64url fields, as WebAuthn's own JSON forms do.
 
-use super::{Viewer, WebResult, go, go_error};
+use super::{Owner, Viewer, WebResult, go, go_error};
 use crate::domain::webauthn::unb64;
 use crate::service::passkeys::{self, Assertion};
 use crate::service::{App, AppError};
@@ -43,7 +43,7 @@ fn field(s: &str) -> Result<Vec<u8>, Response> {
     unb64(s).map_err(|_| json_error(AppError::Invalid("The browser sent something odd.".into())))
 }
 
-async fn register_options(State(app): State<App>, Viewer(me): Viewer) -> Response {
+async fn register_options(State(app): State<App>, Owner(me): Owner) -> Response {
     match passkeys::register_options(&app, &me, app.now()).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => json_error(e),
@@ -61,7 +61,7 @@ struct RegisterBody {
 
 async fn register(
     State(app): State<App>,
-    Viewer(me): Viewer,
+    Owner(me): Owner,
     Json(b): Json<RegisterBody>,
 ) -> Response {
     let (cd, ao) = match (field(&b.client_data_json), field(&b.attestation_object)) {

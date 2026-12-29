@@ -48,6 +48,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Quote is no longer offered where nobody can reply. The invite page says when posts are delivered only on a forum that does so in batches.
 - The print view is light on a dark device too. An address with a mistake in it gives the forum's own page in the reader's language.
 - Clicking Send twice could post twice.
+- Two things done to one post at the same moment, such as deleting it while its author saves it, could leave it half done: a deleted post with text, or a sent one gone. One of the two now happens, and the other is refused.
+- An action could fail with an error page while a command such as `slowpost invite` was writing to the database. It now waits for its turn.
+- When the disk is full, posting gives an error page and a line in the log. It used to say "There's nothing here."
 - After signing out, the browser's Back button no longer shows the pages you had open.
 - Someone who left and uses a new invite is told to ask an admin to let them back in, and the page for leaving says so too. It used to say that a new invite is enough.
 - Letters pasted as two characters, which happens with ä and ö from a Mac or a PDF, are saved as one, so that searches find them.

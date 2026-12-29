@@ -5,7 +5,7 @@
 use super::alter_egos;
 use super::members::{self, Member};
 use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
-use crate::db::{parse_ts, ts};
+use crate::db::{parse_ts, returned, ts};
 use crate::domain::text;
 use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
@@ -80,8 +80,9 @@ pub async fn create_invite(
     .bind(role)
     .bind(ts(now))
     .bind(ts(now + INVITE_TTL))
-    .fetch_one(&app.db)
-    .await?;
+    .fetch_all(&app.db)
+    .await
+    .and_then(returned)?;
     let inv = sqlx::query_as(concat!(
         "SELECT ",
         invite_cols!(),
@@ -385,7 +386,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
         String,
         Option<String>,
     );
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let row: Option<Row> = sqlx::query_as(
         "SELECT member_id, invite_id, email, display_name, expires_at, used_at FROM login_tokens WHERE token_hash = ? AND purpose IN ('login', 'join')",
     )
@@ -733,7 +734,7 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
     if !old.is_active() {
         return forbidden("This account isn't active.");
     }
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     // Claim this link first: another one may have been confirmed since the
     // check above, and it cancelled this one.
     let claimed = sqlx::query(
@@ -812,7 +813,7 @@ pub async fn session_count(app: &App, me: &Member, now: DateTime<Utc>) -> Result
 /// asked for a new address that only waits to be confirmed.
 pub async fn logout_everywhere(app: &App, me: &Member) -> Result<()> {
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("DELETE FROM sessions WHERE member_id = ?1 OR acting_as = ?1")
         .bind(me.id)
         .execute(&mut *tx)

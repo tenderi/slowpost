@@ -43,7 +43,7 @@ pub async fn set(
     }
     let until = ts(schedule::start_of_day(app.cfg.tz, back_on));
     let seq = newest_seq(app).await?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let (since, changed) = match editing {
         Some(since) => {
             let r = sqlx::query(
@@ -100,7 +100,7 @@ pub async fn set(
 /// must not end a later one; then nothing changes and this returns false.
 /// The summary waits on Home.
 pub async fn back(app: &App, me: &Member, since: &str, now: DateTime<Utc>) -> Result<bool> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let ended = sqlx::query(
         "UPDATE members SET away_until = ?1 WHERE id = ?2 AND away_since = ?3 AND away_until > ?1",
     )

@@ -5,7 +5,7 @@
 use super::auth::NewSession;
 use super::members::{self, Member};
 use super::{App, AppError, Result, forbidden, invalid, random_token};
-use crate::db::{parse_ts, ts};
+use crate::db::{parse_ts, returned, ts};
 use crate::domain::webauthn::{self, Expect};
 use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
@@ -56,14 +56,14 @@ async fn new_challenge(app: &App, member: Option<i64>, now: DateTime<Utc>) -> Re
 
 /// Takes a challenge out of the table: each one works once.
 async fn spend_challenge(app: &App, challenge: &str, now: DateTime<Utc>) -> Result<Option<i64>> {
-    let row: Option<(Option<i64>, String)> = sqlx::query_as(
+    let rows: Vec<(Option<i64>, String)> = sqlx::query_as(
         "DELETE FROM webauthn_challenges WHERE challenge = ? RETURNING member_id, expires_at",
     )
     .bind(challenge)
-    .fetch_optional(&app.db)
+    .fetch_all(&app.db)
     .await?;
-    match row {
-        Some((member, expires)) if parse_ts(&expires) > now => Ok(member),
+    match rows.first() {
+        Some((member, expires)) if parse_ts(expires) > now => Ok(*member),
         _ => forbidden("That passkey request expired. Try again."),
     }
 }
@@ -174,8 +174,9 @@ pub async fn register(
     .bind(i64::from(ad.sign_count))
     .bind(&name)
     .bind(ts(now))
-    .fetch_one(&app.db)
+    .fetch_all(&app.db)
     .await
+    .and_then(returned)
     .map_err(|e| match e {
         sqlx::Error::Database(d) if d.is_unique_violation() => {
             AppError::Invalid("That passkey is already registered.".into())

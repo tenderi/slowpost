@@ -2,6 +2,7 @@
 
 use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid};
+use crate::db::returned;
 use crate::domain::text;
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -100,8 +101,9 @@ pub async fn create(app: &App, admin: &Member, name: &str, description: &str) ->
     .bind(slug)
     .bind(name)
     .bind(description)
-    .fetch_one(&app.db)
-    .await?;
+    .fetch_all(&app.db)
+    .await
+    .and_then(returned)?;
     get(app, id).await
 }
 
@@ -145,7 +147,7 @@ pub async fn shift(app: &App, admin: &Member, id: i64, up: bool) -> Result<()> {
         Some(i + 1).filter(|j| *j < all.len())
     };
     let Some(j) = j else { return Ok(()) };
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     // Renumber so positions are distinct, then swap.
     for (n, b) in all.iter().enumerate() {
         let pos = if n == i {
@@ -175,7 +177,7 @@ pub async fn delete(app: &App, admin: &Member, id: i64) -> Result<()> {
     if threads > 0 {
         return invalid("Only an empty board can be deleted. This one has threads.");
     }
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("DELETE FROM boards WHERE id = ?")
         .bind(id)
         .execute(&mut *tx)

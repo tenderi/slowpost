@@ -6,7 +6,7 @@
 
 use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid, posts, random_token, settings};
-use crate::db::ts;
+use crate::db::{returned, ts};
 use crate::domain::imagemeta::{self, Format};
 use chrono::{DateTime, Utc};
 use image::{DynamicImage, ImageDecoder, imageops::FilterType};
@@ -315,8 +315,9 @@ pub async fn store(
     .bind(total as i64)
     .bind(matches!(kind, Kind::Post { full_quality: true }))
     .bind(ts(now))
-    .fetch_one(&app.db)
-    .await?;
+    .fetch_all(&app.db)
+    .await
+    .and_then(returned)?;
     get(app, id).await
 }
 
@@ -582,13 +583,6 @@ pub async fn remove_all_files(app: &App, ups: &[Upload]) {
     for u in ups {
         remove_files(app, u).await;
     }
-}
-
-pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
-    for u in only_in(app, post_id).await? {
-        delete(app, u.id).await?;
-    }
-    Ok(())
 }
 
 pub async fn owned_by(app: &App, member_id: i64) -> Result<Vec<Upload>> {

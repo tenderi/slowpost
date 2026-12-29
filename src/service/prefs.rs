@@ -44,7 +44,7 @@ pub async fn set(app: &App, me: &Member, thread_id: i64, mode: Mode) -> Result<(
     if !t.visible_to(me) {
         return invalid("That thread isn't there.");
     }
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     // An explicit choice for this thread: automatic following leaves it be.
     sqlx::query(
         "INSERT INTO auto_follow_done (member_id, thread_id) VALUES (?, ?) ON CONFLICT DO NOTHING",

@@ -52,13 +52,17 @@ static FI: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| fi::TABLE.iter().copied().collect());
 
 /// Templates (with `{}`) split at their placeholders, for matching
-/// already-formatted messages.
+/// already-formatted messages. Those with the most text of their own come
+/// first, so that a broad one ("{} Your draft is saved.") never takes a
+/// message that has an entry for the whole of it.
 static FI_TEMPLATES: LazyLock<Vec<(Vec<&'static str>, &'static str)>> = LazyLock::new(|| {
-    fi::TABLE
+    let mut all: Vec<(Vec<&str>, &str)> = fi::TABLE
         .iter()
         .filter(|(en, _)| en.contains("{}"))
         .map(|(en, fi)| (en.split("{}").collect(), *fi))
-        .collect()
+        .collect();
+    all.sort_by_key(|(parts, _)| std::cmp::Reverse(parts.concat().len()));
+    all
 });
 
 tokio::task_local! {
@@ -150,7 +154,13 @@ pub fn msgl(lang: Lang, s: &str) -> String {
             // A message inside a message ("{} Your draft is saved.") is translated too.
             let args: Vec<String> = args
                 .into_iter()
-                .map(|a| FI.get(a.as_str()).map_or(a, |f| (*f).to_string()))
+                .map(|a| match FI.get(a.as_str()) {
+                    Some(f) => (*f).to_string(),
+                    // A whole sentence is a message; anything else may be a
+                    // name somebody chose.
+                    None if a.ends_with(['.', '!', '?']) && a.len() < s.len() => msgl(lang, &a),
+                    None => a,
+                })
                 .collect();
             let args: Vec<&(dyn std::fmt::Display + Sync)> = args
                 .iter()
@@ -321,6 +331,80 @@ mod tests {
         assert_eq!(match_template(&["Hello ", "!"], "Bye Anna!"), None);
         assert_eq!(msgl(Lang::Fi, "Saved."), "Tallennettu.");
         assert_eq!(msgl(Lang::En, "Saved."), "Saved.");
+        // A message inside a message, with a value of its own.
+        assert_eq!(
+            msgl(
+                Lang::Fi,
+                "That file is over the 10 MB limit. Your draft is saved."
+            ),
+            "Tiedosto ylittää 10 Mt:n rajan. Luonnoksesi on tallessa."
+        );
+    }
+
+    /// Every template turns its own message into Finnish, and no other
+    /// template gets in the way.
+    #[test]
+    fn templates_find_their_own_messages() {
+        let mut wrong = Vec::new();
+        for (en, fi) in fi::TABLE.iter().filter(|(en, _)| en.contains("{}")) {
+            let args: Vec<String> = (1..=en.matches("{}").count())
+                .map(|i| format!("Q{i}"))
+                .collect();
+            let args: Vec<&(dyn std::fmt::Display + Sync)> = args.iter().map(|a| a as _).collect();
+            let got = msgl(Lang::Fi, &fill(en, &args));
+            if got != fill(fi, &args) {
+                wrong.push(format!("{en:?} → {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Checks that return plain text, out of reach of the coverage test.
+    #[test]
+    fn validation_messages_are_in_finnish() {
+        use crate::domain::{schedule, text};
+        use crate::service::settings::Settings;
+        use crate::service::uploads::{Kind, process};
+        let long = |n| "x".repeat(n);
+        let mut all = vec![
+            text::display_name("").unwrap_err(),
+            text::display_name(&long(500)).unwrap_err(),
+            text::title("").unwrap_err(),
+            text::title(&long(500)).unwrap_err(),
+            text::bio(&long(9000)).unwrap_err(),
+            text::note(&long(9000)).unwrap_err(),
+            text::signature("a\nb\nc\nd").unwrap_err(),
+            text::body("", true).unwrap_err(),
+            text::body(&long(text::MAX_BODY + 1), true).unwrap_err(),
+            text::email("anna").unwrap_err(),
+            schedule::parse_local("x", chrono_tz::Europe::Helsinki).unwrap_err(),
+            process(b"GIF89a....", Kind::Avatar).unwrap_err(),
+            process(b"\0\0\0\x18ftypheic\0\0\0\0", Kind::Avatar).unwrap_err(),
+            process(b"\xff\xd8\xff\xe0\0\x10JFIF", Kind::Avatar).unwrap_err(),
+        ];
+        for (key, value) in [
+            ("hold_minutes", "-1"),
+            ("max_upload_mb", "91"),
+            ("max_full_quality_mb", "0"),
+            ("storage_quota_mb", "x"),
+            ("posts_per_thread_per_day", "101"),
+            ("invite_quota", "101"),
+            ("delivery_slots", "7.00"),
+            ("delivery_slots", "1:00 2:00 3:00 4:00 5:00"),
+            ("delivery_slots", ","),
+            ("digest_time", "7"),
+            ("delivery", "x"),
+            ("language", "xx"),
+            ("intro_board", "x"),
+        ] {
+            let form = [(key.to_string(), value.to_string())].into();
+            all.push(Settings::from_map(&form).unwrap_err());
+        }
+        all.retain(|en| {
+            let fi = msgl(Lang::Fi, en);
+            fi == *en || fi.contains("The ")
+        });
+        assert!(all.is_empty(), "still in English:\n{}", all.join("\n"));
     }
 
     #[test]

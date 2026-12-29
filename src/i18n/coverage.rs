@@ -1,7 +1,7 @@
 //! Every string the source marks for translation must be in the Finnish
 //! table. Marked: the first string literal in `t(`, `tf(`, `tr(…, `,
 //! `trf(…, `, and messages: `invalid(`, `forbidden(`, `Invalid(`,
-//! `Forbidden(`, `go(…, Some(` and `go_error(…, `. In a `format!`
+//! `Forbidden(`, `Err(`, `go(…, Some(` and `go_error(…, `. In a `format!`
 //! template, `{name}` counts as `{}`.
 
 use std::path::Path;
@@ -21,11 +21,20 @@ const MARKERS: &[&str] = &[
     "Invalid(format!(\"",
     "Forbidden(\"",
     "Forbidden(format!(\"",
+    "Err(\"",
+    "Err(format!(\"",
+    "ok_or(\"",
+    "map_err(|_| \"",
+    "map_err(|_| format!(\"",
 ];
+
+/// Files whose errors go to the log, not to people.
+const FOR_THE_LOG: &[&str] = &["domain/webauthn.rs"];
 
 /// Literals that sit behind a marker but are not text for people.
 const NOT_TEXT: &[&str] = &[
     "",
+    "{} {}",
     "delivered",
     "noopener noreferrer nofollow",
     "batches",
@@ -43,6 +52,7 @@ const LOOSE: &[&str] = &[
     "Invalid(format!(",
     "forbidden(",
     "Forbidden(",
+    "Err(format!(",
 ];
 
 fn literal_at(s: &str) -> Option<String> {
@@ -117,6 +127,7 @@ pub fn marked_strings(root: &Path) -> Vec<(String, String)> {
             if p.extension().is_none_or(|x| x != "rs")
                 || p.ends_with("fi.rs")
                 || p.ends_with("coverage.rs")
+                || FOR_THE_LOG.iter().any(|f| p.ends_with(f))
             {
                 continue;
             }

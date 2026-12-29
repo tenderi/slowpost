@@ -5,7 +5,6 @@
 pub static TABLE: &[(&str, &str)] = &[
     ("Boards", "Keskustelualueet"),
     ("Saved.", "Tallennettu."),
-    ("{} {}", "{} {}"),
     (
         "0 means no limit; admins are never limited",
         "0 = ei rajaa; ylläpitäjiä ei koskaan rajoiteta",
@@ -1709,4 +1708,62 @@ pub static TABLE: &[(&str, &str)] = &[
         "That image file couldn't be read. It may be damaged.",
         "Kuvatiedostoa ei voitu lukea. Se voi olla vioittunut.",
     ),
+    ("Choose a display name.", "Valitse näyttönimi."),
+    (
+        "Keep the name under {} characters.",
+        "Nimessä saa olla enintään {} merkkiä.",
+    ),
+    ("The thread needs a title.", "Ketju tarvitsee otsikon."),
+    (
+        "Keep the title under {} characters.",
+        "Otsikossa saa olla enintään {} merkkiä.",
+    ),
+    (
+        "Keep the bio under {} characters.",
+        "Esittelyssä saa olla enintään {} merkkiä.",
+    ),
+    (
+        "Write something before sending.",
+        "Kirjoita jotain ennen lähettämistä.",
+    ),
+    (
+        "That post is too long for one message. Split it in two?",
+        "Viesti on liian pitkä. Jakaisitko sen kahtia?",
+    ),
+    (
+        "That doesn't look like an email address.",
+        "Tuo ei näytä sähköpostiosoitteelta.",
+    ),
+    (
+        "Give at least one delivery time, like 07:00.",
+        "Anna vähintään yksi jakoaika, esim. 07:00.",
+    ),
+    (
+        "At most {} delivery times a day.",
+        "Enintään {} jakoaikaa päivässä.",
+    ),
+    (
+        "'{}' is not a time like 07:00.",
+        "”{}” ei ole kellonaika muodossa 07:00.",
+    ),
+    (
+        "{} must be a whole number from {} to {}.",
+        "{}: anna kokonaisluku väliltä {}–{}.",
+    ),
+    ("The minimum hold", "Vähimmäisodotus"),
+    ("The upload limit", "Latausraja"),
+    ("The full-quality limit", "Täyslaatuisen kuvan raja"),
+    ("The storage quota", "Tallennuskiintiö"),
+    ("The posts-per-day limit", "Viestejä ketjuun päivässä"),
+    ("The invite quota", "Avoimia kutsuja jäsentä kohden"),
+    ("Unknown board.", "Tuntematon alue."),
+    (
+        "HEIC photos can't be read here. On an iPhone, pick the photo from the photo library (it is converted to JPEG on the way), or set Camera → Formats → Most Compatible.",
+        "HEIC-kuvia ei voi käyttää täällä. Valitse kuva iPhonessa kuvakirjastosta (se muuntuu samalla JPEG-muotoon) tai valitse asetuksista Kamera → Muodot → Yhteensopivin.",
+    ),
+    (
+        "Only JPEG, PNG and WebP images can be uploaded.",
+        "Vain JPEG-, PNG- ja WebP-kuvia voi lisätä.",
+    ),
+    ("{} Your draft is saved.", "{} Luonnoksesi on tallessa."),
 ];

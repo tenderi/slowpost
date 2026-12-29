@@ -4054,7 +4054,6 @@ async fn a_post_that_couldnt_go_out_early_keeps_its_day() {
     assert_eq!(h.deliver().await, 1);
 }
 
-
 #[tokio::test]
 async fn a_member_list_holds_no_formulas() {
     use std::io::Read;

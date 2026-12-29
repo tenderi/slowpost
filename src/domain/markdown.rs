@@ -496,6 +496,14 @@ fn full_addresses(md: &str, base_url: &str) -> String {
 /// the address and the way it's typed. The rest of the text stays as typed:
 /// titles, link texts and examples in code too.
 fn relink(md: &str, to: impl Fn(&str, &str) -> Option<String>) -> String {
+    with_places(md, address_places(md, to))
+}
+
+/// The addresses in `md` that `to` gives another for, and those.
+fn address_places(
+    md: &str,
+    to: impl Fn(&str, &str) -> Option<String>,
+) -> Vec<(Range<usize>, String)> {
     let mut places = Vec::new();
     // The address of a link that leads to `dest` is the next thing in `md`
     // after `from`.
@@ -546,6 +554,11 @@ fn relink(md: &str, to: impl Fn(&str, &str) -> Option<String>) -> String {
             *text = at.end.max(*text);
         }
     }
+    places
+}
+
+/// `md` with other text at those places.
+fn with_places(md: &str, mut places: Vec<(Range<usize>, String)>) -> String {
     places.sort_unstable_by_key(|(at, _)| at.start);
     let mut out = String::with_capacity(md.len() + places.len() * 40);
     let mut done = 0;
@@ -604,7 +617,18 @@ fn address_after(md: &str, from: usize) -> Option<Range<usize>> {
 /// `md` with its images, and links to them, pointing at the files `file`
 /// knows of.
 pub fn with_image_files(md: &str, file: impl Fn(i64) -> Option<String>) -> String {
-    relink(md, |dest, _| file(upload_id(dest)?))
+    let md = spoiler::unmarked(md);
+    // A spoiler's text is parsed on its own, as when it's shown: in the whole
+    // post it could be part of the HTML before it.
+    let mut places = Vec::new();
+    for source in spoiler::sources(&md) {
+        let found = address_places(&source.text, |dest, _| file(upload_id(dest)?));
+        places.extend(found.into_iter().filter_map(|(at, new)| {
+            let start = source.origin(at.start)?;
+            Some((start..start + at.len(), new))
+        }));
+    }
+    with_places(&md, places)
 }
 
 /// A post's Markdown for the text part of an email, without its spoilers.
@@ -1561,6 +1585,19 @@ mod tests {
             ),
             ("![c][k]\n\n[k]: /uploads/1\n", "![c][k]\n\n[k]: ../1.jpg\n"),
             ("![](</uploads/1>)", "![](<../1.jpg>)"),
+            (
+                "a\n:::spoiler ä\n![](/uploads/1)\n:::\n![](/uploads/1)",
+                "a\n:::spoiler ä\n![](../1.jpg)\n:::\n![](../1.jpg)",
+            ),
+            // In the whole text the image would be part of the HTML.
+            (
+                "> <sigh>\n> :::spoiler End\n> ![](/uploads/1)\n> :::",
+                "> <sigh>\n> :::spoiler End\n> ![](../1.jpg)\n> :::",
+            ),
+            (
+                "- :::spoiler\n\n  ![][k]\n\n  [k]: /uploads/1\n  :::\n\n![][l]\n\n[l]: /uploads/1",
+                "- :::spoiler\n\n  ![][k]\n\n  [k]: ../1.jpg\n  :::\n\n![][l]\n\n[l]: ../1.jpg",
+            ),
             // Not in the export, no image, or an example.
             (
                 "![](/uploads/2) (/uploads/1)",

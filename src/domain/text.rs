@@ -151,9 +151,10 @@ pub fn body(s: &str, sending: bool) -> Result<String, String> {
 
 /// Lower-cased, trimmed, and shaped like an address. Delivery is the real
 /// test, so it must be one that mail is sent to just as it's written: not
-/// `x<anna@example.org>`, which goes to Anna.
+/// `x<anna@example.org>`, which goes to Anna. An "ä" in it is one letter,
+/// however it's typed.
 pub fn email(s: &str) -> Result<String, String> {
-    let s = s.trim().to_lowercase();
+    let s = composed(&s.trim().to_lowercase());
     let ok = s.len() <= 254
         && !s.contains(|c: char| c.is_whitespace() || unseen(c) || joins(c))
         && s.split_once('@').is_some_and(|(l, d)| {
@@ -256,6 +257,8 @@ mod tests {
     #[test]
     fn emails() {
         assert_eq!(email(" Anna@Example.ORG ").unwrap(), "anna@example.org");
+        let pieces = "Anna@PA\u{308}A\u{308}.example.org";
+        assert_eq!(email(pieces).unwrap(), "anna@pää.example.org");
         for bad in ["", "anna", "@x.org", "a@b", "a@.org", "a b@c.org", "a@org."] {
             assert!(email(bad).is_err(), "{bad}");
         }

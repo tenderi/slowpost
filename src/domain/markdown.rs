@@ -587,7 +587,7 @@ fn parsed_text(md: &str, names: &[String]) -> String {
             }
             Event::FootnoteReference(label) => {
                 out.push('[');
-                out.push_str(&label);
+                out.push_str(typed_label(&label));
                 out.push(']');
                 refs.push(Label::new(label.to_string()));
             }
@@ -628,10 +628,57 @@ pub fn excerpt(md: &str, max: usize, spoiler: &str) -> String {
     format!("{}…", cut.trim_end_matches([',', '.', ';', ':']))
 }
 
-/// A quotation of `text` (a whole post, or the part a reader selected) for
-/// the start of a reply. `wrote` introduces it, with `{}` for the author:
+/// `md` with `of` before each footnote's label: `[^1]` becomes `[^p12-1]`.
+/// Two notes with one label are the same note to Markdown, so a reply with a
+/// note of its own would show the quoted one instead.
+fn own_labels(md: &str, of: &str) -> String {
+    let md = spoiler::unmarked(md);
+    // What is a label, and what only looks like one, depends on where the
+    // text is parsed, so these are the texts that are when it's shown.
+    let mut labels: Vec<usize> = Vec::new();
+    for source in spoiler::sources(&md) {
+        for (ev, at) in Parser::new_ext(&source.text, options()).into_offset_iter() {
+            if let Event::FootnoteReference(_) | Event::Start(Tag::FootnoteDefinition(_)) = ev
+                && let Some(open) = source.text[at.start..].find("[^")
+            {
+                // `[^ 1]` is the same label as `[^1]`.
+                let label = &source.text[at.start + open + 2..];
+                let typed = source.text.len() - label.trim_start().len();
+                labels.extend(source.origin(typed));
+            }
+        }
+    }
+    labels.sort_unstable();
+    labels.dedup();
+    let mut out = String::with_capacity(md.len() + labels.len() * (of.len() + 1));
+    let mut done = 0;
+    for at in labels {
+        out.push_str(&md[done..at]);
+        out.push_str(of);
+        out.push('-');
+        done = at;
+    }
+    out + &md[done..]
+}
+
+/// A footnote's label as its writer typed it, before any `own_labels`.
+fn typed_label(label: &str) -> &str {
+    let mut label = label;
+    while let Some((of, rest)) = label.split_once('-')
+        && let Some(id) = of.strip_prefix('p')
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+    {
+        label = rest;
+    }
+    label
+}
+
+/// A quotation of `text` (the whole of `post`, or the part a reader selected)
+/// for the start of a reply. `wrote` introduces it, with `{}` for the author:
 /// "{} wrote:" in the language the forum's posts are in.
-pub fn quote(author: &str, wrote: &str, text: &str) -> String {
+pub fn quote(author: &str, wrote: &str, text: &str, post: i64) -> String {
+    let text = own_labels(text, &format!("p{post}"));
     let author = format!("**{}**", author.replace(['*', '\n'], ""));
     let mut out = format!("> {}\n>\n", wrote.replacen("{}", &author, 1));
     for line in text.trim().lines() {
@@ -814,8 +861,80 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_and_what_it_quotes_keep_their_own_footnotes() {
+        let quoted = |md: &str, post| quote("Anna", "{} wrote:", md, post);
+        let q = quoted(
+            "Sauna[^1], `[^1]` and[^Hot].\n\n[^1]: Warm.\n[^hot]: Hot.\n",
+            12,
+        );
+        assert!(q.contains("> Sauna[^p12-1], `[^1]` and[^p12-Hot]."), "{q}");
+        let reply = format!("{q}Lake[^1].\n\n[^1]: Four degrees.\n");
+        let h = web(&reply);
+        for note in ["Warm.", "Hot.", "Four degrees."] {
+            assert_eq!(h.matches(note).count(), 1, "{note} {h}");
+        }
+        // Quoted again, by another post with a note of its own.
+        let h = web(&format!("{}Ice[^1].\n\n[^1]: Zero.\n", quoted(&reply, 15)));
+        for note in ["Warm.", "Hot.", "Four degrees.", "Zero."] {
+            assert_eq!(h.matches(note).count(), 1, "{note} {h}");
+        }
+        // Excerpts show the label its writer gave.
+        assert_eq!(
+            plain_text(&reply, "Spoiler"),
+            "Anna wrote: Sauna[1], [^1] and[Hot]. Lake[1]. Warm. Hot. Four degrees."
+        );
+        assert_eq!(typed_label("p-1"), "p-1");
+        assert_eq!(typed_label("p12-p7-a-b"), "a-b");
+        // A note without a reference, and a reference without a note.
+        assert!(quoted("[^x]: Alone.", 3).contains("> [^p3-x]: Alone."));
+        assert!(quoted("No note[^x].", 3).contains("> No note[^x]."));
+
+        // Spaces before a label don't count.
+        let q = quoted("Text[^ x].\n\n[^x]: Note.", 3);
+        assert!(
+            web(&q).contains("Note.</p>") && q.contains("[^ p3-x]"),
+            "{q}"
+        );
+        // Without a note that is shown, it's only text.
+        let code = "Text[^x].\n\n```\n[^x]: Example.\n```\n";
+        assert!(quoted(code, 3).contains("> Text[^x]."));
+        // Stray backticks on both sides of a spoiler's edge aren't code, and
+        // neither is what is between them; code in a spoiler is.
+        for md in [
+            "Before `\n:::spoiler\nX[^1]`\n:::\n\n[^1]: Note.",
+            "> Before `\n> :::spoiler\n> X[^1]`\n\n[^1]: Note.",
+            // Indented like the marker, so not a block of code.
+            "Before\n\n  :::spoiler\n    X[^1]\n  :::\n\n[^1]: Note.",
+            "```\nx\n```\n:::spoiler T `\n`[^1]` X[^1]\n```\n[^1]\n```\n:::\nY ` y\n\n[^1]: Note.",
+        ] {
+            let q = quoted(md, 5);
+            assert!(
+                q.contains("X[^p5-1]") && q.contains("[^p5-1]: Note."),
+                "{q}"
+            );
+            assert_eq!(q.matches("[^p5-1]").count(), 2, "{q}");
+            assert!(web(&q).contains("Note.</p>"), "{q}");
+        }
+
+        // The note of a quoted spoiler stays in it.
+        let post = ":::spoiler The end\nThe killer[^1] is found.\n:::\n\n[^1]: Butler.\n";
+        let reply = format!("{}Good book[^1]!\n\n[^1]: In Finnish.\n", quoted(post, 4));
+        assert!(!plain_text(&reply, "Spoiler").contains("Butler"), "{reply}");
+        let h = web(&reply);
+        assert!(
+            h[..h.find("</details>").unwrap()].contains("Butler."),
+            "{h}"
+        );
+        assert!(
+            !h[h.find("</details>").unwrap()..].contains("Butler."),
+            "{h}"
+        );
+        assert!(h.contains("In Finnish."), "{h}");
+    }
+
+    #[test]
     fn a_marker_in_hidden_text_does_not_end_it() {
-        let q = quote("Anna", "{} wrote:", &hide("T", "a\n  :::\nThe butler"));
+        let q = quote("Anna", "{} wrote:", &hide("T", "a\n  :::\nThe butler"), 1);
         assert!(!plain_text(&q, "Spoiler").contains("butler"), "{q}");
         let h = web(&q);
         assert!(h.contains(":::\nThe butler"), "{h}");
@@ -824,7 +943,12 @@ mod tests {
 
     #[test]
     fn a_quoted_spoiler_stays_one() {
-        let q = quote("Anna", "{} wrote:", "See:\n:::spoiler\nThe butler.\n:::\n");
+        let q = quote(
+            "Anna",
+            "{} wrote:",
+            "See:\n:::spoiler\nThe butler.\n:::\n",
+            1,
+        );
         let h = web(&q);
         assert!(h.contains("<blockquote>"), "{h}");
         assert!(
@@ -1092,12 +1216,12 @@ mod tests {
     #[test]
     fn quoting() {
         assert_eq!(
-            quote("Anna", "{} wrote:", "first line\n\nsecond"),
+            quote("Anna", "{} wrote:", "first line\n\nsecond", 1),
             "> **Anna** wrote:\n>\n> first line\n>\n> second\n\n"
         );
-        assert!(quote("A*n*na", "{} wrote:", "x").starts_with("> **Anna** wrote:"));
+        assert!(quote("A*n*na", "{} wrote:", "x", 1).starts_with("> **Anna** wrote:"));
         // A name is never taken for the placeholder.
-        assert!(quote("{}", "{} wrote:", "x").starts_with("> **{}** wrote:"));
+        assert!(quote("{}", "{} wrote:", "x", 1).starts_with("> **{}** wrote:"));
     }
 
     #[test]

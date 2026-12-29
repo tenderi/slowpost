@@ -663,20 +663,9 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
     Ok(n)
 }
 
-/// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
-/// and the notes on threads they started.
-pub(crate) async fn erase_posts_of(app: &App, member_id: i64) -> Result<usize> {
-    let (n, ups) = erase_plan(app, member_id).await?;
-    let mut tx = app.db.begin().await?;
-    erase_rows_of(&mut tx, member_id, &ups).await?;
-    tx.commit().await?;
-    uploads::remove_all_files(app, &ups).await;
-    Ok(n)
-}
-
 /// What erasing a member's posts will remove, read before the transaction:
 /// how many posts, and their images.
-async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
+pub(super) async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Upload>)> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM posts WHERE author_id = ? AND status IN ('delivered', 'waiting', 'draft')",
     )
@@ -686,9 +675,10 @@ async fn erase_plan(app: &App, member_id: i64) -> Result<(usize, Vec<uploads::Up
     Ok((ids.len(), uploads::of_posts(app, &ids).await?))
 }
 
-/// Erases a member's notes, post images (rows only; files after commit)
-/// and posts, on the caller's transaction.
-async fn erase_rows_of(
+/// Deletes every post a member wrote (delivered ones leave a "deleted" mark),
+/// their images (rows only; files after commit) and the notes on threads
+/// they started, on the caller's transaction.
+pub(super) async fn erase_rows_of(
     conn: &mut sqlx::SqliteConnection,
     member_id: i64,
     ups: &[uploads::Upload],

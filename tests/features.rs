@@ -509,20 +509,36 @@ async fn a_demoted_admins_open_invites_make_no_admins() {
 
 #[tokio::test]
 async fn admins_acting_at_once_leave_one_admin() {
-    for how in ["suspend", "demote", "leave"] {
+    for how in ["suspend", "demote", "leave", "leave and erase"] {
         let h = h().await;
         let a = h.admin().await;
         let b = h.join(Some(&a), "Inka", "admin").await;
+        let board = h.board(&a, "Books").await;
+        for m in [&a, &b] {
+            let t = thread(&h, m, board.id, "Club", "Hello").await;
+            prefs::set(&h.app, m, t, Mode::Followed).await.unwrap();
+        }
         let step = async |by: &Member, other: &Member| match how {
             "suspend" => members::set_status(&h.app, by, other.id, "suspended").await,
             "demote" => members::set_role(&h.app, by, other.id, "member").await,
-            _ => members::leave(&h.app, by, false).await,
+            _ => members::leave(&h.app, by, how == "leave and erase").await,
         };
         let (x, y) = tokio::join!(step(&a, &b), step(&b, &a));
         assert!(x.is_ok() != y.is_ok(), "{how}: {x:?} {y:?}");
-        let admins = members::list(&h.app).await.unwrap();
-        let left = admins.iter().filter(|m| m.is_admin() && m.is_active());
-        assert_eq!(left.count(), 1, "{how}");
+        let mut left = members::list(&h.app).await.unwrap();
+        left.retain(|m| m.is_admin() && m.is_active());
+        assert_eq!(left.len(), 1, "{how}");
+        // Whoever stays has lost nothing by trying to leave.
+        let kept: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM posts WHERE author_id = ?1 AND body_md = 'Hello'),
+                    (SELECT count(*) FROM thread_prefs WHERE member_id = ?1)",
+        )
+        .bind(left[0].id)
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+        assert_eq!(kept, (1, 1), "{how}");
+        assert_ne!(left[0].digest, "off", "{how}");
     }
 }
 

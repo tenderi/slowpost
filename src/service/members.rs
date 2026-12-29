@@ -312,33 +312,40 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
     if me.is_admin() && active_admins(app).await? <= 1 {
         return invalid("You're the only admin. Make someone else an admin before you leave.");
     }
+    // Read before the transaction, which holds the only connection.
+    let mut ups = Vec::new();
     if erase {
-        super::posts::erase_posts_of(app, me.id).await?;
-        if me.avatar_upload_id.is_some() {
-            set_avatar(app, me, None).await?;
+        (_, ups) = super::posts::erase_plan(app, me.id).await?;
+        if let Some(avatar) = me.avatar_upload_id {
+            ups.push(super::uploads::get(app, avatar).await?);
         }
-        sqlx::query("UPDATE members SET bio = '', signature = '' WHERE id = ?")
-            .bind(me.id)
-            .execute(&app.db)
-            .await?;
-        super::themes::delete_all_of(app, me.id).await?;
     }
-    sqlx::query("DELETE FROM thread_prefs WHERE member_id = ?")
-        .bind(me.id)
-        .execute(&app.db)
-        .await?;
-    sqlx::query("UPDATE members SET digest = 'off' WHERE id = ?")
-        .bind(me.id)
-        .execute(&app.db)
-        .await?;
+    // One transaction: whoever may not leave after all keeps everything.
     let mut tx = app.db.begin().await?;
     apply_status(&mut tx, app.now(), me.id, "removed").await?;
     keep_an_admin(&mut tx).await?;
+    if erase {
+        super::posts::erase_rows_of(&mut tx, me.id, &ups).await?;
+        sqlx::query("UPDATE members SET bio = '', signature = '' WHERE id = ?")
+            .bind(me.id)
+            .execute(&mut *tx)
+            .await?;
+        super::themes::delete_all_of(&mut tx, me.id).await?;
+    }
+    sqlx::query("DELETE FROM thread_prefs WHERE member_id = ?")
+        .bind(me.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE members SET digest = 'off' WHERE id = ?")
+        .bind(me.id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM undeliverable WHERE email = ?")
         .bind(&me.email)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    super::uploads::remove_all_files(app, &ups).await;
     Ok(())
 }
 

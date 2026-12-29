@@ -3288,66 +3288,73 @@ async fn admin_powers_are_off_until_a_linked_member_switches_them_on() {
 /// there, or it would go on working after the link has ended.
 #[tokio::test]
 async fn admin_mode_cannot_change_who_gets_into_the_account() {
-    let h = h_instant().await;
-    let (admin, inka, c) = linked(&h).await;
-    let bob = h.join(Some(&admin), "Bob", "member").await;
-    let ca = sign_in(&h, &admin).await;
-    start_admin_mode(&h, &admin, &c).await;
-    h.mail.take();
-    let link = format!("/admin/members/{}/alter-ego", bob.id);
-    for (path, body) in [
-        ("/profile/email", "email=inka.two%40example.org"),
-        ("/profile/leave", "sure=on"),
-        ("/invites", "admin=on"),
-        (link.as_str(), ""),
-        ("/passkeys/register/options", ""),
-    ] {
-        let r = send(&h, form(path, Some(&c), body)).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
-        assert!(r.body.contains("in admin mode"), "{path}");
-    }
-    let register = Request::post("/passkeys/register")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("sec-fetch-site", "same-origin")
-        .header(header::COOKIE, format!("slowpost_session={c}"))
-        .body(Body::from(
-            "{\"clientDataJson\":\"\",\"attestationObject\":\"\"}",
-        ))
-        .unwrap();
-    assert_eq!(send(&h, register).await.status, StatusCode::FORBIDDEN);
-    assert!(h.mail.take().is_empty());
-    assert!(h.reload(&admin).await.is_active());
-    let open = auth::open_invites(&h.app, &admin, h.now()).await.unwrap();
-    assert!(open.is_empty());
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let (admin, inka, c) = linked(&h).await;
+        sqlx::query("UPDATE members SET layout = ?")
+            .bind(layout)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let bob = h.join(Some(&admin), "Bob", "member").await;
+        let ca = sign_in(&h, &admin).await;
+        start_admin_mode(&h, &admin, &c).await;
+        h.mail.take();
+        let link = format!("/admin/members/{}/alter-ego", bob.id);
+        for (path, body) in [
+            ("/profile/email", "email=inka.two%40example.org"),
+            ("/profile/leave", "sure=on"),
+            ("/invites", "admin=on"),
+            (link.as_str(), ""),
+            ("/passkeys/register/options", ""),
+        ] {
+            let r = send(&h, form(path, Some(&c), body)).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+            assert!(r.body.contains("in admin mode"), "{path}");
+        }
+        let register = Request::post("/passkeys/register")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, format!("slowpost_session={c}"))
+            .body(Body::from(
+                "{\"clientDataJson\":\"\",\"attestationObject\":\"\"}",
+            ))
+            .unwrap();
+        assert_eq!(send(&h, register).await.status, StatusCode::FORBIDDEN);
+        assert!(h.mail.take().is_empty());
+        assert!(h.reload(&admin).await.is_active());
+        let open = auth::open_invites(&h.app, &admin, h.now()).await.unwrap();
+        assert!(open.is_empty());
 
-    // The pages don't offer it, and an ordinary invite still works.
-    let page = send(&h, get("/profile", Some(&c))).await.body;
-    for gone in ["/profile/email", "/profile/leave", "data-passkey-register"] {
-        assert!(!page.contains(gone), "{gone}");
-    }
-    let page = send(&h, get("/invites", Some(&c))).await.body;
-    assert!(!page.contains("name=\"admin\""));
-    let page = send(&h, get("/admin/members", Some(&c))).await.body;
-    assert!(!page.contains(&format!("{link}?")) && page.contains("Bob"));
-    let r = send(&h, form("/invites", Some(&c), "")).await;
-    assert!(r.body.contains("Your new invite link"));
+        // The pages don't offer it, and an ordinary invite still works.
+        let page = send(&h, get("/profile", Some(&c))).await.body;
+        for gone in ["/profile/email", "/profile/leave", "data-passkey-register"] {
+            assert!(!page.contains(gone), "{gone}");
+        }
+        let page = send(&h, get("/invites", Some(&c))).await.body;
+        assert!(!page.contains("name=\"admin\""));
+        let page = send(&h, get("/admin/members", Some(&c))).await.body;
+        assert!(!page.contains(&format!("{link}?")) && page.contains("Bob"));
+        let r = send(&h, form("/invites", Some(&c), "")).await;
+        assert!(r.body.contains("Your new invite link"));
 
-    // Signed in to the account itself, all of it is there. So it is for
-    // Inka's own account once she leaves admin mode.
-    let page = send(&h, get("/admin/members", Some(&ca))).await.body;
-    assert!(page.contains(&format!("{link}?")));
-    let r = send(&h, form("/invites", Some(&ca), "admin=on")).await;
-    assert!(r.body.contains("Your new invite link"));
-    send(&h, form("/admin-mode/end", Some(&c), "")).await;
-    let page = send(&h, get("/profile", Some(&c))).await.body;
-    assert!(page.contains("/profile/email") && page.contains("/profile/leave"));
-    let r = send(
-        &h,
-        form("/profile/email", Some(&c), "email=i%40example.org"),
-    )
-    .await;
-    assert!(r.location().contains("notice="), "{}", r.location());
-    assert_eq!(h.mail.take()[0].to, inka.email);
+        // Signed in to the account itself, all of it is there. So it is for
+        // Inka's own account once she leaves admin mode.
+        let page = send(&h, get("/admin/members", Some(&ca))).await.body;
+        assert!(page.contains(&format!("{link}?")));
+        let r = send(&h, form("/invites", Some(&ca), "admin=on")).await;
+        assert!(r.body.contains("Your new invite link"));
+        send(&h, form("/admin-mode/end", Some(&c), "")).await;
+        let page = send(&h, get("/profile", Some(&c))).await.body;
+        assert!(page.contains("/profile/email") && page.contains("/profile/leave"));
+        let r = send(
+            &h,
+            form("/profile/email", Some(&c), "email=i%40example.org"),
+        )
+        .await;
+        assert!(r.location().contains("notice="), "{}", r.location());
+        assert_eq!(h.mail.take()[0].to, inka.email);
+    }
 }
 
 #[tokio::test]

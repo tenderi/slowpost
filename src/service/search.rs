@@ -97,14 +97,17 @@ fn visible_snippet(text: &str, q: &str) -> String {
     out
 }
 
-/// Whether every word of `q` is somewhere in the title, whatever the case and
-/// the order. Also inside a word: "lämmitys" finds "Öljylämmitys".
+/// Whether every word of `q`, which is `plain`, is somewhere in the title,
+/// whatever the case and the order. Also inside a word: "lämmitys" finds
+/// "Öljylämmitys".
 fn in_title(title: &str, q: &str) -> bool {
-    let title = text::composed(title).to_lowercase();
-    text::composed(q)
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| title.contains(word))
+    let title = plain(title);
+    q.split_whitespace().all(|word| title.contains(word))
+}
+
+/// Text as titles are searched: small letters, each written in one way.
+fn plain(s: &str) -> String {
+    text::composed(s).to_lowercase()
 }
 
 /// What to narrow a search to. 0 means any board or any author.
@@ -232,7 +235,8 @@ pub async fn titles(app: &App, q: &str, f: Filters) -> Result<Vec<TitleHit>> {
     .bind(f.board_id)
     .fetch_all(&app.db)
     .await?;
-    hits.retain(|h| in_title(&h.title, q));
+    let q = plain(q);
+    hits.retain(|h| in_title(&h.title, &q));
     hits.truncate(10);
     Ok(hits)
 }
@@ -272,10 +276,10 @@ mod tests {
             "50%",
             "c++",
         ] {
-            assert!(in_title(title, q), "{q}");
+            assert!(in_title(title, &plain(q)), "{q}");
         }
         for q in ["olja", "kahvi maito", "50_", "tee, vai"] {
-            assert!(!in_title(title, q), "{q}");
+            assert!(!in_title(title, &plain(q)), "{q}");
         }
     }
 }

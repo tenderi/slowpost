@@ -13,7 +13,7 @@ use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
 use crate::db::{parse_ts, ts};
 use crate::domain::{schedule, text};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Post {
@@ -391,34 +391,50 @@ async fn check_daily_cap(
     not_before: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if s.posts_per_thread_per_day > 0 {
-        let day_of = |t: DateTime<Utc>| t.with_timezone(&app.cfg.tz).date_naive();
-        let day = day_of(not_before.unwrap_or(now));
-        let next = day.succ_opt().unwrap_or(day);
-        let that_day: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered')
-             AND COALESCE(not_before, sent_at) >= ? AND COALESCE(not_before, sent_at) < ?",
-        )
-        .bind(thread_id)
-        .bind(me.id)
-        .bind(ts(schedule::start_of_day(app.cfg.tz, day)))
-        .bind(ts(schedule::start_of_day(app.cfg.tz, next)))
-        .fetch_one(&app.db)
-        .await?;
-        if that_day >= s.posts_per_thread_per_day {
-            if day != day_of(now) {
-                return invalid(format!(
-                    "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
-                    s.posts_per_thread_per_day
-                ));
-            }
-            return invalid(format!(
-                "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
-                s.posts_per_thread_per_day
-            ));
-        }
+    let day = local_day(app, not_before.unwrap_or(now));
+    if !cap_is_full(app, me, thread_id, s, day).await? {
+        return Ok(());
     }
-    Ok(())
+    if day != local_day(app, now) {
+        return invalid(format!(
+            "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+            s.posts_per_thread_per_day
+        ));
+    }
+    invalid(format!(
+        "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
+        s.posts_per_thread_per_day
+    ))
+}
+
+fn local_day(app: &App, t: DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(&app.cfg.tz).date_naive()
+}
+
+/// Whether the member's posts in a thread for one day are as many as the
+/// forum allows.
+async fn cap_is_full(
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    s: &settings::Settings,
+    day: NaiveDate,
+) -> Result<bool> {
+    if s.posts_per_thread_per_day <= 0 {
+        return Ok(false);
+    }
+    let next = day.succ_opt().unwrap_or(day);
+    let that_day: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered')
+         AND COALESCE(not_before, sent_at) >= ? AND COALESCE(not_before, sent_at) < ?",
+    )
+    .bind(thread_id)
+    .bind(me.id)
+    .bind(ts(schedule::start_of_day(app.cfg.tz, day)))
+    .bind(ts(schedule::start_of_day(app.cfg.tz, next)))
+    .fetch_one(&app.db)
+    .await?;
+    Ok(that_day >= s.posts_per_thread_per_day)
 }
 
 /// A reply sent straight away, without a draft (reply by email). Returns the
@@ -794,6 +810,21 @@ pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc
     own_post(&p, me)?;
     if p.status != "waiting" {
         return invalid("Send the post first; only a waiting post can be delivered at once.");
+    }
+    // One meant for another day now counts on this one, and frees its own.
+    let today = local_day(app, now);
+    if p.not_before().is_some_and(|nb| local_day(app, nb) != today) {
+        if cap_is_full(app, me, p.thread_id, &s, today).await? {
+            return invalid(format!(
+                "This forum takes it slow: {} post(s) per thread per day. This one goes out on the day you chose.",
+                s.posts_per_thread_per_day
+            ));
+        }
+        sqlx::query("UPDATE posts SET not_before = ? WHERE id = ? AND status = 'waiting'")
+            .bind(ts(now))
+            .bind(p.id)
+            .execute(&app.db)
+            .await?;
     }
     deliver_ids(app, &[(p.id, p.thread_id)], now).await
 }
@@ -1397,7 +1428,9 @@ pub async fn admin_update_thread(
         thread: Some(thread_id),
         post: None,
     };
-    if old.title != title {
+    // The form sends the title along; an old one may have letters in two
+    // pieces.
+    if text::composed(&old.title) != title {
         let what = moderation::action::RENAME;
         moderation::record(&mut tx, now, me, what, target, &old.title).await?;
     }

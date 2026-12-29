@@ -1382,18 +1382,18 @@ fn untitled(title: &str) -> bool {
             .any(|l| i18n::tr(*l, "Untitled draft") == title)
 }
 
-/// Whether the form holds just what is stored.
+/// Whether the form holds just what is stored. It's compared as it would be
+/// stored; older posts and titles may have letters in two pieces, which are
+/// put together only when they're saved again.
 fn same_text(f: &MultiForm, title: Option<&str>, body: &str) -> bool {
+    use crate::domain::text;
     let same_title = match (title, f.fields.get("title")) {
         (Some(stored), Some(sent)) => {
-            crate::domain::text::title(sent).is_ok_and(|s| s == stored)
+            text::title(sent).is_ok_and(|s| s == text::composed(stored))
                 || (untitled(sent) && untitled(stored))
         }
         _ => true,
     };
-    use crate::domain::text;
-    // Compared as it would be stored. Older posts may have letters in two
-    // pieces, which are put together only when they're saved again.
     same_title
         && text::body(f.get("body"), false).is_ok_and(|b| b == text::composed(body.trim_end()))
 }

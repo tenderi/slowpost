@@ -6424,3 +6424,24 @@ async fn the_invite_page_says_how_posts_are_delivered() {
         assert_eq!(page.contains("a few times a day"), batched);
     }
 }
+
+/// A post whose title was stored in two pieces, sent just before the new
+/// version started; Send pressed once more on the page still open.
+#[tokio::test]
+async fn a_second_click_on_a_post_with_an_older_title() {
+    let d = desk("cards").await;
+    let new = format!("/b/{}/new", d.slug);
+    let open = d.open(&new).await;
+    let title = "Sa\u{308}a\u{308}";
+    let r = d.press(&open, &new, "draft", title, "text").await;
+    let edit = r.location().split('?').next().unwrap().to_string();
+    let open = d.open(&edit).await;
+    d.press(&open, &edit, "send", title, "text").await;
+    sqlx::query("UPDATE threads SET title = ? WHERE title = 'Sää'")
+        .bind(title)
+        .execute(&d.h.app.db)
+        .await
+        .unwrap();
+    let r = d.press(&open, &edit, "send", title, "text").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+}

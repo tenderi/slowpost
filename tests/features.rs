@@ -3847,3 +3847,111 @@ async fn a_job_goes_on_after_a_crash() {
     guarded(&h.app, |j| &j.background, "test", work).await;
     assert_eq!(error().await, None);
 }
+
+async fn cap_of_one(h: &H) {
+    use slowpost::service::settings;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.posts_per_thread_per_day = 1;
+    settings::save(&h.app, &s).await.unwrap();
+}
+
+#[tokio::test]
+async fn post_now_doesnt_get_around_the_daily_cap() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(&h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let mut out = 0;
+    for day in 21..=24 {
+        let Ok(d) = posts::save_reply(&h.app, &anna, t.id, "more", h.now()).await else {
+            continue;
+        };
+        let at = Some(hel(2026, 12, day, 9, 0));
+        if posts::send_at(&h.app, &anna, d.id, at, h.now())
+            .await
+            .is_ok()
+            && posts::deliver_now(&h.app, &anna, d.id, h.now())
+                .await
+                .is_ok()
+        {
+            out += 1;
+        }
+    }
+    // And an ordinary one on top.
+    if let Ok(d) = posts::save_reply(&h.app, &anna, t.id, "again", h.now()).await
+        && posts::send(&h.app, &anna, d.id, h.now()).await.is_ok()
+    {
+        out += 1;
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM posts WHERE author_id = ? AND status = 'delivered' AND delivered_at >= ?",
+    )
+    .bind(anna.id)
+    .bind(slowpost::db::ts(hel(2026, 12, 19, 0, 0)))
+    .fetch_one(&h.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (out, n),
+        (1, 1),
+        "posts by one member in one thread on one day"
+    );
+}
+
+#[tokio::test]
+async fn post_now_frees_the_day_it_was_meant_for() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(&h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let d = posts::save_reply(&h.app, &anna, t.id, "one", h.now())
+        .await
+        .unwrap();
+    let at = Some(hel(2026, 12, 25, 9, 0));
+    posts::send_at(&h.app, &anna, d.id, at, h.now())
+        .await
+        .unwrap();
+    posts::deliver_now(&h.app, &anna, d.id, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 25, 10, 0));
+    let d = posts::save_reply(&h.app, &anna, t.id, "two", h.now())
+        .await
+        .unwrap();
+    let r = posts::send(&h.app, &anna, d.id, h.now()).await;
+    assert!(r.is_ok(), "{:?}", r.map_err(|e| e.to_string()));
+}
+
+#[tokio::test]
+async fn moving_an_old_thread_isnt_logged_as_a_rename() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (a, b) = (h.board(&admin, "A").await, h.board(&admin, "B").await);
+    let (t, _) = posts::new_thread(&h.app, &admin, a.id, "x", "x", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 19, 18, 0));
+    h.deliver().await;
+    let old = "Sa\u{308}a\u{308}";
+    sqlx::query("UPDATE threads SET title = ? WHERE id = ?")
+        .bind(old)
+        .bind(t.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    // The form sends the title as it was drawn.
+    posts::admin_update_thread(&h.app, &admin, t.id, old, b.id)
+        .await
+        .unwrap();
+    let (log, _) = moderation::entries(&h.app, &admin, 0).await.unwrap();
+    let actions: Vec<_> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["move"]);
+}

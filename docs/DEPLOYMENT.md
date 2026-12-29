@@ -240,12 +240,12 @@ Download the new release, check it as in step 1 (with the new tag), and run `./d
 
 If you run the forum from your own fork, GitHub Actions can deploy every change merged to `main` once CI passes on it (`.github/workflows/deploy.yml`). The workflow builds the static binary. If it is still `main`'s newest commit, `deploy/send.sh` pipes it over SSH to `deploy/receive.sh` on the server (an older CI run finishing late is skipped). The receiver:
 
-1. Checks the upload: a static x86-64 ELF of a plausible size. It never runs it: only the service does, as its own user.
+1. Checks the upload: the SHA-256 that `send.sh` sent with it, and that it's a static x86-64 ELF of a plausible size. It never runs it: only the service does, as its own user.
 2. Snapshots the database into `/var/backups/slowpost`, keeping the newest 5.
 3. Swaps the binary, keeping the old one as `slowpost.prev`, and restarts.
 4. Watches the service for 30 seconds. If the restart fails, or the service doesn't stay up and answer `/healthz`, it puts the snapshot and the old binary back and fails the workflow.
 
-The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. The log is `/var/log/slowpost-deploy.log`. `deploy/test-deploy.sh` (run by CI) checks both scripts with stubs.
+The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. If the connection is lost or the workflow is cancelled, a complete upload is still deployed or rolled back to the end, and the log says which. The log is `/var/log/slowpost-deploy.log`. `deploy/test-deploy.sh` (run by CI) checks both scripts with stubs.
 
 On the server, as root:
 
@@ -256,7 +256,9 @@ ssh-keygen -t ed25519 -N '' -C slowpost-deploy -f /root/slowpost-deploy
 echo "restrict,command=\"/usr/local/lib/slowpost/receive\" $(cat /root/slowpost-deploy.pub)" >> /root/.ssh/authorized_keys
 ```
 
-The key can then only hand the server a Slowpost binary. In the repository's **Settings → Secrets and variables → Actions**:
+Merging a change to `deploy/receive.sh` doesn't install it: run the `install` line again when the changelog says so.
+
+The key can then only hand the server a Slowpost binary. The workflow builds in one job and sends from another, so the code that runs during a build (every dependency's) never has the key. In the repository's **Settings → Secrets and variables → Actions**:
 
 - Secret `DEPLOY_SSH_KEY`: the contents of `/root/slowpost-deploy`. Then delete that file from the server.
 - Secret `DEPLOY_HOST`: `root@forum.example.org`.

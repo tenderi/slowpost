@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode, header};
 use common::{H, h, h_instant, h_mail, hel};
 use http_body_util::BodyExt;
 use slowpost::service::members::Member;
-use slowpost::service::{auth, posts};
+use slowpost::service::{auth, boards, posts, settings};
 use tower::ServiceExt;
 
 struct Res {
@@ -858,7 +858,7 @@ async fn pages_render_for_members_and_admins() {
         form("/profile", Some(&cn), "display_name=&bio=&digest=daily"),
     )
     .await;
-    assert!(r.location().contains("error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
         send(&h, get("/members", Some(&ca)))
             .await
@@ -926,7 +926,7 @@ async fn a_member_can_read_the_forum_in_finnish() {
         ),
     )
     .await;
-    assert!(r.location().contains("error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
     // Back to the forum's language.
     send(
@@ -1743,7 +1743,7 @@ async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
         ),
     )
     .await;
-    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     let r = send(
         &h,
         form(
@@ -1766,7 +1766,7 @@ async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
         ),
     )
     .await;
-    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&anna).await.hold_minutes, 10);
 
     let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
@@ -2501,7 +2501,7 @@ async fn the_classic_layout_is_a_choice_with_the_same_destinations() {
         form("/profile", Some(&ca), &format!("{profile}&layout=wide")),
     )
     .await;
-    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&admin).await.layout, "cards");
     send(
         &h,
@@ -3175,7 +3175,7 @@ async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
         form("/profile", Some(&ca), &format!("{profile}&text_size=huge")),
     )
     .await;
-    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&admin).await.text_size, "normal");
 
     send(
@@ -5301,7 +5301,7 @@ async fn a_board_can_offer_a_starting_text() {
             form(&path, Some(&ca), &format!("name=Books&template={too_long}")),
         )
         .await;
-        assert!(r.location().starts_with("/admin/boards?error="), "{layout}");
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
 
         let c = sign_in(&h, &anna).await;
         let p = send(&h, get("/b/books/new", Some(&c))).await.body;
@@ -5989,5 +5989,150 @@ async fn the_page_that_reads_a_thread_doesnt_count_it_as_unread() {
         let page = send(&h, get(&format!("/t/{last}"), Some(&a))).await.body;
         assert!(page.contains("1 unread thread(s)"), "{layout}");
         assert!(!page.contains("2 unread thread(s)"), "{layout}");
+    }
+}
+
+/// The values a form shows: what a browser would send if it was sent as is.
+fn shown_in(page: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in page
+        .split('<')
+        .filter(|t| t.contains(&format!("name=\"{name}\"")))
+    {
+        if tag.starts_with("textarea") {
+            out.push(tag.split_once('>').unwrap().1.to_string());
+        } else if tag.starts_with("input") && (!tag.contains("radio") || tag.contains(" checked")) {
+            let v = tag.split_once("value=\"").map_or("", |v| v.1);
+            out.push(v.split('"').next().unwrap().to_string());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn refused_settings_come_back_as_they_were_typed() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Hello").await;
+        let a = sign_in(&h, &admin).await;
+        let send_with = async |slots: &str| {
+            let body = format!(
+                "instance_name=Our+place&language=en&about_fi=Hei&about_en=Hi&delivery=batches&delivery_slots={slots}&hold_minutes=60&digest_time=6.30&posts_per_thread_per_day=3&max_upload_mb=9&max_full_quality_mb=19&storage_quota_mb=500&invite_quota=4&intro_board={}",
+                b.id
+            );
+            send(&h, form("/admin/settings", Some(&a), &body)).await
+        };
+        let r = send_with("at+seven").await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        for (name, value) in [
+            ("instance_name", "Our place"),
+            ("about_fi", "Hei"),
+            ("about_en", "Hi"),
+            ("delivery", "batches"),
+            ("delivery_slots", "at seven"),
+            ("hold_minutes", "60"),
+            ("digest_time", "6.30"),
+            ("posts_per_thread_per_day", "3"),
+            ("max_upload_mb", "9"),
+            ("max_full_quality_mb", "19"),
+            ("storage_quota_mb", "500"),
+            ("invite_quota", "4"),
+        ] {
+            assert_eq!(shown_in(&r.body, name), [value], "{layout} {name}");
+        }
+        assert!(r.body.contains(&format!("value=\"{}\" selected", b.id)));
+        assert!(r.body.contains("data-unsaved"));
+        let s = settings::load(&h.app).await.unwrap();
+        assert!(
+            !s.batched && s.instance_name != "Our place",
+            "nothing saved"
+        );
+
+        // Times may be written the Finnish way.
+        assert_eq!(send_with("7.00,+18.00").await.status, StatusCode::SEE_OTHER);
+        let s = settings::load(&h.app).await.unwrap();
+        assert_eq!((s.batched, s.slots.len(), s.hold_minutes), (true, 2, 60));
+        assert_eq!(s.intro_board, Some(b.id));
+
+        // An open page can't choose a board that has been deleted since.
+        boards::delete(&h.app, &admin, b.id).await.unwrap();
+        send_with("7.00").await;
+        let s = settings::load(&h.app).await.unwrap();
+        assert_eq!(s.intro_board, None, "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn what_is_typed_about_a_board_survives_its_other_buttons() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        h.board(&admin, "First").await;
+        let b = h.board(&admin, "Second").await;
+        posts::new_thread(&h.app, &admin, b.id, "Trip", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let a = sign_in(&h, &admin).await;
+        let path = format!("/admin/boards/{}", b.id);
+        let typed = "name=Renamed&description=New+words&template=Book:";
+        // It isn't empty, so it can't be deleted.
+        let r = send(&h, form(&format!("{path}/delete"), Some(&a), typed)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(shown_in(&r.body, "name").contains(&"Renamed".into()));
+        assert!(shown_in(&r.body, "template").contains(&"Book:".into()));
+        assert_eq!(boards::get(&h.app, b.id).await.unwrap().name, "Second");
+        // Moving it saves the rest too.
+        let r = send(&h, form(&format!("{path}/up"), Some(&a), typed)).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}");
+        let first = &boards::list(&h.app).await.unwrap()[0];
+        assert_eq!((first.id, first.name.as_str()), (b.id, "Renamed"));
+        assert_eq!(first.template, "Book:");
+        // A new board without a name.
+        let r = send(
+            &h,
+            form("/admin/boards", Some(&a), "name=+&description=Trips"),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(shown_in(&r.body, "description").contains(&"Trips".into()));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_profile_comes_back_as_it_was_typed() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let a = sign_in(&h, &anna).await;
+        let r = send(
+            &h,
+            form(
+                "/profile",
+                Some(&a),
+                "display_name=Anna+B&bio=I+like+boats&signature=1%0D%0A2%0D%0A3%0D%0A4&digest=weekly&auto_follow=joined&hold_minutes=10&layout=classic&text_size=large&language=en",
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        for (name, value) in [
+            ("display_name", "Anna B"),
+            ("bio", "I like boats"),
+            ("digest", "weekly"),
+            ("auto_follow", "joined"),
+            ("layout", "classic"),
+            ("text_size", "large"),
+        ] {
+            assert_eq!(shown_in(&r.body, name), [value], "{layout} {name}");
+        }
+        assert!(shown_in(&r.body, "signature")[0].ends_with("3\r\n4"));
+        assert!(r.body.contains("value=\"10\" selected"));
+        assert!(r.body.contains("data-unsaved"));
+        let me = h.reload(&anna).await;
+        assert_eq!((me.display_name.as_str(), me.bio.as_str()), ("Anna", ""));
     }
 }

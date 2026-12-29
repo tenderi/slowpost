@@ -42,6 +42,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Many messages were in English on Finnish pages: most of those with a number or a name in them ("That file is over the 10 MB limit."), and the checks on titles, names, image formats and settings.
 - A footnote in a reply was mixed up with one in the post it quotes when both had the same label, such as `[^1]`. Quoted footnotes now get labels of their own.
 - Copied spreadsheet cells were pasted as a picture of them instead of as text.
+- When the settings, a board or your profile can't be saved, the form comes back as you typed it. Moving a board up or down also saves what was typed in its form.
+- Times can be typed the Finnish way (`7.00`), and a "send later" date must have a year between 2000 and 9998.
+- An old settings page can no longer choose a deleted board as the introductions board.
 - A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.

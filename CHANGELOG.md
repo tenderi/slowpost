@@ -34,6 +34,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Text typed while an image uploaded was lost.
 - Clicking Send twice could post twice.
 - "Draft saved" was shown for a post that had already been sent, though nothing was saved.
+- After five sign-in links in an hour, a member had to wait out the hour even when none of the links worked any longer. A new one now comes as soon as the others have expired or been used.
 - A thread could be published under the title "Untitled draft". It now asks for a title.
 - Copied spreadsheet cells were pasted as a picture of them instead of as text.
 - A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.

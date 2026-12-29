@@ -416,7 +416,7 @@ Schema differences from the sketch above:
 - `thread_prefs` (muted or followed, with the seq following started from) and `email_tokens` (reply, new-thread and unsubscribe tokens) for email in and out.
 - `passkeys` (COSE public key, algorithm, counter, a name) and `webauthn_challenges`.
 - `members.language` (`''` follows the forum's language, set in the admin settings).
-- `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member).
+- `login_tokens.purpose` tells sign-in, joining and address-change links apart, and `created_at` drives the sign-in rate limit (5 an hour per member, and one more whenever none of them works any longer: the limit is there to spare the mailbox, not to keep its owner out).
 - `members.hold_minutes` (0, 5, 10 or 30): how long the member's own posts wait in instant mode.
 - `threads.note_md`, `note_visible`, `note_edited_at` and `note_edited_by` hold the optional thread note.
 - `members.theme` (`''` follows the forum's default, else a built-in theme's name or `t<id>`) and `themes` (owner, name, source, shared). The forum's default is the `forum_theme` setting.

@@ -305,7 +305,8 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
         return Ok(());
     };
     let raw = random_token();
-    // Someone typing a member's address over and over must not flood them.
+    // Someone typing a member's address over and over must not flood them,
+    // nor use up the hour's links: whoever has none that still works gets one.
     // One statement, which also checks that the address is still theirs: a
     // change of address can land after the lookup above, and it cancels only
     // the links that exist by then.
@@ -313,7 +314,9 @@ pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result
         "INSERT INTO login_tokens (token_hash, purpose, member_id, created_at, expires_at)
          SELECT ?1, 'login', id, ?2, ?3 FROM members
          WHERE id = ?4 AND email = ?5 AND status = 'active'
-           AND (SELECT count(*) FROM login_tokens WHERE member_id = ?4 AND purpose = 'login' AND created_at > ?6) < ?7",
+           AND ((SELECT count(*) FROM login_tokens WHERE member_id = ?4 AND purpose = 'login' AND created_at > ?6) < ?7
+             OR NOT EXISTS (SELECT 1 FROM login_tokens WHERE member_id = ?4 AND purpose = 'login'
+                            AND used_at IS NULL AND expires_at > ?2))",
     )
     .bind(sha256_hex(&raw))
     .bind(ts(now))

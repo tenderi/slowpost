@@ -6445,3 +6445,156 @@ async fn a_second_click_on_a_post_with_an_older_title() {
     let r = d.press(&open, &edit, "send", title, "text").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
 }
+
+
+/// The files under the uploads folder, and those the database knows of.
+async fn image_files(h: &H) -> (Vec<String>, Vec<String>) {
+    let dir = h.app.cfg.uploads_dir();
+    let mut on_disk = Vec::new();
+    for month in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(month.path()).unwrap().flatten() {
+            let path = f.path();
+            on_disk.push(path.strip_prefix(&dir).unwrap().display().to_string());
+        }
+    }
+    on_disk.sort();
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT path FROM uploads UNION SELECT thumb_path FROM uploads ORDER BY 1",
+    )
+    .fetch_all(&h.app.db)
+    .await
+    .unwrap();
+    (on_disk, known)
+}
+
+/// Sends a request and hangs up after `polls` steps of the server's work,
+/// which drops what the server was doing for it. Returns whether the answer
+/// had come by then.
+async fn hang_up_after(h: &H, polls: usize, req: Request<Body>) -> bool {
+    let mut answer = Box::pin(slowpost::web::router(h.app.clone()).oneshot(req));
+    let mut left = polls;
+    std::future::poll_fn(|cx| {
+        if left == 0 {
+            return std::task::Poll::Ready(false);
+        }
+        if answer.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(true);
+        }
+        left -= 1;
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_change_is_finished_although_its_sender_hangs_up() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let c = sign_in(&h, &admin).await;
+    let image = jpeg(60, 40);
+    let settled = async || {
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let (disk, known) = image_files(&h).await;
+            let busy = h.app.image_permits.available_permits() == 0;
+            if disk == known && !busy {
+                return;
+            }
+        }
+        let (disk, known) = image_files(&h).await;
+        assert_eq!(disk, known, "files nobody knows of, or images without one");
+    };
+    // An image for a new draft, given up at every step of the way.
+    for polls in 1..500 {
+        let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "x", false, h.now())
+            .await
+            .unwrap();
+        let fields = [("title", "Lake"), ("body", "Look"), ("action", "upload")];
+        let edit = format!("/p/{}/edit", p.id);
+        let up = hang_up_after(&h, polls, multipart(&edit, &c, &fields, Some(&image))).await;
+        settled().await;
+        // Then the draft is discarded, given up the same way.
+        let discard = form(&format!("/p/{}/discard", p.id), Some(&c), "");
+        let gone = hang_up_after(&h, polls, discard).await;
+        settled().await;
+        let posts_left: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM threads WHERE id NOT IN (SELECT thread_id FROM posts)",
+        )
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+        assert!(posts_left.is_empty(), "{polls}: a thread without posts");
+        if up && gone {
+            println!("{polls} steps");
+            return;
+        }
+    }
+    panic!("no answer came");
+}
+
+#[tokio::test]
+async fn an_image_for_a_draft_that_is_gone_leaves_nothing() {
+    use slowpost::service::uploads::{self, Kind};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "", false, h.now())
+        .await
+        .unwrap();
+    // The draft is discarded elsewhere while its image waits to be worked on.
+    let hold = h.app.image_permits.clone().acquire_owned().await.unwrap();
+    let (app, me, now) = (h.app.clone(), admin.clone(), h.now());
+    let kind = Kind::Post {
+        full_quality: false,
+    };
+    let image = jpeg(60, 40);
+    let up =
+        tokio::spawn(async move { uploads::store(&app, &me, Some(p.id), image, kind, now).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    posts::discard_draft(&h.app, &admin, p.id).await.unwrap();
+    drop(hold);
+    let err = up.await.unwrap().unwrap_err();
+    assert_eq!(err.to_string(), "That post was deleted.");
+    assert_eq!(image_files(&h).await, (vec![], vec![]));
+}
+
+#[tokio::test]
+async fn two_pictures_at_once_leave_one() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let up = |w| {
+        let fields = [("action", "upload")];
+        send(
+            &h,
+            multipart("/profile/avatar", &c, &fields, Some(&jpeg(w, 90))),
+        )
+    };
+    let (a, b) = tokio::join!(up(100), up(120));
+    for r in [a, b] {
+        assert!(r.location().contains("notice="), "{}", r.location());
+    }
+    let (disk, known) = image_files(&h).await;
+    assert_eq!(disk, known);
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads")
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    // One left over from before is tidied away; the one in use stays.
+    sqlx::query("UPDATE members SET avatar_upload_id = NULL")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let r = up(140).await;
+    assert!(r.location().contains("notice="));
+    h.advance(chrono::TimeDelta::days(2));
+    assert_eq!(slowpost::service::uploads::prune(&h.app).await.unwrap(), 1);
+    let me = h.reload(&admin).await;
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads")
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(Some(left[0]), me.avatar_upload_id);
+}

@@ -49,6 +49,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The print view is light on a dark device too. An address with a mistake in it gives the forum's own page in the reader's language.
 - Clicking Send twice could post twice.
 - Two things done to one post at the same moment, such as deleting it while its author saves it, could leave it half done: a deleted post with text, or a sent one gone. One of the two now happens, and the other is refused.
+- What you do is finished even if the connection breaks half-way. An image could be left on the server without a post, or a thread without its post.
+- Uploading a profile picture twice at once left one of them on the server for good. Such leftovers are now deleted with the unused images.
 - An action could fail with an error page while a command such as `slowpost invite` was writing to the database. It now waits for its turn.
 - When the disk is full, posting gives an error page and a line in the log. It used to say "There's nothing here."
 - After signing out, the browser's Back button no longer shows the pages you had open.

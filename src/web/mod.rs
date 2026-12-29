@@ -70,6 +70,7 @@ pub fn router(app: App) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(arrive_in_time))
         .layer(middleware::from_fn(own_messages))
+        .layer(middleware::from_fn(to_the_end))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -414,6 +415,19 @@ async fn own_messages(mut req: Request, next: Next) -> Response {
         *req.uri_mut() = uri;
     }
     next.run(req).await
+}
+
+/// Runs a request that may change something on a task of its own, so that it
+/// is finished even if its sender goes away. The server drops a page's work
+/// with its connection, which would leave a post without its images, or
+/// images without a post.
+async fn to_the_end(req: Request, next: Next) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    tokio::spawn(next.run(req)).await.unwrap_or_else(|e| {
+        WebError(AppError::Other(anyhow::anyhow!("a request crashed: {e}"))).into_response()
+    })
 }
 
 /// Refuses state-changing requests that a browser marks as coming from

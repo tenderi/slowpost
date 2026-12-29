@@ -557,7 +557,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "That thread can't take replies yet.",
         "Ketjuun ei voi vielä vastata.",
     ),
-    ("That thread isn't there.", "Ketjua ei ole."),
     ("That thread no longer exists.", "Ketjua ei enää ole."),
     (
         "That would take you over your {} MB of image storage. Delete an old image post, or ask an admin.",
@@ -1798,4 +1797,12 @@ pub static TABLE: &[(&str, &str)] = &[
         "Muiden avoimet kutsut, joilla tulee ylläpitäjäksi",
     ),
     ("Made on the server", "Luotu palvelimella"),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka käyttäjä on lähtenyt foorumilta, eikä kutsu palauta sellaista tiliä.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
+    ),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Olet jo sen jäsen, joten mikään ei muuttunut.\n\nJos se olit sinä, kirjaudu sisään täällä:\n{}\n\nJos et, voit jättää tämän viestin huomiotta.\n",
+    ),
 ];

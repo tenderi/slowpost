@@ -874,11 +874,11 @@ pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
 /// Without batches anyone may skip their own hold.
 pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc>) -> Result<()> {
     let s = settings::load(app).await?;
+    let p = get_post(app, post_id).await?;
+    own_post(&p, me)?;
     if s.batched && !me.is_admin() {
         return forbidden("Only admins can deliver a post at once.");
     }
-    let p = get_post(app, post_id).await?;
-    own_post(&p, me)?;
     if p.status != "waiting" {
         return invalid("Send the post first; only a waiting post can be delivered at once.");
     }
@@ -1500,7 +1500,7 @@ pub async fn admin_update_thread(
     // An unpublished thread is its author's alone: its title mustn't reach
     // the log, and admins can't see it to rename it anyway.
     if !old.is_delivered() {
-        return invalid("That thread isn't there.");
+        return Err(AppError::NotFound);
     }
     let old_board = super::boards::get(app, old.board_id).await?;
     super::boards::get(app, board_id).await?;

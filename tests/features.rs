@@ -3831,12 +3831,34 @@ async fn an_invite_doesnt_bring_back_someone_who_left() {
             .1
     };
     let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Anna", h.now()).await;
-    let told = |r: Result<(), AppError>| r.unwrap_err().to_string();
-    assert!(told(join(&invite().await).await).contains("Sign in instead"));
+    // The page says the same whoever has the address, also when no email
+    // goes out; what it is is said in the email.
+    let told = async |member: bool| {
+        let raw = invite().await;
+        h.mail.take();
+        join(&raw).await.unwrap();
+        let mail = h.mail.take().pop().unwrap();
+        assert_eq!(mail.to, anna.email);
+        assert!(!mail.text.contains("/login/"), "no link that signs in");
+        assert_eq!(mail.text.contains("/login\n"), member);
+        *h.mail.fail.lock().unwrap() = true;
+        let taken = join(&raw).await.unwrap_err();
+        let free = auth::start_join(&h.app, &raw, "nobody@example.org", "N", h.now()).await;
+        assert_eq!(format!("{taken:?}"), format!("{:?}", free.unwrap_err()));
+        *h.mail.fail.lock().unwrap() = false;
+        // It counts like any other, so one invite can't mail the owner on
+        // and on.
+        for _ in 3..auth::LOGIN_RATE_MAX {
+            join(&raw).await.unwrap();
+        }
+        assert!(join(&raw).await.is_err());
+        mail.text
+    };
+    assert!(told(true).await.contains("a member there already"));
 
     // She confirms an address elsewhere and leaves before using the link.
     members::leave(&h.app, &anna, false).await.unwrap();
-    assert!(told(join(&invite().await).await).contains("Ask an admin"));
+    assert!(told(false).await.contains("ask an admin"));
     sqlx::query("UPDATE members SET email = 'other@example.org' WHERE id = ?")
         .bind(anna.id)
         .execute(&h.app.db)

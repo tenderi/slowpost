@@ -288,9 +288,9 @@ pub async fn start_join(
     let inv = check_invite(app, raw_invite, now).await?;
     let email = text::email(email).map_err(AppError::Invalid)?;
     let name = text::display_name(display_name).map_err(AppError::Invalid)?;
-    if let Some(m) = members::by_email(app, &email).await? {
-        return taken(&m.status);
-    }
+    // Not said to the one who asks: one invite could try out any number of
+    // addresses. The email says it, to whoever has the address.
+    let owner = members::by_email(app, &email).await?;
     let raw = random_token();
     // The address is the visitor's to choose, so an invite must not become a
     // way to mail strangers. Counting and inserting is one statement, so two
@@ -314,14 +314,58 @@ pub async fn start_join(
         return invalid("Too many confirmation emails. Try again in an hour.");
     }
     let s = settings::load(app).await?;
+    let mail = match owner {
+        Some(owner) => already_here(app, &s, &owner),
+        None => confirm_and_join(app, &s, email, &name, &login_url(app, &raw)).await?,
+    };
+    app.send_mail(mail)
+        .await
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
+}
+
+/// For someone who uses an invite with an address that has an account.
+fn already_here(app: &App, s: &settings::Settings, owner: &Member) -> Email {
+    let lang = owner.lang(s.language);
+    let text = if owner.status == "removed" {
+        trf(
+            lang,
+            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+            &[&owner.display_name, &s.instance_name],
+        )
+    } else {
+        trf(
+            lang,
+            "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
+            &[
+                &owner.display_name,
+                &s.instance_name,
+                &app.cfg.url("/login"),
+            ],
+        )
+    };
+    Email {
+        to: owner.email.clone(),
+        subject: trf(lang, "Your address on {}", &[&s.instance_name]),
+        text,
+        ..Default::default()
+    }
+}
+
+/// The link that confirms an address and creates the account.
+async fn confirm_and_join(
+    app: &App,
+    s: &settings::Settings,
+    email: String,
+    name: &str,
+    url: &str,
+) -> Result<Email> {
     let lang = s.language;
-    let url = login_url(app, &raw);
     let mut text = trf(
         lang,
         "Hello {},\n\nOpen this link to confirm your address and join {}:\n\n{}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
         &[&name, &s.instance_name, &url],
     );
-    if let Some(b) = settings::intro_board(app, &s).await? {
+    if let Some(b) = settings::intro_board(app, s).await? {
         text.push('\n');
         text.push_str(&trf(
             lang,
@@ -329,15 +373,12 @@ pub async fn start_join(
             &[&b.name, &app.cfg.url(&format!("/b/{}/new", b.slug))],
         ));
     }
-    app.send_mail(Email {
+    Ok(Email {
         to: email,
         subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
         text,
         ..Default::default()
     })
-    .await
-    .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------- sign-in

@@ -113,10 +113,12 @@ async fn invite_rules() {
     let (_, raw) = auth::create_invite(&h.app, Some(&anna), "member", h.now())
         .await
         .unwrap();
-    let err = auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
+    auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
         .await
-        .unwrap_err();
-    assert!(err.to_string().contains("already"));
+        .unwrap();
+    let mail = h.mail.take().pop().unwrap();
+    assert_eq!(mail.to, "anna@example.org");
+    assert!(mail.text.contains("a member there already") && mail.text.contains("/login\n"));
     // A quota limits open invites for members, not admins.
     let s = Settings {
         invite_quota: 1,
@@ -1298,6 +1300,7 @@ async fn an_address_asked_for_twice_at_once_is_one_address() {
 
 #[tokio::test]
 async fn a_post_nobody_has_seen_isnt_there_for_others() {
+    use slowpost::service::moderation;
     use slowpost::service::prefs::{self, Mode};
     let h = h().await;
     let admin = h.admin().await;
@@ -1322,9 +1325,17 @@ async fn a_post_nobody_has_seen_isnt_there_for_others() {
                 assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
             }
         }
-        for id in [draft.id, 999].into_iter().filter(|_| other.is_admin()) {
+        for id in [draft.id, 999] {
             let r = posts::deliver_now(&h.app, other, id, h.now()).await;
             assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+        }
+        for id in [t.id, 999].into_iter().filter(|_| other.is_admin()) {
+            for r in [
+                moderation::set_locked(&h.app, other, id, true).await,
+                posts::admin_update_thread(&h.app, other, id, "T", board.id).await,
+            ] {
+                assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+            }
         }
         for id in [t.id, 999] {
             let r = prefs::set(&h.app, other, id, Mode::Followed).await;

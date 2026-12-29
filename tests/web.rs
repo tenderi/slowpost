@@ -6681,7 +6681,6 @@ async fn a_crash_gives_a_page_in_the_readers_language() {
     assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
 }
 
-
 #[tokio::test]
 async fn a_browser_used_daily_stays_signed_in() {
     let h = h_instant().await;

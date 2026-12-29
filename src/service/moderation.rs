@@ -2,7 +2,7 @@
 //! threads and members.
 
 use super::members::Member;
-use super::{App, Result, forbidden, invalid};
+use super::{App, Result, forbidden};
 use crate::db::ts;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
@@ -108,7 +108,7 @@ pub async fn set_locked(app: &App, admin: &Member, thread_id: i64, locked: bool)
     }
     let t = super::posts::get_thread(app, thread_id).await?;
     if !t.is_delivered() {
-        return invalid("That thread isn't there.");
+        return Err(super::AppError::NotFound);
     }
     if t.is_locked() == locked {
         return Ok(());

@@ -16,7 +16,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Admin mode can no longer change who gets into the admin account: its email address, new passkeys, invites that make admins, linking other members to it, and leaving the forum. Sign in to the account itself for those.
 - The invite page shows admins the open invites that make admins and somebody else made, and the admin log says when one is made.
 - The page a sign-in link opens says whose account it is for.
-- Asking for an email address that belongs to another member no longer says so. The member who has it gets an email instead.
+- Asking for an email address that belongs to another member, or joining with one, no longer says so. The member who has it gets an email instead.
 - Trying to do something to a post nobody has seen yet gives the same answer whether there is one or not.
 - An admin who becomes an ordinary member loses their open invites that make admins. Their other invites still work.
 

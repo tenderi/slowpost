@@ -32,6 +32,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 - A deleted post no longer counts as new on its thread's page, and a board's page no longer names its writer as the last to post.
 - The unread count at the top of a thread's page no longer includes the thread itself.
+- The command line refuses what it doesn't know. A mistyped `invite --admin` made an invite for an ordinary member. `--config=file` works too.
+- `check-config` also finds a sender address that isn't one, and says where replies by email go. A `base_url` with a folder in it is refused: links in emails couldn't work.
+- For operators: the guide no longer says that a server someone has taken over can't destroy its backups. It says how long you have to notice, now 90 days, and how to bring them back. Run the lifecycle command in `docs/DEPLOYMENT.md` again to get the longer time.
 - A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
 - Text typed while an image uploaded was lost.
 - Someone who goes away again before dismissing "While you were away" gets both times in one summary. The first one used to disappear.

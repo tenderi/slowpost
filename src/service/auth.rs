@@ -749,10 +749,10 @@ pub async fn request_email_change(
     if let Err(e) = app.send_mail(notice).await {
         tracing::warn!("couldn't tell a member about an address change: {e:#}");
     }
-    if let Some(owner) = taken {
+    let mail = if let Some(owner) = taken {
         // Also one who has left: whoever asked may be the same person.
         let lang = owner.lang(s.language);
-        let mail = Email {
+        Email {
             to: owner.email.clone(),
             subject: trf(lang, "Your address on {}", &[&s.instance_name]),
             text: trf(
@@ -761,14 +761,10 @@ pub async fn request_email_change(
                 &[&owner.display_name, &s.instance_name],
             ),
             ..Default::default()
-        };
-        if let Err(e) = app.send_mail(mail).await {
-            tracing::warn!("couldn't tell a member about their address: {e:#}");
         }
-        return Ok(());
-    }
-    let url = app.cfg.url(&format!("/email/{raw}"));
-    app.send_mail(Email {
+    } else {
+        let url = app.cfg.url(&format!("/email/{raw}"));
+        Email {
             to: email,
             subject: trf(lang, "Confirm your new address for {}", &[&s.instance_name]),
             text: trf(
@@ -777,10 +773,12 @@ pub async fn request_email_change(
                 &[&me.display_name, &s.instance_name, &url],
             ),
             ..Default::default()
-        })
+        }
+    };
+    // One way to fail for both: a difference would tell which it was.
+    app.send_mail(mail)
         .await
-        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
-    Ok(())
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
 }
 
 /// The new address an email-change link would set, if the link is good.

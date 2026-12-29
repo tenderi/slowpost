@@ -364,6 +364,17 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
         .await
         .unwrap();
     assert_eq!(h.mail.take()[1].to, left.email);
+    // Nor does a mail server that is down tell one address from another.
+    h.advance(Duration::minutes(61));
+    *h.mail.fail.lock().unwrap() = true;
+    let mut answers = Vec::new();
+    for to in [&admin.email, &left.email, "nobody@example.org"] {
+        let asked = auth::request_email_change(&h.app, &anna, to, h.now()).await;
+        answers.push(format!("{:?}", asked.unwrap_err()));
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    *h.mail.fail.lock().unwrap() = false;
+    h.advance(Duration::minutes(61));
     auth::request_email_change(&h.app, &anna, "anna.new@example.org", h.now())
         .await
         .unwrap();

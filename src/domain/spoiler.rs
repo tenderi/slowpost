@@ -142,9 +142,33 @@ fn in_code(md: &str, at: usize, span: bool) -> bool {
         })
 }
 
+/// Where a line of a text that is parsed on its own came from in the post.
+struct Line {
+    at: usize,
+    from: usize,
+    len: usize,
+}
+
+/// A text as it is parsed, and where its lines came from.
+pub(super) struct Source {
+    pub text: String,
+    lines: Vec<Line>,
+}
+
+impl Source {
+    /// Where the byte at `at` of the text is in the post. None for what
+    /// `split` added.
+    pub fn origin(&self, at: usize) -> Option<usize> {
+        let next = self.lines.partition_point(|l| l.at <= at);
+        let l = &self.lines[next.checked_sub(1)?];
+        (at < l.at + l.len).then(|| l.from + at - l.at)
+    }
+}
+
 struct Open {
     title: String,
     md: String,
+    lines: Vec<Line>,
     quotes: usize,
     indent: usize,
     /// Spoilers begun inside this one. They hide with it.
@@ -152,7 +176,13 @@ struct Open {
 }
 
 impl Open {
-    fn push(&mut self, line: &str) {
+    /// Adds a line that begins at `from` in the post.
+    fn push(&mut self, line: &str, from: usize) {
+        self.lines.push(Line {
+            at: self.md.len(),
+            from,
+            len: line.len(),
+        });
         self.md.push_str(line);
         self.md.push('\n');
     }
@@ -180,26 +210,69 @@ impl Open {
 
 /// The post's spoilers and the text around them; None if it has none.
 pub fn split(md: &str) -> Option<Split> {
-    if !md.contains(":::") {
-        return None;
-    }
-    let md: Cow<'_, str> = if md.contains(MARK) {
+    let (mut split, _) = cut(md)?;
+    move_definitions(&mut split);
+    Some(split)
+}
+
+/// The texts `md` is parsed as: what is around the spoilers, with every
+/// definition still in it, and each spoiler. `md` must be `unmarked`.
+pub(super) fn sources(md: &str) -> Vec<Source> {
+    let Some((mut split, lines)) = cut(md) else {
+        let whole = Line {
+            at: 0,
+            from: 0,
+            len: md.len(),
+        };
+        return vec![Source {
+            text: md.to_string(),
+            lines: vec![whole],
+        }];
+    };
+    let outer = split.outer.clone();
+    move_definitions(&mut split);
+    std::iter::once(outer)
+        .chain(split.spoilers.into_iter().map(|s| s.md))
+        .zip(lines)
+        .map(|(text, lines)| Source { text, lines })
+        .collect()
+}
+
+/// `md` without the character that `split` keeps for itself.
+pub(super) fn unmarked(md: &str) -> Cow<'_, str> {
+    if md.contains(MARK) {
         md.replace(MARK, "").into()
     } else {
         md.into()
-    };
+    }
+}
+
+/// `split` before the definitions are moved, and where the lines of the text
+/// around the spoilers and of each spoiler came from.
+fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
+    if !md.contains(":::") {
+        return None;
+    }
+    let md = unmarked(md);
     let mut outer = String::with_capacity(md.len());
     let mut spoilers: Vec<Spoiler> = Vec::new();
     let mut open: Option<Open> = None;
+    let mut lines = vec![Vec::new()];
+    // Where a part of `md` is in it. An empty one may be from elsewhere.
+    let origin = |part: &str| match part {
+        "" => 0,
+        _ => part.as_ptr() as usize - md.as_ptr() as usize,
+    };
     let mut looks = 0;
     let mut at = 0;
     for full in md.split_inclusive('\n') {
+        let start = at;
         at += full.len();
         let line = full.trim_end_matches(['\n', '\r']);
 
         if let Some(o) = open.as_mut() {
             if spoilers.len() + 1 >= MAX {
-                o.push(line);
+                o.push(line, start);
                 continue;
             }
             let (quotes, rest) = unquote(line, o.quotes);
@@ -223,15 +296,16 @@ pub fn split(md: &str) -> Option<Split> {
                     Some(Marker::Close) => o.inner -= 1,
                     Some(Marker::Open(title)) => {
                         o.inner += 1;
-                        o.push("");
-                        o.push(title);
-                        o.push("");
+                        o.push("", start);
+                        o.push(title, origin(title));
+                        o.push("", start);
                     }
-                    None => o.push(rest),
+                    None => o.push(rest, origin(rest)),
                 }
                 continue;
             }
             let o = open.take().expect("a spoiler is open");
+            lines.push(o.lines);
             spoilers.push(Spoiler {
                 title: o.title,
                 md: o.md,
@@ -255,21 +329,33 @@ pub fn split(md: &str) -> Option<Split> {
             }
         {
             // The line up to the marker keeps the place in quotes and lists.
+            lines[0].push(Line {
+                at: outer.len(),
+                from: start,
+                len: before,
+            });
             outer.push_str(&line[..before]);
             outer.push_str(&placeholder(spoilers.len()));
             outer.push('\n');
             open = Some(Open {
                 title: title.chars().take(MAX_TITLE).collect(),
                 md: String::new(),
+                lines: Vec::new(),
                 quotes,
                 indent,
                 inner: 0,
             });
         } else {
+            lines[0].push(Line {
+                at: outer.len(),
+                from: start,
+                len: full.len(),
+            });
             outer.push_str(full);
         }
     }
     if let Some(o) = open {
+        lines.push(o.lines);
         spoilers.push(Spoiler {
             title: o.title,
             md: o.md,
@@ -278,9 +364,7 @@ pub fn split(md: &str) -> Option<Split> {
     if spoilers.is_empty() {
         return None;
     }
-    let mut split = Split { outer, spoilers };
-    move_definitions(&mut split);
-    Some(split)
+    Some((Split { outer, spoilers }, lines))
 }
 
 /// A footnote or a link's address is usually written at the end of the post,
@@ -406,6 +490,33 @@ mod tests {
     fn shown(md: &str) -> (String, Vec<Spoiler>) {
         let s = split(md).expect("a spoiler");
         (s.visible(|t| format!("[{t}]")), s.spoilers)
+    }
+
+    #[test]
+    fn every_line_knows_where_it_came_from() {
+        for md in [
+            "a[^1]\nb",
+            "a\n:::spoiler\nX\n:::spoiler\n:::\n:::\n",
+            "a\n:::spoiler T\nX\n:::spoiler deep\n  Y\n:::\n:::\nb[^1]\n:::spoiler\nZ\n\n[^1]: n",
+            "> :::spoiler\n> X\n> > y\n\nb\n1. :::spoiler\n   é\n:::spoiler\nZ\n:::\n[^a]: b\r\n",
+        ] {
+            let mut seen = vec![0; md.len()];
+            for s in sources(md) {
+                for (at, byte) in s.text.bytes().enumerate() {
+                    if let Some(from) = s.origin(at) {
+                        assert_eq!(md.as_bytes()[from], byte, "{md:?} {:?} {at}", s.text);
+                        seen[from] += 1;
+                    }
+                }
+            }
+            // Nothing is there twice, and only markers and marks are missing.
+            let left: String = (md.char_indices().filter(|(i, _)| seen[*i] == 0))
+                .map(|(_, c)| c)
+                .collect();
+            assert!(seen.iter().all(|n| *n <= 1), "{md:?}");
+            let left = left.replace(":::spoiler", "").replace(":::", "");
+            assert!(left.chars().all(|c| " >\n\rT".contains(c)), "{left:?}");
+        }
     }
 
     #[test]

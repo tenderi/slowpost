@@ -1156,7 +1156,8 @@ async fn permalink(
 /// `text`, from the post `v`, as a quotation in the language of the forum's
 /// posts: it becomes part of one.
 fn quotation(v: &posts::PostView, text: &str) -> String {
-    markdown::quote(&v.author_name, i18n::tr(i18n::content(), "{} wrote:"), text)
+    let wrote = i18n::tr(i18n::content(), "{} wrote:");
+    markdown::quote(&v.author_name, wrote, text, v.post.id)
 }
 
 /// Quotations for the reply box, as Markdown. The script adds them to a reply

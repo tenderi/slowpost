@@ -64,14 +64,12 @@ async fn members_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let all = members::list(&app).await?;
-    // Who invited whom would give an alter ego away, so between linked
-    // accounts it is left out, for everyone. Admins have the invite tree.
-    let secret = alter_egos::secret_pairs(&app).await?;
+    // Who invited whom would give an alter ego away. Leaving it out only
+    // between linked accounts would single them out, so once there is a link
+    // nobody has it. Admins have the invite tree.
+    let shown = alter_egos::secret_pairs(&app).await?.is_empty();
     let inviter = |m: &members::Member| {
-        let by = m.invited_by?;
-        if secret.contains(&(m.id, by)) || secret.contains(&(by, m.id)) {
-            return None;
-        }
+        let by = m.invited_by.filter(|_| shown)?;
         all.iter()
             .find(|x| x.id == by)
             .map(|x| x.display_name.clone())

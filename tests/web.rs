@@ -4171,6 +4171,80 @@ async fn only_admins_and_the_member_can_see_a_link() {
     assert!(page.contains("Admin mode started by"));
 }
 
+/// Leaving the inviter out only between linked accounts would point at them.
+#[tokio::test]
+async fn the_members_page_singles_nobody_out() {
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let inka = h.join(Some(&admin), "Inka", "member").await;
+        let bob = h.join(Some(&admin), "Bob", "member").await;
+        h.join(Some(&bob), "Carla", "member").await;
+        everyone_uses(&h, layout).await;
+        let c = sign_in(&h, &bob).await;
+        let invited = async || {
+            let page = send(&h, get("/members", Some(&c))).await.body;
+            assert!(page.contains("Inka") && page.contains("Carla"), "{layout}");
+            page.matches("invited by").count()
+        };
+        assert_eq!(invited().await, 3, "{layout}");
+        slowpost::service::alter_egos::grant(&h.app, &admin, inka.id)
+            .await
+            .unwrap();
+        assert_eq!(invited().await, 0, "{layout}");
+    }
+}
+
+/// The author of a reported post hears of it at neither of their addresses,
+/// and the form promises the same whoever the author is.
+#[tokio::test]
+async fn a_report_stays_from_the_authors_other_account() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let (admin, inka, _) = linked(&h).await;
+        let other = h.join(Some(&admin), "Olli", "admin").await;
+        let bob = h.join(Some(&admin), "Bob", "member").await;
+        let carla = h.join(Some(&admin), "Carla", "member").await;
+        everyone_uses(&h, layout).await;
+        let board = h.board(&admin, "General").await;
+        let c = sign_in(&h, &bob).await;
+        let mut promises = Vec::new();
+        for (author, mut told) in [(&inka, vec![&other]), (&carla, vec![&admin, &other])] {
+            let (t, _) =
+                posts::new_thread(&h.app, author, board.id, "Trip", "Hello", true, h.now())
+                    .await
+                    .unwrap();
+            h.deliver().await;
+            let post = posts::first_post_id(&h.app, t.id).await.unwrap().unwrap();
+            let path = format!("/p/{post}/report");
+            let page = send(&h, get(&path, Some(&c))).await.body;
+            let promise = page.split("Only the admins see").nth(1).unwrap();
+            promises.push(promise.split("</p>").next().unwrap().to_string());
+            h.mail.take();
+            let r = send(
+                &h,
+                form(&format!("{path}?as={}", bob.id), Some(&c), "reason=Hm"),
+            )
+            .await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}");
+            let mut to: Vec<String> = h.mail.take().into_iter().map(|e| e.to).collect();
+            to.sort();
+            told.sort_by(|a, b| a.email.cmp(&b.email));
+            let told: Vec<&str> = told.iter().map(|m| m.email.as_str()).collect();
+            assert_eq!(to, told, "{layout}");
+        }
+        assert_eq!(promises[0], promises[1], "{layout}");
+    }
+}
+
+async fn everyone_uses(h: &H, layout: &str) {
+    sqlx::query("UPDATE members SET layout = ?")
+        .bind(layout)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+}
+
 /// A form given back after a switch stays its author's, with autosave off.
 fn still_written_by(page: &str, author: i64) -> bool {
     page.contains(&format!("name=\"as\" value=\"{author}\"")) && !page.contains("data-autosave")

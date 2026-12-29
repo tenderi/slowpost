@@ -1612,8 +1612,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Show the post", "Näytä viesti"),
     (
-        "Only the admins see the report and who sent it. {} isn't told.",
-        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} ei saa tietää siitä.",
+        "Only the admins see the report and who sent it. If the writer is also one of them, they can see it too, but nobody emails them about it.",
+        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. Jos kirjoittaja on itsekin ylläpitäjä, hänkin voi nähdä sen, mutta hänelle ei lähetetä siitä sähköpostia.",
     ),
     ("What is wrong?", "Mikä on vialla?"),
     ("a sentence or two is enough", "lause tai kaksi riittää"),

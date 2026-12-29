@@ -1033,7 +1033,8 @@ fn report_form(
             @if author.is_admin() {
                 (tf("Only the admins see the report and who sent it. {} is an admin, so they can see it too under Admin → Reports, but they aren't emailed about it.", &[&name]))
             } @else {
-                (tf("Only the admins see the report and who sent it. {} isn't told.", &[&name]))
+                // The same for everyone: who else is an admin is a secret.
+                (t("Only the admins see the report and who sent it. If the writer is also one of them, they can see it too, but nobody emails them about it."))
             }
         }
         form.stack method="post" action=(action) {

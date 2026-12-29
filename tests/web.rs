@@ -5822,3 +5822,91 @@ async fn a_refused_send_keeps_the_send_later_time() {
         assert!(page.contains("Chapter 3"), "{layout}");
     }
 }
+
+/// Opening a thread marks all of it read. So whatever a member does in one,
+/// it opens again at the first post that came in the meantime.
+#[tokio::test]
+async fn a_thread_opens_at_what_came_while_you_wrote() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let board = h.board(&admin, "General").await;
+        let (th, _) = posts::new_thread(&h.app, &admin, board.id, "Trip", "Where?", true, h.now())
+            .await
+            .unwrap();
+        let answer = async |who: &Member, send| {
+            let p = posts::save_reply(&h.app, who, th.id, "Meanwhile", h.now())
+                .await
+                .unwrap();
+            if send {
+                posts::send(&h.app, who, p.id, h.now()).await.unwrap();
+            }
+            p.id
+        };
+        let c = sign_in(&h, &anna).await;
+        let t = th.id;
+        // Where the browser ends up. The thread is read once it's there.
+        let place = async |req| {
+            let r = send(&h, req).await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}: {}", r.body);
+            let to = r.location().to_string();
+            assert!(to.starts_with(&format!("/t/{t}?")), "{layout}: {to}");
+            let (path, frag) = to.split_once('#').unwrap_or((&to, ""));
+            let page = send(&h, get(path, Some(&c))).await;
+            assert_eq!(page.status, StatusCode::OK);
+            frag.to_string()
+        };
+        let reply = |action| {
+            multipart(
+                &format!("/t/{t}/reply"),
+                &c,
+                &[("body", "Mine"), ("action", action)],
+                None,
+            )
+        };
+        send(&h, get(&format!("/t/{t}"), Some(&c))).await;
+
+        // Two came: it opens at the first, above Anna's own.
+        let first = answer(&admin, true).await;
+        answer(&admin, true).await;
+        assert_eq!(place(reply("send")).await, format!("p-{first}"), "{layout}");
+        // Nothing came: it opens at Anna's own, as always.
+        let own = place(reply("send")).await;
+        assert!(own.starts_with("p-") && own != format!("p-{first}"));
+
+        // The same goes for a draft finished on its own page, ...
+        let d = answer(&anna, false).await;
+        let new = answer(&admin, true).await;
+        let edit = |action| {
+            multipart(
+                &format!("/p/{d}/edit"),
+                &c,
+                &[("body", "Finished"), ("action", action)],
+                None,
+            )
+        };
+        assert_eq!(place(edit("send")).await, format!("p-{new}"), "{layout}");
+        assert_eq!(place(edit("save")).await, format!("p-{d}"), "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(edit("save")).await, format!("p-{new}"), "{layout}");
+        // ... a saved draft, ...
+        assert_eq!(place(reply("draft")).await, "reply", "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(reply("draft")).await, format!("p-{new}"), "{layout}");
+        // ... and the other forms on the page.
+        let follow = || form(&format!("/t/{t}/pref"), Some(&c), "mode=followed");
+        assert_eq!(place(follow()).await, "", "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(follow()).await, format!("p-{new}"), "{layout}");
+        let new = answer(&admin, true).await;
+        let delete = form(&format!("/p/{d}/delete"), Some(&c), "");
+        assert_eq!(place(delete).await, format!("p-{new}"), "{layout}");
+
+        // A muted thread is one whose new posts Anna doesn't follow.
+        answer(&admin, true).await;
+        let mute = form(&format!("/t/{t}/pref"), Some(&c), "mode=muted");
+        assert_eq!(place(mute).await, "", "{layout}");
+    }
+}

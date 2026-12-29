@@ -13,7 +13,7 @@ use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
 use crate::db::{parse_ts, ts};
 use crate::domain::{schedule, text};
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Post {
@@ -389,20 +389,14 @@ async fn check_daily_cap(
     now: DateTime<Utc>,
 ) -> Result<()> {
     if s.posts_per_thread_per_day > 0 {
-        let local_midnight = {
-            let tz = app.cfg.tz;
-            let day = now.with_timezone(&tz).date_naive();
-            tz.from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
-                .earliest()
-                .map(|t| t.with_timezone(&Utc))
-                .unwrap_or(now - Duration::hours(24))
-        };
+        let today = now.with_timezone(&app.cfg.tz).date_naive();
+        let midnight = schedule::start_of_day(app.cfg.tz, today);
         let today: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered') AND sent_at >= ?",
         )
         .bind(thread_id)
         .bind(me.id)
-        .bind(ts(local_midnight))
+        .bind(ts(midnight))
         .fetch_one(&app.db)
         .await?;
         if today >= s.posts_per_thread_per_day {

@@ -59,6 +59,11 @@ fn instant(tz: Tz, date: NaiveDate, t: NaiveTime) -> DateTime<Utc> {
     }
 }
 
+/// When `day` begins in `tz`: at midnight, or later where the clocks skip it.
+pub fn start_of_day(tz: Tz, day: NaiveDate) -> DateTime<Utc> {
+    instant(tz, day, NaiveTime::MIN)
+}
+
 /// A local date and time as a browser's `datetime-local` field sends it
 /// (`2027-01-08T09:00`, seconds optional), as an instant in `tz`.
 pub fn parse_local(s: &str, tz: Tz) -> Result<DateTime<Utc>, String> {
@@ -303,6 +308,17 @@ mod tests {
         // These can't be stored as timestamps that sort and parse.
         for year in ["0000", "-001", "+12026", "12026", "1999", "9999"] {
             assert!(day(year).is_err(), "{year}");
+        }
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_begins_when_the_clocks_have_moved() {
+        let tz = chrono_tz::America::Santiago;
+        for (day, hour) in [(4, 0), (5, 1), (6, 0)] {
+            let day = NaiveDate::from_ymd_opt(2027, 9, day).unwrap();
+            let start = start_of_day(tz, day).with_timezone(&tz);
+            assert_eq!(start.date_naive(), day);
+            assert_eq!(start.time(), NaiveTime::from_hms_opt(hour, 0, 0).unwrap());
         }
     }
 }

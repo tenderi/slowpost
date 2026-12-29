@@ -358,7 +358,7 @@ fn away_box(cx: &Ctx, summary: Option<away::Summary>, round: Option<i64>) -> Htm
         return html! {
             section.away-box {
                 p {
-                    (tf("You're away until {}. No emails are sent to you meanwhile.", &[&until])) " "
+                    (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until])) " "
                     form.inline method="post" action="/away/back" {
                         input type="hidden" name="since" value=(cx.me.away_since.as_deref().unwrap_or_default());
                         button type="submit" { (t("I'm back")) }

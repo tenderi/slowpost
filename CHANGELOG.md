@@ -34,6 +34,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The unread count at the top of a thread's page no longer includes the thread itself.
 - A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
 - Text typed while an image uploaded was lost.
+- Someone who goes away again before dismissing "While you were away" gets both times in one summary. The first one used to disappear.
+- Home and the unsubscribe page say which emails stop. Invite reminders still come.
 - After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
 - Clicking Send twice could post twice.
 - Links in digests and follow emails open a thread at the first post in the email, not at its top.

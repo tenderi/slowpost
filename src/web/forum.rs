@@ -39,7 +39,12 @@ pub fn routes() -> Router<App> {
                 .layer(allow_body(UPLOAD_LIMIT)),
         )
         .route("/t/{id}", get(thread))
-        .route("/t/{id}/reply", post(reply).layer(allow_body(UPLOAD_LIMIT)))
+        .route(
+            "/t/{id}/reply",
+            get(to_the_reply)
+                .post(reply)
+                .layer(allow_body(UPLOAD_LIMIT)),
+        )
         .route("/t/{id}/pref", post(thread_pref))
         .route("/t/{id}/note", post(thread_note))
         .route("/t/{id}/admin", post(thread_admin))
@@ -125,7 +130,7 @@ async fn home(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                         (whats_new(u))
                         " · " (latest_post(&cx, u))
                     }
-                    p.excerpt { (markdown::excerpt(&u.first_unread.post.body_md, 220, t("Spoiler"))) }
+                    p.excerpt { (layout::excerpt(&u.first_unread.post.body_md, 220)) }
                     @if let Some(b) = listed_bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                 }
             } }
@@ -217,7 +222,7 @@ fn unread_table(
                         span.mark aria-hidden="true" { "●" }
                         a.name data-nav-open href=(thread_href(u.thread.id, Some(u.first_unread.post.id), round)) { (u.thread.title) }
                         div.small { (whats_new(u)) }
-                        div.excerpt.small.one-line { (markdown::excerpt(&u.first_unread.post.body_md, 160, t("Spoiler"))) }
+                        div.excerpt.small.one-line { (layout::excerpt(&u.first_unread.post.body_md, 160)) }
                         @if let Some(b) = bookmark.filter(|b| b.thread_id == u.thread.id) { (bookmark_link(b, round, false)) }
                     }
                     td { a href={"/b/" (u.board.slug)} { (u.board.name) } }
@@ -381,12 +386,12 @@ fn away_box(cx: &Ctx, summary: Option<away::Summary>, round: Option<i64>) -> Htm
                     @for th in &s.top {
                         li {
                             a href=(with_v(&format!("/t/{}#p-{}", th.thread_id, th.first_post_id), round)) { (th.title) } " "
-                            span.small.muted { (tf("{} new", &[&th.posts])) }
+                            span.small.muted { @if th.posts == 1 { (t("1 new")) } @else { (tf("{} new", &[&th.posts])) } }
                         }
                     }
                 }
                 @if s.threads > s.top.len() as i64 {
-                    p.small.muted { (tf("And {} more threads below.", &[&(s.threads - s.top.len() as i64)])) }
+                    p.small.muted { @match s.threads - s.top.len() as i64 { 1 => { (t("And 1 more thread below.")) } n => { (tf("And {} more threads below.", &[&n])) } } }
                 }
             }
             form method="post" action="/away/dismiss" {
@@ -1234,7 +1239,7 @@ async fn mine(State(app): State<App>, Viewer(me): Viewer, Query(flash): Query<Fl
                 a data-nav-open href={"/p/" (x.post.id) "/edit"} { (x.thread.title) }
                 span.small.muted { " " (tf("in {}", &[&x.board.name])) }
                 @if let Some(eta) = x.eta { " " span.badge { (tf("delivered at {}", &[&layout::slot_label(eta, cx.now, cx.tz())])) } }
-                @let ex = markdown::excerpt(&x.post.body_md, 140, t("Spoiler"));
+                @let ex = layout::excerpt(&x.post.body_md, 140);
                 @if !ex.is_empty() { br; span.small { (ex) } }
             }
         }
@@ -1925,6 +1930,12 @@ async fn reply(
             }
         }
     })
+}
+
+/// A refused reply is shown at the address it was sent to. Opening that
+/// address, or changing the language there, leads back to the thread.
+async fn to_the_reply(Path(id): Path<i64>, Query(r): Query<Round>) -> Response {
+    Redirect::to(&format!("{}#reply", with_v(&format!("/t/{id}"), r.get()))).into_response()
 }
 
 async fn own_post(app: &App, me: &crate::service::members::Member, id: i64) -> WebResult<Post> {

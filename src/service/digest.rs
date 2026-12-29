@@ -114,6 +114,7 @@ async fn render(
         for r in posts {
             let when = format_time(l, parse_ts(&r.delivered_at), tz);
             let url = format!("{top}#p-{}", r.id);
+            let image = tr(l, "image");
             let spoiler = Hidden {
                 label: tr(l, "Spoiler"),
                 read: tr(l, "Read it on the forum"),
@@ -137,7 +138,7 @@ async fn render(
                 "<div style=\"border-top:1px solid #ddd;padding:10px 0\"><p style=\"margin:0 0 6px;font-size:14px\"><b>{}</b> <span style=\"color:#666\">· {}</span></p>{}</div>",
                 esc(&r.author),
                 esc(&when),
-                markdown::render(&r.body_md, Target::Email { base_url: base, spoiler })
+                markdown::render(&r.body_md, Target::Email { base_url: base, spoiler, image })
             ));
         }
         match reply.get(thread_id) {

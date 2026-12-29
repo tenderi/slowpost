@@ -6026,10 +6026,10 @@ async fn the_page_that_reads_a_thread_doesnt_count_it_as_unread() {
         }
         let a = sign_in(&h, &anna).await;
         let home = send(&h, get("/", Some(&a))).await.body;
-        assert!(home.contains("2 unread thread(s)"), "{layout}");
+        assert!(home.contains("2 unread threads"), "{layout}");
         let page = send(&h, get(&format!("/t/{last}"), Some(&a))).await.body;
-        assert!(page.contains("1 unread thread(s)"), "{layout}");
-        assert!(!page.contains("2 unread thread(s)"), "{layout}");
+        assert!(page.contains("1 unread thread\""), "{layout}");
+        assert!(!page.contains("2 unread threads"), "{layout}");
     }
 }
 
@@ -6757,6 +6757,127 @@ async fn admins_see_each_others_invites_for_admins() {
         let page = send(&h, get("/invites", Some(&v))).await.body;
         assert_eq!(page.matches("/revoke\"").count(), 2, "{layout}");
     }
+}
+
+#[tokio::test]
+async fn home_names_the_next_delivery_and_what_goes_with_it() {
+    for layout in ["cards", "classic"] {
+        let h = h().await; // deliveries at 7 and 18, half an hour's hold
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "General").await;
+        let c = sign_in(&h, &admin).await;
+        let write = async |at: Option<chrono::DateTime<chrono::Utc>>| {
+            let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", false, h.now())
+                .await
+                .unwrap();
+            posts::send_at(&h.app, &admin, p.id, at, h.now())
+                .await
+                .unwrap();
+        };
+        write(None).await;
+        write(Some(hel(2026, 12, 22, 9, 0))).await;
+        h.set(hel(2026, 12, 19, 17, 45));
+        write(None).await; // too late for this one
+        for path in ["/", "/boards"] {
+            let page = send(&h, get(path, Some(&c))).await.body;
+            assert!(
+                page.contains("18:00") && !page.contains("07:00"),
+                "{layout} {path}"
+            );
+            assert!(page.contains("1 post waiting."), "{layout} {path}");
+        }
+        // What is sent now goes with the one after.
+        let page = send(&h, get("/b/general/new", Some(&c))).await.body;
+        assert!(
+            page.contains("Sent now, it&#39;s delivered at")
+                || page.contains("Sent now, it's delivered at")
+        );
+        assert!(page.contains("07:00"), "{layout}");
+        h.set(hel(2026, 12, 19, 18, 1));
+        h.deliver().await;
+        let page = send(&h, get("/", Some(&c))).await.body;
+        assert!(
+            page.contains("07:00") && page.contains("1 post waiting."),
+            "{layout}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn enter_in_the_title_saves_and_never_asks_for_an_image() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let c = sign_in(&h, &admin).await;
+    let first_button = async |path: &str| {
+        let page = send(&h, get(path, Some(&c))).await.body;
+        let form = page.split("<form class=\"compose\"").nth(1).unwrap();
+        let button = form.split("<button").nth(1).unwrap();
+        button.split('>').next().unwrap().to_string()
+    };
+    let new = first_button("/b/general/new").await;
+    assert!(
+        new.contains("value=\"draft\"") && new.contains("hidden"),
+        "{new}"
+    );
+    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let edit = first_button(&format!("/p/{}/edit", p.id)).await;
+    assert!(
+        edit.contains("value=\"save\"") && edit.contains("hidden"),
+        "{edit}"
+    );
+}
+
+#[tokio::test]
+async fn the_address_of_a_refused_reply_leads_back_to_the_thread() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    let r = send(&h, get(&format!("/t/{}/reply?v=1", t.id), Some(&c))).await;
+    assert_eq!(r.location(), format!("/t/{}?v=1#reply", t.id));
+}
+
+#[tokio::test]
+async fn finnish_has_its_singulars_and_its_times() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    posts::new_thread(
+        &h.app,
+        &admin,
+        b.id,
+        "T",
+        "![](/uploads/1) x",
+        true,
+        h.now(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE members SET language = 'fi', hold_minutes = 30")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let c = sign_in(&h, &anna).await;
+    let page = send(&h, get("/", Some(&c))).await.body;
+    assert!(page.contains("1 lukematon ketju\""));
+    assert!(
+        page.contains("[kuva] x") && !page.contains("[image]"),
+        "{page}"
+    );
+    assert!(page.contains("nähdäksesi pikanäppäimet."));
+    let to = "/b/general/new";
+    let fields = [("title", "Oma"), ("body", "x"), ("action", "send")];
+    let r = send(&h, multipart(to, &c, &fields, None)).await;
+    let page = send(&h, get(r.location(), Some(&c))).await.body;
+    assert!(page.contains("Muut näkevät sen tänään klo 12.30"), "{page}");
 }
 
 /// The page asks for whoever has the address as it was typed: letters in

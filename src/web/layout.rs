@@ -148,7 +148,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     a.brand href="/" { (f.site) }
                     nav {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(unread_threads(total_unread)) { (total_unread) } }
                         }
                         (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
@@ -182,7 +182,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                                     li class=[(f.board_id == Some(b.id)).then_some("on")] {
                                         a href={"/b/" (b.slug)} { (b.name) }
                                         @if let Some(n) = f.overview.unread_by_board.get(&b.id) {
-                                            span.count title=(tf("{} unread thread(s)", &[n])) { (n) }
+                                            span.count title=(unread_threads(*n)) { (n) }
                                         }
                                     }
                                 }
@@ -251,7 +251,7 @@ fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     }
                     nav.main aria-label=(t("Main")) {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(unread_threads(total_unread)) { (total_unread) } }
                         }
                         (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
@@ -409,10 +409,29 @@ pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Html {
     }
 }
 
-/// "Spoiler" in the language of the text around it, which is marked with it.
+/// "Spoiler" and "image" in the language of the text around them, which is
+/// marked with it.
 fn web() -> Target<'static> {
     Target::Web {
         spoiler: i18n::tr(i18n::content(), "Spoiler"),
+        image: i18n::tr(i18n::content(), "image"),
+    }
+}
+
+/// The beginning of a post, on a page in the reader's language.
+pub fn excerpt(md: &str, max: usize) -> String {
+    let words = markdown::Words {
+        spoiler: t("Spoiler"),
+        image: t("image"),
+    };
+    markdown::excerpt(md, max, words)
+}
+
+/// What a count of unread threads stands for.
+fn unread_threads(n: i64) -> String {
+    match n {
+        1 => t("1 unread thread").to_string(),
+        n => tf("{} unread threads", &[&n]),
     }
 }
 
@@ -579,6 +598,9 @@ pub fn composer(c: &Composer<'_>) -> Html {
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
             data-compose="" data-autosave=[c.autosave.then_some("on")] data-unsaved[c.unsaved] {
+            // Enter in the title presses the form's first button, seen or not.
+            @if sending { button type="submit" name="action" value="draft" formnovalidate hidden {} }
+            @else { button type="submit" name="action" value="save" hidden {} }
             input type="hidden" name="as" value=(c.author.id);
             // Which page this is, what it was drawn from, and for what kind
             // of post: a page left open must not undo newer writing.

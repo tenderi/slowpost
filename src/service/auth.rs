@@ -698,10 +698,12 @@ pub async fn cleanup(app: &App, now: DateTime<Utc>) -> Result<()> {
         .bind(ts(now - LOGIN_RATE_WINDOW))
         .execute(&app.db)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE expires_at < ?")
-        .bind(&n)
-        .execute(&app.db)
-        .await?;
+    for sql in [
+        "DELETE FROM sessions WHERE expires_at < ?",
+        "DELETE FROM webauthn_challenges WHERE expires_at < ?",
+    ] {
+        sqlx::query(sql).bind(&n).execute(&app.db).await?;
+    }
     Ok(())
 }
 

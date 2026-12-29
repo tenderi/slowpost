@@ -170,14 +170,20 @@ pub async fn shift(app: &App, admin: &Member, id: i64, up: bool) -> Result<()> {
 /// Deletes an empty board. A board with threads can only be renamed.
 pub async fn delete(app: &App, admin: &Member, id: i64) -> Result<()> {
     check_admin(admin)?;
-    let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM threads WHERE board_id = ?")
-        .bind(id)
-        .fetch_one(&app.db)
-        .await?;
-    if threads > 0 {
+    let mut tx = crate::db::begin(&app.db).await?;
+    let (threads, seen): (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(last_delivered_at) FROM threads WHERE board_id = ?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if seen > 0 {
         return invalid("Only an empty board can be deleted. This one has threads.");
     }
-    let mut tx = crate::db::begin(&app.db).await?;
+    if threads > 0 {
+        return invalid(
+            "This board looks empty, but someone has started a thread on it that isn't out yet, so it can't be deleted.",
+        );
+    }
     sqlx::query("DELETE FROM boards WHERE id = ?")
         .bind(id)
         .execute(&mut *tx)

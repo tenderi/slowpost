@@ -4226,3 +4226,106 @@ async fn an_address_saved_in_pieces_still_works() {
     assert_eq!(owner(pieces).await, Some(anna.id));
     assert_eq!(owner(whole).await, Some(bob.id));
 }
+
+#[tokio::test]
+async fn digests_begin_when_they_are_turned_on() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let b = h.board(&admin, "General").await;
+    let post = async |title: &str| {
+        posts::new_thread(&h.app, &admin, b.id, title, "x", true, h.now())
+            .await
+            .unwrap();
+    };
+    members::update_profile(&h.app, &anna, "Anna", "", "off")
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, pekka.id, "suspended")
+        .await
+        .unwrap();
+    post("While away").await;
+    let anna = members::update_profile(&h.app, &anna, "Anna", "", "daily")
+        .await
+        .unwrap();
+    members::set_status(&h.app, &admin, pekka.id, "active")
+        .await
+        .unwrap();
+    h.mail.take();
+    digest::send_all(&h.app, h.now()).await.unwrap();
+    assert_eq!(h.mail.take().len(), 0);
+    // It's still unread on Home.
+    let unread = posts::unread(&h.app, &anna).await.unwrap();
+    assert_eq!(unread.len(), 1);
+    h.advance(Duration::days(1));
+    post("Something new").await;
+    // Saving the profile again, with digests on, loses nothing.
+    members::update_profile(&h.app, &anna, "Anna", "Hi", "daily")
+        .await
+        .unwrap();
+    digest::send_all(&h.app, h.now()).await.unwrap();
+    let mail = h.mail.take();
+    assert_eq!(mail.len(), 2);
+    for m in mail {
+        assert!(m.text.contains("Something new") && !m.text.contains("While away"));
+    }
+}
+
+#[tokio::test]
+async fn a_board_says_why_it_cant_be_deleted() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &anna, b.id, "T", "x", false, h.now())
+        .await
+        .unwrap();
+    let why = async || {
+        let err = slowpost::service::boards::delete(&h.app, &admin, b.id)
+            .await
+            .unwrap_err();
+        err.to_string()
+    };
+    let unseen = why().await;
+    assert!(unseen.contains("someone has started a thread") && !unseen.contains("Anna"));
+    posts::send(&h.app, &anna, p.id, h.now()).await.unwrap();
+    assert_eq!(why().await, unseen);
+    h.advance(Duration::hours(7));
+    h.deliver().await;
+    assert!(why().await.contains("This one has threads"));
+}
+
+#[tokio::test]
+async fn links_in_notes_and_errors_must_be_readable_in_a_theme() {
+    use slowpost::service::themes;
+    let h = h().await;
+    let admin = h.admin().await;
+    // Fine on the page and on posts, not on notes.
+    for (background, colours) in [
+        (
+            "chip",
+            "accent = #707070\nchip = #8a8a8a\nmuted = #000000\nbad-bg = #ffffff",
+        ),
+        (
+            "bad-bg",
+            "accent = #707070\nbad-bg = #8a8a8a\nbad = #000000\nchip = #ffffff",
+        ),
+    ] {
+        let source = format!(
+            "scheme = light\n{colours}\ntext = #000000\nbg = #ffffff\nsurface = #ffffff\nwaiting = #ffffff\nok = #000000\nok-bg = #ffffff\naccent-text = #ffffff"
+        );
+        let problems: Vec<_> = slowpost::domain::theme::contrast_problems(
+            &slowpost::domain::theme::parse(&source).unwrap(),
+        )
+        .into_iter()
+        .filter(|c| c.blocking)
+        .map(|c| (c.fg, c.bg))
+        .collect();
+        assert_eq!(problems, [("accent", background)]);
+        let made = themes::create(&h.app, &admin, "Grey", &source, false, h.now()).await;
+        assert!(matches!(made, Err(AppError::Invalid(_))));
+        // One from before stays in use.
+        assert!(themes::usable(&source).is_some());
+    }
+}

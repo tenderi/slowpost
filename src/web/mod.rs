@@ -824,17 +824,7 @@ impl Ctx {
                 queue: self.queue,
                 boards: &self.boards,
                 overview: &self.overview,
-                next_delivery: (self.settings.batched && !self.shows_delivery).then(|| {
-                    layout::slot_label(
-                        crate::domain::schedule::next_slot(
-                            self.now,
-                            &self.settings.slots,
-                            self.tz(),
-                        ),
-                        self.now,
-                        self.tz(),
-                    )
-                }),
+                next_delivery: self.next_delivery_label().filter(|_| !self.shows_delivery),
                 board_id: self.board_id,
                 search: &self.search,
                 theme: self.theme.as_deref(),
@@ -873,7 +863,13 @@ impl Ctx {
                 )
             });
         }
-        self.next_delivery_label()
+        let at = crate::domain::schedule::delivery_time(
+            self.now,
+            self.settings.hold(),
+            &self.settings.slots,
+            self.tz(),
+        );
+        Some(layout::slot_label(at, self.now, self.tz()))
     }
 
     /// The forum's next batch, if it delivers in batches: nothing anyone
@@ -882,13 +878,8 @@ impl Ctx {
         if !self.settings.batched {
             return None;
         }
-        let eta = crate::domain::schedule::delivery_time(
-            self.now,
-            self.settings.hold(),
-            &self.settings.slots,
-            self.tz(),
-        );
-        Some(layout::slot_label(eta, self.now, self.tz()))
+        let at = crate::domain::schedule::next_slot(self.now, &self.settings.slots, self.tz());
+        Some(layout::slot_label(at, self.now, self.tz()))
     }
 
     /// The notice after sending: when it will be delivered, or that it's up.

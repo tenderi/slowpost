@@ -516,6 +516,16 @@ fn idx(key: &str) -> usize {
         .expect("a known colour")
 }
 
+/// Pairs that weren't checked from the start. A theme that fails only these
+/// may be in use already: it can't be saved again as it is, but it isn't
+/// taken from anyone either.
+pub const ADDED_PAIRS: [(&str, &str); 2] = [
+    // Links in thread notes, in code and in "While you were away".
+    ("accent", "chip"),
+    // Links in error messages.
+    ("accent", "bad-bg"),
+];
+
 /// Text and background pairs the pages actually use, for this theme.
 fn text_pairs(t: &Theme) -> Vec<(&'static str, &'static str)> {
     let mut v = vec![
@@ -537,6 +547,7 @@ fn text_pairs(t: &Theme) -> Vec<(&'static str, &'static str)> {
         // Links in a post waiting for its batch.
         ("accent", "waiting"),
     ];
+    v.extend(ADDED_PAIRS);
     if t.choice("headings") == "bars" {
         v.push(("bar-text", "bar"));
     }

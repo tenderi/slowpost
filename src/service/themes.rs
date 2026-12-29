@@ -156,12 +156,13 @@ pub async fn list_for(app: &App, me: &Member) -> Result<Vec<ThemeRow>> {
     .await?)
 }
 
-/// A theme's source is usable: it parses and keeps text readable.
+/// A theme's source is usable: it parses and keeps text readable. One saved
+/// before a pair of colours was checked stays in use.
 pub fn usable(source: &str) -> Option<theme::Theme> {
     let t = theme::parse(source).ok()?;
     theme::contrast_problems(&t)
         .iter()
-        .all(|c| !c.blocking)
+        .all(|c| !c.blocking || theme::ADDED_PAIRS.contains(&(c.fg, c.bg)))
         .then_some(t)
 }
 
@@ -181,7 +182,7 @@ fn check(name: &str, source: &str) -> Result<String> {
     }) {
         return invalid("Those colours are reserved for admin mode.");
     }
-    if usable(source).is_none() {
+    if theme::contrast_problems(&parsed).iter().any(|c| c.blocking) {
         return invalid("Some text in this theme would be too hard to read.");
     }
     Ok(name.to_string())

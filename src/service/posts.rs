@@ -1444,8 +1444,8 @@ pub async fn queue_counts(app: &App, me: &Member) -> Result<(i64, i64)> {
     .await?)
 }
 
-/// What the sidebar shows: unread threads per board, and the posts waiting
-/// for the next delivery.
+/// What the sidebar shows: unread threads per board, and how many posts go
+/// out with the next batch (none without batches).
 #[derive(Debug, Clone, Default)]
 pub struct Overview {
     pub unread_by_board: std::collections::HashMap<i64, i64>,
@@ -1474,10 +1474,21 @@ pub async fn overview(app: &App, me: &Member) -> Result<Overview> {
     .bind(me.id)
     .fetch_all(&app.db)
     .await?;
-    let waiting_total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM posts WHERE status = 'waiting'")
-            .fetch_one(&app.db)
-            .await?;
+    let s = settings::load(app).await?;
+    let waiting_total = if s.batched {
+        // As `deliver_due` will choose them.
+        let slot = schedule::next_slot(app.now(), &s.slots, app.cfg.tz);
+        sqlx::query_scalar(
+            "SELECT count(*) FROM posts WHERE status = 'waiting' AND sent_at <= ?
+             AND (not_before IS NULL OR not_before <= ?)",
+        )
+        .bind(ts(slot - s.hold()))
+        .bind(ts(slot))
+        .fetch_one(&app.db)
+        .await?
+    } else {
+        0
+    };
     Ok(Overview {
         unread_by_board: rows.into_iter().collect(),
         waiting_total,

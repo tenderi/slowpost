@@ -4,8 +4,9 @@
 //! reader's browser fetch anything from elsewhere.
 
 use super::spoiler::{self, Piece};
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// A footnote label. The parser matches references to definitions with
@@ -486,50 +487,119 @@ fn spoiler_html(s: &spoiler::Spoiler, target: Target<'_>, scope: &str) -> String
 /// the forum itself, for reading elsewhere.
 fn full_addresses(md: &str, base_url: &str) -> String {
     let local = |dest: &str| dest.starts_with('/') && !dest.starts_with("//");
-    relink(md, |dest| local(dest).then(|| format!("{base_url}{dest}")))
+    relink(md, |dest, typed| {
+        local(dest).then(|| format!("{base_url}{typed}"))
+    })
 }
 
-/// `md` with another address in the links and images `to` gives one for. The
-/// rest of the text stays as typed, examples in code too.
-fn relink(md: &str, to: impl Fn(&str) -> Option<String>) -> String {
+/// `md` with another address in the links and images `to` gives one for, from
+/// the address and the way it's typed. The rest of the text stays as typed:
+/// titles, link texts and examples in code too.
+fn relink(md: &str, to: impl Fn(&str, &str) -> Option<String>) -> String {
     let mut places = Vec::new();
+    // The address of a link that leads to `dest` is the next thing in `md`
+    // after `from`.
+    let mut place = |from: usize, dest: &str| {
+        if let Some(at) = address_after(md, from)
+            && let typed = &md[at.clone()]
+            && (typed == dest || typed.contains(['\\', '&']))
+            && let Some(new) = to(dest, typed)
+        {
+            places.push((at, new));
+        }
+    };
     let parser = Parser::new_ext(md, options());
     for (_, def) in parser.reference_definitions().iter() {
-        if let Some(new) = to(&def.dest)
-            && let Some(i) = md[def.span.clone()].rfind(&*def.dest)
-        {
-            places.push((def.span.start + i, def.dest.len(), new));
+        // `[label]: address "title"`
+        if let Some(i) = unescaped(&md[def.span.clone()], ']') {
+            place(def.span.start + i + "]:".len(), &def.dest);
         }
     }
+    // The links and images around the current place, each with where its text
+    // ends as far as is known: `[text](address "title")`.
+    let mut open: Vec<(LinkType, String, usize)> = Vec::new();
     for (ev, at) in parser.into_offset_iter() {
-        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = ev
-            && let Some(new) = to(&dest_url)
+        let link = match &ev {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => Some((*link_type, dest_url, at.start + "[".len())),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            }) => Some((*link_type, dest_url, at.start + "![".len())),
+            _ => None,
+        };
+        if let Some((kind, dest, text)) = link {
+            open.push((kind, dest.to_string(), text));
+            continue;
+        }
+        if matches!(ev, Event::End(TagEnd::Link | TagEnd::Image))
+            && let Some((LinkType::Inline, dest, text)) = open.pop()
+            && let Some(i) = md[text..at.end].find("](")
         {
-            // The address is at the end, after the text it's for.
-            let whole = &md[at.clone()];
-            let found = ["(", "(<"].iter().find_map(|before| {
-                let i = whole.rfind(&format!("{before}{dest_url}"))?;
-                Some((at.start + i + before.len(), dest_url.len(), new.clone()))
-            });
-            places.extend(found);
+            place(text + i + "](".len(), &dest);
+        }
+        if let Some((_, _, text)) = open.last_mut() {
+            *text = at.end.max(*text);
         }
     }
-    places.sort_unstable();
-    places.dedup();
+    places.sort_unstable_by_key(|(at, _)| at.start);
     let mut out = String::with_capacity(md.len() + places.len() * 40);
     let mut done = 0;
-    for (at, len, new) in places {
-        out.push_str(&md[done..at]);
+    for (at, new) in places {
+        out.push_str(&md[done..at.start]);
         out.push_str(&new);
-        done = at + len;
+        done = at.end;
     }
     out + &md[done..]
+}
+
+/// Where the first `end` without a backslash before it is.
+fn unescaped(s: &str, end: char) -> Option<usize> {
+    let mut escaped = false;
+    s.char_indices().find_map(|(i, c)| {
+        let found = c == end && !escaped;
+        escaped = c == '\\' && !escaped;
+        found.then_some(i)
+    })
+}
+
+/// The address that a link or a definition has after `from`, without the
+/// `<>` that may be around it.
+fn address_after(md: &str, from: usize) -> Option<Range<usize>> {
+    // Spaces may come first, and a new line, which in a quote starts with `>`.
+    let mut new_line = false;
+    let (i, first) = md[from..].char_indices().find(|&(_, c)| {
+        new_line |= c == '\n' || c == '\r';
+        !(c.is_ascii_whitespace() || c == '\x0b' || (c == '>' && new_line))
+    })?;
+    let start = from + i;
+    if first == '<' {
+        let start = start + 1;
+        return Some(start..start + unescaped(&md[start..], '>')?);
+    }
+    let (mut depth, mut escaped) = (0, false);
+    let len = md[start..].char_indices().find_map(|(i, c)| {
+        let ends =
+            c.is_ascii_whitespace() || c.is_ascii_control() || (c == ')' && !escaped && depth == 0);
+        match c {
+            '(' if !escaped => depth += 1,
+            ')' if !escaped => depth -= 1,
+            _ => {}
+        }
+        escaped = c == '\\' && !escaped;
+        ends.then_some(i)
+    });
+    Some(start..len.map_or(md.len(), |len| start + len))
 }
 
 /// `md` with its images, and links to them, pointing at the files `file`
 /// knows of.
 pub fn with_image_files(md: &str, file: impl Fn(i64) -> Option<String>) -> String {
-    relink(md, |dest| file(upload_id(dest)?))
+    relink(md, |dest, _| file(upload_id(dest)?))
 }
 
 /// A post's Markdown for the text part of an email, without its spoilers.
@@ -1498,5 +1568,94 @@ mod tests {
         ] {
             assert_eq!(with_image_files(md, file), out);
         }
+    }
+
+    #[test]
+    fn only_addresses_change_however_a_link_is_written() {
+        // What the parser sees must be the same but for the addresses.
+        fn seen(md: &str, to: impl Fn(&str) -> String) -> Vec<String> {
+            Parser::new_ext(md, options())
+                .map(|ev| match ev {
+                    Event::Start(Tag::Link {
+                        dest_url, title, ..
+                    }) => format!("link {} {title}", to(&dest_url)),
+                    Event::Start(Tag::Image {
+                        dest_url, title, ..
+                    }) => format!("image {} {title}", to(&dest_url)),
+                    ev => format!("{ev:?}"),
+                })
+                .collect()
+        }
+        let texts = [
+            "",
+            "x",
+            " ä ",
+            "(/uploads/1)",
+            "`](/uploads/1)`",
+            "a\\](/uploads/1",
+            "**b** <i>",
+            "![i](/uploads/1 \"](/uploads/1)\")",
+        ];
+        let addresses = [
+            "/uploads/1",
+            "</uploads/1>",
+            " /uploads/1 ",
+            "\t</uploads/1>",
+            "\n/uploads/1",
+            "/uploads/2",
+            "/t/4#p-1",
+            "/t/(4)",
+            "/t/\\(4",
+            "/t/4?a&amp;b",
+            "//x.test/uploads/1",
+            "https://x.test/uploads/1",
+            "",
+        ];
+        let titles = [
+            "",
+            " \"/uploads/1\"",
+            " 'See (/uploads/1) and ](/uploads/1)'",
+            "\n(ä </uploads/1>)",
+        ];
+        let base = "https://forum.test";
+        let full = |dest: &str| match dest.starts_with('/') && !dest.starts_with("//") {
+            true => format!("{base}{dest}"),
+            false => dest.to_string(),
+        };
+        let file = |dest: &str| match dest {
+            "/uploads/1" => "../1.jpg".to_string(),
+            _ => dest.to_string(),
+        };
+        let (mut links, mut changed) = (0, 0);
+        for text in texts {
+            for address in addresses {
+                for title in titles {
+                    let link = format!("({address}{title})");
+                    let def = format!("{address}{title}");
+                    for md in [
+                        format!("ö [{text}]{link} (/uploads/1) ![{text}]{link}"),
+                        format!("- a\n- [{text}]{link}\n\n| a |\n|---|\n| [{text}]{link} |"),
+                        format!("> ä [{text}]{link}").replace('\n', "\n> "),
+                        format!("[{text}][k] ![k] [k][]\n\n[k]: {def}\n"),
+                        format!("> [{text}][k\\]]\n>\n> [k\\]]: {def}\n").replace('\n', "\n> "),
+                        format!("[{text}][k]\r\n\r\n[k]:{def}\r\n[l]: /uploads/1 '/uploads/1'"),
+                    ] {
+                        let there = seen(&md, |dest| dest.to_string());
+                        links += there.iter().filter(|e| e.starts_with("link ")).count();
+                        let mail = full_addresses(&md, base);
+                        assert_eq!(seen(&mail, |d| d.into()), seen(&md, full), "{md}\n{mail}");
+                        let export =
+                            with_image_files(&md, |id| (id == 1).then(|| "../1.jpg".into()));
+                        assert_eq!(
+                            seen(&export, |d| d.into()),
+                            seen(&md, file),
+                            "{md}\n{export}"
+                        );
+                        changed += usize::from(mail != md) + usize::from(export != md);
+                    }
+                }
+            }
+        }
+        assert!(links > 1000 && changed > 1000, "{links} {changed}");
     }
 }

@@ -31,6 +31,7 @@ pub struct Member {
     pub joined_seq: i64,
     pub away_until: Option<String>,
     pub away_since: Option<String>,
+    pub away_summary_since: Option<String>,
     /// Set while away and until the "while you were away" summary is
     /// dismissed.
     pub away_since_seq: Option<i64>,
@@ -80,7 +81,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout, text_size"
+        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size"
     };
 }
 

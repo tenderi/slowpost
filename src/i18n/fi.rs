@@ -316,8 +316,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No drafts.", "Ei luonnoksia."),
     ("No email", "Ei sähköpostia"),
     (
-        "No more emails from {}. Change your mind any time in your profile.",
-        "Ei enää sähköposteja foorumilta {}. Voit muuttaa mielesi milloin tahansa profiilissasi.",
+        "No more digests or follow emails from {}. Change your mind any time in your profile.",
+        "Foorumi {} ei enää lähetä sinulle koosteita eikä seurattujen ketjujen sähköposteja. Voit muuttaa mielesi milloin tahansa profiilissasi.",
     ),
     ("None.", "Ei yhtään."),
     ("No posts match.", "Ei osuvia viestejä."),
@@ -1141,10 +1141,6 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("New posts have arrived.", "Uusia viestejä on saapunut."),
     ("Show new posts", "Näytä uudet viestit"),
-    (
-        "You're away until {}. No emails are sent to you meanwhile.",
-        "Olet poissa {} asti. Sillä välin sinulle ei lähetetä sähköpostia.",
-    ),
     ("I'm back", "Olen palannut"),
     ("While you were away", "Sillä aikaa kun olit poissa"),
     ("Nothing new since {}.", "Ei mitään uutta {} jälkeen."),

@@ -754,7 +754,7 @@ async fn unsubscribe(State(app): State<App>, Path(token): Path<String>) -> WebRe
         Some(_) => html! {
             main.narrow {
                 h1 { (t("Done")) }
-                p { (tf("No more emails from {}. Change your mind any time in your profile.", &[&s.instance_name])) " " a href="/profile" { (t("Open your profile")) } }
+                p { (tf("No more digests or follow emails from {}. Change your mind any time in your profile.", &[&s.instance_name])) " " a href="/profile" { (t("Open your profile")) } }
             }
         },
         None => {

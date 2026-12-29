@@ -8,18 +8,11 @@
 use super::members::Member;
 use super::{App, Result, invalid};
 use crate::db::{parse_ts, ts};
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use crate::domain::schedule;
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 /// The furthest ahead one can be away.
 pub const MAX_DAYS: i64 = 365;
-
-fn start_of(app: &App, day: NaiveDate) -> DateTime<Utc> {
-    let tz = app.cfg.tz;
-    tz.from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
-        .earliest()
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or_else(|| Utc.from_utc_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight")))
-}
 
 async fn newest_seq(app: &App) -> Result<i64> {
     Ok(
@@ -48,7 +41,7 @@ pub async fn set(
     if back_on > today + Duration::days(MAX_DAYS) {
         return invalid("You can be away for a year at most.");
     }
-    let until = ts(start_of(app, back_on));
+    let until = ts(schedule::start_of_day(app.cfg.tz, back_on));
     let seq = newest_seq(app).await?;
     let mut tx = app.db.begin().await?;
     let (since, changed) = match editing {
@@ -67,8 +60,12 @@ pub async fn set(
         }
         None => {
             let since = ts(now);
+            // A summary that hasn't been dismissed goes on from where it began.
             let r = sqlx::query(
-                "UPDATE members SET away_until = ?1, away_since = ?2, away_since_seq = ?3
+                "UPDATE members SET away_until = ?1, away_since = ?2,
+                   away_summary_since = CASE WHEN away_since_seq IS NULL THEN ?2
+                                        ELSE COALESCE(away_summary_since, away_since) END,
+                   away_since_seq = COALESCE(away_since_seq, ?3)
                  WHERE id = ?4 AND (away_until IS NULL OR away_until <= ?2)",
             )
             .bind(&until)
@@ -157,7 +154,8 @@ pub struct Summary {
 
 pub const SHOWN: i64 = 10;
 
-/// What others posted since the member went away, once they're back.
+/// What others posted since the member went away, once they're back. If they
+/// left again before dismissing the summary, since the first time.
 /// Muted threads are left out, as on Home.
 pub async fn summary(app: &App, me: &Member, now: DateTime<Utc>) -> Result<Option<Summary>> {
     let Some(seq) = me.away_since_seq else {
@@ -189,7 +187,8 @@ pub async fn summary(app: &App, me: &Member, now: DateTime<Utc>) -> Result<Optio
     .bind(SHOWN)
     .fetch_all(&app.db)
     .await?;
-    let since = me.away_since.as_deref().map(parse_ts).unwrap_or(now);
+    let since = me.away_summary_since.as_ref().or(me.away_since.as_ref());
+    let since = since.map_or(now, |s| parse_ts(s));
     Ok(Some(Summary {
         since,
         posts,

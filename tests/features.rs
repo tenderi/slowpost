@@ -1796,6 +1796,53 @@ async fn away_members_get_no_email_and_come_back_to_a_summary() {
     assert_eq!(away::summary(&h.app, &anna, h.now()).await.unwrap(), None);
 }
 
+/// Whoever leaves again without pressing "Got it" gets both times in one
+/// summary, since nothing else tells them about the first.
+#[tokio::test]
+async fn leaving_again_keeps_a_summary_that_wasnt_dismissed() {
+    use chrono::NaiveDate;
+    use slowpost::service::away;
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let start = async |h: &H, title: &str| {
+        posts::new_thread(&h.app, &admin, b.id, title, "News", true, h.now())
+            .await
+            .unwrap();
+    };
+    let leave = async |h: &H, from: u32, back: u32| {
+        h.set(hel(2026, 12, from, 18, 0));
+        let back = NaiveDate::from_ymd_opt(2026, 12, back).unwrap();
+        let anna = h.reload(&anna).await;
+        away::set(&h.app, &anna, None, back, h.now()).await.unwrap();
+    };
+    let summary = async |h: &H| {
+        let anna = h.reload(&anna).await;
+        let s = away::summary(&h.app, &anna, h.now()).await.unwrap();
+        s.map(|s| (s.posts, s.since))
+    };
+    leave(&h, 19, 21).await;
+    start(&h, "First").await;
+    leave(&h, 21, 23).await;
+    start(&h, "Second").await;
+    leave(&h, 23, 25).await;
+    assert_eq!(summary(&h).await, None, "still away");
+    h.set(hel(2026, 12, 25, 12, 0));
+    assert_eq!(summary(&h).await, Some((2, hel(2026, 12, 19, 18, 0))));
+
+    // Once dismissed, the next one begins with the next time away.
+    let me = h.reload(&anna).await;
+    away::dismiss(&h.app, &me, me.away_since.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(summary(&h).await, None);
+    leave(&h, 26, 28).await;
+    start(&h, "Third").await;
+    h.set(hel(2026, 12, 28, 12, 0));
+    assert_eq!(summary(&h).await, Some((1, hel(2026, 12, 26, 18, 0))));
+}
+
 /// Posts delivered while away stay out of email after the return too,
 /// however the digest and follow runs fall around it.
 #[tokio::test]

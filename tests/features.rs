@@ -4325,7 +4325,25 @@ async fn links_in_notes_and_errors_must_be_readable_in_a_theme() {
         assert_eq!(problems, [("accent", background)]);
         let made = themes::create(&h.app, &admin, "Grey", &source, false, h.now()).await;
         assert!(matches!(made, Err(AppError::Invalid(_))));
-        // One from before stays in use.
+        // One from before stays in use. It can be unshared and renamed as it
+        // is, but not changed without mending it.
         assert!(themes::usable(&source).is_some());
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
+             VALUES (?, 'Old', ?, 1, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z') RETURNING id",
+        )
+        .bind(admin.id)
+        .bind(&source)
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+        themes::update(&h.app, &admin, id, "Mine", &source, false, h.now())
+            .await
+            .unwrap();
+        let t = themes::own(&h.app, &admin, id).await.unwrap();
+        assert_eq!((&*t.name, t.shared), ("Mine", false));
+        let changed = source.replace("ok = #000000", "ok = #111111");
+        let r = themes::update(&h.app, &admin, id, "Mine", &changed, false, h.now()).await;
+        assert!(matches!(r, Err(AppError::Invalid(_))));
     }
 }

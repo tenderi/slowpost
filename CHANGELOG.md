@@ -64,7 +64,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The columns of a table keep the alignment they're given.
 - An image in an excerpt or a digest is called "kuva" in Finnish, and Finnish has its singulars ("1 lukematon ketju").
 - A board that looks empty but can't be deleted says why: someone has started a thread on it that isn't out yet.
-- A theme must keep links readable on notes and error messages too. Themes saved before this stay in use.
+- A theme must keep links readable on notes and error messages too. Themes saved before this stay in use, and can be renamed or no longer shared as they are.
 - After signing out, the browser's Back button no longer shows the pages you had open.
 - Someone who left and uses a new invite is told to ask an admin to let them back in, and the page for leaving says so too. It used to say that a new invite is enough.
 - Letters pasted as two characters, which happens with ä and ö from a Mac or a PDF, are saved as one, so that searches find them.

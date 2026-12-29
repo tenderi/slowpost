@@ -517,8 +517,8 @@ fn idx(key: &str) -> usize {
 }
 
 /// Pairs that weren't checked from the start. A theme that fails only these
-/// may be in use already: it can't be saved again as it is, but it isn't
-/// taken from anyone either.
+/// may be in use already. It isn't taken from anyone, and can be renamed or
+/// unshared, but its next change has to mend them.
 pub const ADDED_PAIRS: [(&str, &str); 2] = [
     // Links in thread notes, in code and in "While you were away".
     ("accent", "chip"),

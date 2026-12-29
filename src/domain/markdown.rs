@@ -4,9 +4,7 @@
 //! reader's browser fetch anything from elsewhere.
 
 use super::spoiler::{self, Piece};
-use pulldown_cmark::{
-    Alignment, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html,
-};
+use pulldown_cmark::{Alignment, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -1753,7 +1751,6 @@ mod tests {
         }
         assert!(links > 1000 && changed > 1000, "{links} {changed}");
     }
-
 
     #[test]
     fn table_columns_keep_their_alignment() {

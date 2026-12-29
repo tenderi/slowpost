@@ -1,10 +1,17 @@
 //! What a reader who opens nothing can see of posts with spoilers.
 
-use slowpost::domain::markdown::{self, Hidden, Target};
+use slowpost::domain::markdown::{self, Hidden, Target, Words};
 use slowpost::domain::spoiler::split;
 use std::collections::BTreeSet;
 
-const WEB: Target<'static> = Target::Web { spoiler: "Spoiler" };
+const WEB: Target<'static> = Target::Web {
+    spoiler: "Spoiler",
+    image: "image",
+};
+const WORDS: Words<'static> = Words {
+    spoiler: "Spoiler",
+    image: "image",
+};
 const HIDDEN: Hidden<'static> = Hidden {
     label: "Spoiler",
     read: "Read",
@@ -31,10 +38,11 @@ fn seen(md: &str) -> String {
     let email = Target::Email {
         base_url: BASE,
         spoiler: HIDDEN,
+        image: "image",
     };
     [
         parts(md).0,
-        markdown::plain_text(md, "Spoiler"),
+        markdown::plain_text(md, WORDS),
         markdown::mail_text(md, BASE, HIDDEN),
         markdown::render(md, email),
     ]

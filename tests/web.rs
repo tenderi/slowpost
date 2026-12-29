@@ -6941,3 +6941,50 @@ async fn a_page_with_a_cookie_of_its_own_renews_the_session_too() {
         assert!(set.iter().all(|s| s.contains("Max-Age=0")), "{set:?}");
     }
 }
+
+#[tokio::test]
+async fn an_older_theme_can_be_unshared_in_the_editor() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    // Saved before links on notes were checked.
+    let source = "accent = #9a5a36\n[dark]\naccent = #e0a37a\n";
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
+         VALUES (?, 'Old', ?, 1, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z') RETURNING id",
+    )
+    .bind(admin.id)
+    .bind(source)
+    .fetch_one(&h.app.db)
+    .await
+    .unwrap();
+    let edit = format!("/themes/{id}/edit");
+    let body = |action: &str, source: &str| {
+        let source: String = url::form_urlencoded::byte_serialize(source.as_bytes()).collect();
+        format!(
+            "name=Mine&do={action}&source={}",
+            source.replace("%0A", "%0D%0A")
+        )
+    };
+    let cant = "previewed but not saved";
+    let page = send(&h, get(&edit, Some(&c))).await.body;
+    assert!(
+        page.contains("has a contrast of") && !page.contains(cant),
+        "{page}"
+    );
+    // It can't be changed without mending it.
+    let changed = format!("text = #000000\n{source}");
+    let r = send(&h, form(&edit, Some(&c), &body("save", &changed))).await;
+    assert!(
+        r.body.contains("too hard to read") && r.body.contains(cant),
+        "{}",
+        r.body
+    );
+    let r = send(&h, form(&edit, Some(&c), &body("save", source))).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (name, shared): (String, bool) = sqlx::query_as("SELECT name, shared FROM themes")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!((&*name, shared), ("Mine", false));
+}

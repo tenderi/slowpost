@@ -166,7 +166,13 @@ pub fn usable(source: &str) -> Option<theme::Theme> {
         .then_some(t)
 }
 
-fn check(name: &str, source: &str) -> Result<String> {
+/// Whether `source` leaves a stored theme that may stay in use as it is, so
+/// that saving it can only change its name and whether it's shared.
+pub fn kept(stored: &str, source: &str) -> bool {
+    usable(stored).is_some_and(|t| theme::parse(source).is_ok_and(|new| new == t))
+}
+
+fn check(name: &str, source: &str, kept: bool) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME {
         return invalid("A theme needs a name of at most 60 characters.");
@@ -182,7 +188,7 @@ fn check(name: &str, source: &str) -> Result<String> {
     }) {
         return invalid("Those colours are reserved for admin mode.");
     }
-    if theme::contrast_problems(&parsed).iter().any(|c| c.blocking) {
+    if !kept && theme::contrast_problems(&parsed).iter().any(|c| c.blocking) {
         return invalid("Some text in this theme would be too hard to read.");
     }
     Ok(name.to_string())
@@ -196,7 +202,7 @@ pub async fn create(
     shared: bool,
     now: DateTime<Utc>,
 ) -> Result<ThemeRow> {
-    let name = check(name, source)?;
+    let name = check(name, source, false)?;
     // One statement, so two saves at once can't both pass the limit.
     let ids: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
@@ -227,8 +233,8 @@ pub async fn update(
     shared: bool,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    own(app, me, id).await?;
-    let name = check(name, source)?;
+    let stored = own(app, me, id).await?;
+    let name = check(name, source, kept(&stored.source, source))?;
     sqlx::query(
         "UPDATE themes SET name = ?, source = ?, shared = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
     )

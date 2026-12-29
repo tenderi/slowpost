@@ -20,10 +20,11 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
 - Deploy on merge: the workflow builds in one job and sends from another, so the code that runs during a build never has the key to the server. `deploy/send.sh` sends the binary's SHA-256 along, and `deploy/receive.sh` refuses an upload that doesn't match it. Install the new receiver on your server after upgrading: `install -D -m 755 deploy/receive.sh /usr/local/lib/slowpost/receive`.
-
 - Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
 - The draft is saved at least every ten seconds while you type, not only when you pause, and also when you follow a link. The browser asks before you leave a page with text that isn't saved yet, also where nothing saves by itself (editing a sent post, a thread note, the profile).
 - Images that their post doesn't show are deleted once a day, instead of only when the post is sent. An image added in the last day is kept, since someone may still be writing the text around it, but only its owner can open it. An image taken out of a sent post is still deleted at once.
+- Images can have up to 65 megapixels. Larger ones, such as a phone's 108 or 200 megapixel photos, are refused with a message, because working on them could take more memory than a small server has.
+- `deploy/slowpost.service` sets `TimeoutStopSec=20` and `LimitNOFILE=8192`. Upgrades don't change an installed unit: copy the new one to `/etc/systemd/system/`, run `systemctl daemon-reload` and restart Slowpost. Adds migration 0015, an index.
 
 ### Fixed
 
@@ -37,6 +38,11 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.
 - Deploy on merge: when the connection to the server was lost during a deploy, the receiver could stop half-way, with part of a binary installed or without rolling back a bad one. It now refuses an incomplete upload and finishes what it began.
+- Restarting or upgrading waited for the slowest download to finish. It now takes ten seconds at most.
+- A request that stops arriving is ended after half a minute, and one slow page no longer holds up the others on a server with one processor.
+- Posts with very many footnotes, or many spoilers that share long ones, take far less time and memory to show.
+- A mail server that stopped answering in the middle of an email could hold up deliveries and all later mail. Slowpost now gives up on it after a minute.
+- An export that was cancelled before it was ready left its file on the server until someone removed it.
 
 ## 0.4.0 (2026-12-24)
 

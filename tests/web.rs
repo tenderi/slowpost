@@ -3284,6 +3284,21 @@ async fn admin_powers_are_off_until_a_linked_member_switches_them_on() {
     assert_eq!(page.status, StatusCode::FORBIDDEN);
 }
 
+#[tokio::test]
+async fn the_preview_draws_only_what_a_post_may_hold() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    for (n, status) in [
+        (100_000, StatusCode::OK),
+        (100_001, StatusCode::BAD_REQUEST),
+    ] {
+        let body = "x".repeat(n);
+        let r = send(&h, multipart("/preview", &c, &[("body", &body)], None)).await;
+        assert_eq!(r.status, status);
+    }
+}
+
 /// The value of a hidden field in the writing form on a page.
 fn field<'a>(page: &'a str, name: &str) -> &'a str {
     let form = page.split("<form class=\"compose\"").nth(1).unwrap();

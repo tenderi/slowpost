@@ -17,6 +17,7 @@
 use crate::domain::markdown::options;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use unicase::UniCase;
 
@@ -36,6 +37,11 @@ const MAX: usize = 100;
 const MAX_LOOKS: usize = 8_000_000;
 
 const MAX_TITLE: usize = 100;
+
+/// How much text the copies of a post's footnotes and link addresses may add
+/// up to, over all its spoilers. Past it none is copied: the spoilers show
+/// their references as typed, and the notes stay hidden.
+const MAX_COPIED: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spoiler {
@@ -325,16 +331,19 @@ fn move_definitions(split: &mut Split) {
     if notes.is_empty() && links.is_empty() {
         return;
     }
-    let shown = crate::domain::markdown::reachable(refs, |l| {
-        notes
-            .iter()
-            .find(|n| n.label == *l)
-            .map(|n| n.refs.clone())
-            .unwrap_or_default()
-    });
+    let mut by_label: HashMap<&UniCase<String>, &Note> = HashMap::new();
+    for n in &notes {
+        by_label.entry(&n.label).or_insert(n);
+    }
+    let shown: HashSet<UniCase<String>> = crate::domain::markdown::reachable(refs, |l| {
+        by_label.get(l).map(|n| n.refs.clone()).unwrap_or_default()
+    })
+    .into_iter()
+    .collect();
     for n in notes.iter().filter(|n| shown.contains(&n.label)) {
         used.extend(n.links.iter().cloned());
     }
+    let used: HashSet<UniCase<String>> = used.into_iter().collect();
 
     let mut all = String::new();
     let mut drop: Vec<Range<usize>> = Vec::new();
@@ -355,26 +364,44 @@ fn move_definitions(split: &mut Split) {
             drop.push(range.clone());
         }
     }
-    for s in &mut split.spoilers {
-        s.md.push_str(&all);
+    if all.len() * split.spoilers.len() <= MAX_COPIED {
+        for s in &mut split.spoilers {
+            s.md.push_str(&all);
+        }
     }
-    // From the end, so that the earlier ranges stay true. A link's address
-    // inside a footnote goes with the footnote.
+    // A link's address inside a footnote goes with the footnote.
     drop.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
-    let mut kept_to = 0;
-    drop.retain(|r| {
-        let separate = r.start >= kept_to;
-        kept_to = kept_to.max(r.end);
-        separate
-    });
-    for r in drop.into_iter().rev() {
-        split.outer.replace_range(r, "");
+    let mut left = String::with_capacity(split.outer.len());
+    let mut at = 0;
+    for r in drop {
+        if r.start >= at {
+            left.push_str(&split.outer[at..r.start]);
+        }
+        at = at.max(r.end);
     }
+    left.push_str(&split.outer[at..]);
+    split.outer = left;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copies_of_notes_have_a_limit() {
+        // A few spoilers share a note, as they should.
+        let few = ":::spoiler\nx[^a]\n:::\n".repeat(3) + "\n[^a]: The butler.\n";
+        let s = split(&few).unwrap();
+        assert!(s.spoilers.iter().all(|s| s.md.contains("The butler.")));
+        // Many with a long one would grow the page a thousandfold.
+        let note = "[^a]".repeat(20_000);
+        let many = ":::spoiler\nx[^a]\n:::\n".repeat(99) + "\n[^a]: " + &note + "\n";
+        let s = split(&many).unwrap();
+        let total: usize = s.spoilers.iter().map(|s| s.md.len()).sum();
+        assert!(total <= MAX_COPIED + many.len(), "{total}");
+        // It's still not shown to someone who opened nothing.
+        assert!(!s.outer.contains("[^a]"), "{}", s.outer);
+    }
 
     fn shown(md: &str) -> (String, Vec<Spoiler>) {
         let s = split(md).expect("a spoiler");

@@ -5,6 +5,7 @@
 
 use super::spoiler;
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// A footnote label. The parser matches references to definitions with
@@ -143,18 +144,19 @@ pub(super) fn reachable(
     refs_in_note: impl Fn(&Label) -> Vec<Label>,
 ) -> Vec<Label> {
     let mut numbers: Vec<Label> = Vec::new();
-    for l in from_body {
-        if !numbers.contains(&l) {
-            numbers.push(l);
-        }
-    }
-    let mut i = 0;
-    while i < numbers.len() {
-        for l in refs_in_note(&numbers[i]) {
-            if !numbers.contains(&l) {
+    let mut seen: HashSet<Label> = HashSet::new();
+    let mut add = |numbers: &mut Vec<Label>, labels: Vec<Label>| {
+        for l in labels {
+            if seen.insert(l.clone()) {
                 numbers.push(l);
             }
         }
+    };
+    add(&mut numbers, from_body);
+    let mut i = 0;
+    while i < numbers.len() {
+        let more = refs_in_note(&numbers[i]);
+        add(&mut numbers, more);
         i += 1;
     }
     numbers
@@ -173,7 +175,7 @@ fn transform<'a>(
     let mut main = Vec::new();
     // Each definition's events by label, references inside them untouched.
     // Labels match without regard to case, as the parser matches them.
-    let mut defs: Vec<(Label, Vec<Event<'a>>)> = Vec::new();
+    let mut defs: HashMap<Label, Vec<Event<'a>>> = HashMap::new();
     let mut in_def: Option<(Label, Vec<Event<'a>>)> = None;
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
@@ -226,15 +228,15 @@ fn transform<'a>(
                 }
             }
             Event::End(TagEnd::FootnoteDefinition) => {
-                if let Some(d) = in_def.take() {
-                    defs.push(d);
+                if let Some((label, events)) = in_def.take() {
+                    defs.entry(label).or_insert(events);
                 }
             }
             other => out.push(other),
         }
     }
-    if let Some(d) = in_def.take() {
-        defs.push(d);
+    if let Some((label, events)) = in_def.take() {
+        defs.entry(label).or_insert(events);
     }
 
     // Number the footnotes the text refers to, in order of first use, then
@@ -250,29 +252,26 @@ fn transform<'a>(
             .collect()
     };
     let numbers = reachable(refs(&main), |label| {
-        defs.iter()
-            .find(|(l, _)| l == label)
-            .map(|(_, events)| refs(events))
+        defs.get(label)
+            .map(|events| refs(events))
             .unwrap_or_default()
     });
+    let number: HashMap<&Label, usize> = numbers.iter().zip(1..).collect();
 
     // References become numbered links; only a footnote's first reference
     // carries the id its backlink leads to.
-    let mut linked: Vec<usize> = Vec::new();
+    let mut linked: HashSet<usize> = HashSet::new();
     let mut render_refs = |events: Vec<Event<'a>>| -> Vec<Event<'a>> {
         events
             .into_iter()
             .map(|e| match e {
                 Event::FootnoteReference(l) => {
                     let l = Label::new(l.to_string());
-                    let n = numbers.iter().position(|x| *x == l).map_or(0, |i| i + 1);
+                    let n = number.get(&l).copied().unwrap_or(0);
                     Event::InlineHtml(CowStr::from(match target {
-                        Target::Web { .. } if !linked.contains(&n) => {
-                            linked.push(n);
-                            format!(
-                                "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\" id=\"fnref-{scope}-{n}\">{n}</a></sup>"
-                            )
-                        }
+                        Target::Web { .. } if linked.insert(n) => format!(
+                            "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\" id=\"fnref-{scope}-{n}\">{n}</a></sup>"
+                        ),
                         Target::Web { .. } => format!(
                             "<sup class=\"fn-ref\"><a href=\"#fn-{scope}-{n}\">{n}</a></sup>"
                         ),
@@ -288,11 +287,7 @@ fn transform<'a>(
         main.push(Event::Html(CowStr::from("<div class=\"footnotes\"><ol>\n")));
         for (i, label) in numbers.iter().enumerate() {
             let n = i + 1;
-            let events = defs
-                .iter()
-                .position(|(l, _)| l == label)
-                .map(|pos| defs.swap_remove(pos).1)
-                .unwrap_or_default();
+            let events = defs.remove(label).unwrap_or_default();
             main.push(Event::Html(CowStr::from(match target {
                 Target::Web { .. } => format!("<li id=\"fn-{scope}-{n}\">"),
                 Target::Email { .. } => "<li>".to_string(),

@@ -1697,4 +1697,16 @@ pub static TABLE: &[(&str, &str)] = &[
         "Luonnosta muutettiin toisella sivulla sen jälkeen, kun avasit tämän, joten mitään ei tallennettu. Molemmat versiot ovat alla. Jos tallennat tai lähetät omasi, se korvaa toisen.",
     ),
     ("The version that is saved now", "Tallennettu versio"),
+    (
+        "That image has too many pixels. The most is 65 megapixels.",
+        "Kuvassa on liikaa pikseleitä. Enintään 65 megapikseliä käy.",
+    ),
+    (
+        "That image is too large to process. Make it smaller, or save it as a JPEG, and try again.",
+        "Kuva on liian suuri käsiteltäväksi. Pienennä sitä tai tallenna se JPEG-muodossa ja yritä uudelleen.",
+    ),
+    (
+        "That image file couldn't be read. It may be damaged.",
+        "Kuvatiedostoa ei voitu lukea. Se voi olla vioittunut.",
+    ),
 ];

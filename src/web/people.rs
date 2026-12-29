@@ -647,13 +647,13 @@ async fn leave(State(app): State<App>, Owner(me): Owner, Form(f): Form<LeaveForm
     }
 }
 
-async fn send_zip(path: std::path::PathBuf, name: String) -> WebResult {
-    let file = tokio::fs::File::open(&path)
+async fn send_zip(zip: export::Zip, name: String) -> WebResult {
+    let file = tokio::fs::File::open(&zip)
         .await
         .map_err(|e| AppError::Other(e.into()))?;
     let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
     // Unlinked now; the open handle keeps the bytes until the download ends.
-    let _ = tokio::fs::remove_file(&path).await;
+    drop(zip);
     let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
     Ok((
         [

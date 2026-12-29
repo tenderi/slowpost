@@ -58,6 +58,10 @@ pub struct Processed {
     pub height: u32,
 }
 
+/// Larger images take more memory to work on than a small server has. Enough
+/// for the 64 megapixel cameras of phones.
+const MAX_PIXELS: u64 = 65_000_000;
+
 fn decode(bytes: &[u8], fmt: Format) -> Result<DynamicImage, String> {
     let mut reader = image::ImageReader::with_format(
         Cursor::new(bytes),
@@ -71,12 +75,23 @@ fn decode(bytes: &[u8], fmt: Format) -> Result<DynamicImage, String> {
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(320 * 1024 * 1024);
-    reader.limits(limits);
-    let bad = |e: image::ImageError| match e {
-        image::ImageError::Limits(_) => "That image is too large in pixels to process.".to_string(),
+    reader.limits(limits.clone());
+    let bad = |e: image::ImageError| {
+        match e {
+        image::ImageError::Limits(_) => {
+            "That image is too large to process. Make it smaller, or save it as a JPEG, and try again."
+                .to_string()
+        }
         _ => "That image file couldn't be read. It may be damaged.".to_string(),
+    }
     };
     let mut decoder = reader.into_decoder().map_err(bad)?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err("That image has too many pixels. The most is 65 megapixels.".to_string());
+    }
+    // `into_decoder` doesn't count the image itself against the limit.
+    limits.reserve(decoder.total_bytes()).map_err(bad)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -253,12 +268,12 @@ pub async fn store(
         return invalid(format!("That file is over the {limit_mb} MB limit."));
     }
     let processed = {
-        let _permit = app
-            .image_permits
-            .acquire()
-            .await
-            .map_err(anyhow::Error::from)?;
-        tokio::task::spawn_blocking(move || process(&bytes, kind))
+        let permits = app.image_permits.clone();
+        let permit = permits.acquire_owned().await.map_err(anyhow::Error::from)?;
+        // The permit goes along: the work goes on after its sender has left,
+        // and the next image must wait for it all the same.
+        let work = move || (process(&bytes, kind), permit).0;
+        tokio::task::spawn_blocking(work)
             .await
             .map_err(anyhow::Error::from)?
             .map_err(AppError::Invalid)?
@@ -500,6 +515,26 @@ pub fn file_path(app: &App, rel: &str) -> PathBuf {
 mod tests {
     use super::*;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    /// The size is in the header, so nothing is decoded to find out.
+    #[test]
+    fn huge_images_are_refused_by_their_size() {
+        let mut b = jpeg(64, 64);
+        let sof = b.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        let mut sized = |w: u16, h: u16| {
+            b[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+            b[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+            decode(&b, Format::Jpeg)
+        };
+        assert!(sized(64, 64).is_ok());
+        for (w, h) in [(10_000, 10_000), (16_000, 12_000), (9_000, 7_300)] {
+            let e = sized(w, h).unwrap_err();
+            assert!(e.contains("too many pixels"), "{w}x{h}: {e}");
+        }
+        // A long panorama has few pixels, so it's told something else.
+        let e = sized(20_000, 100).unwrap_err();
+        assert!(e.contains("Make it smaller"), "{e}");
+    }
 
     fn jpeg(w: u32, h: u32) -> Vec<u8> {
         let img = RgbImage::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, 90]));

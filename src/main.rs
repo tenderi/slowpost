@@ -19,7 +19,9 @@ commands:
 
 The config file is ./config.toml unless --config or SLOWPOST_CONFIG says otherwise.";
 
-#[tokio::main]
+// Several threads also on a server with one CPU: a page that takes long to
+// draw must not hold up everyone else's.
+#[tokio::main(worker_threads = 4)]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -122,20 +124,14 @@ async fn open(config: &std::path::Path) -> anyhow::Result<(Config, App)> {
 
 async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
     let (cfg, app) = open(config).await?;
+    // Exports that were being made when the program last stopped.
+    let _ = std::fs::remove_dir_all(slowpost::service::export::dir(&app));
     if cfg.mail.is_none() {
         tracing::warn!("no [mail] section in the config: sign-in links and digests go to this log");
     }
     tokio::spawn(slowpost::scheduler::run(app.clone()));
     tokio::spawn(slowpost::service::inbound::run(app.clone()));
     let router = slowpost::web::router(app);
-    let shutdown = async {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("signal handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
-    };
     if let Some(path) = cfg.listen.strip_prefix("unix:") {
         let _ = std::fs::remove_file(path);
         let listener =
@@ -145,9 +141,7 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
         }
         tracing::info!("slowpost {} on unix:{path}", env!("CARGO_PKG_VERSION"));
-        axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        until_stopped(listener, router).await?;
     } else {
         let listener = tokio::net::TcpListener::bind(&cfg.listen)
             .await
@@ -157,9 +151,41 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
             env!("CARGO_PKG_VERSION"),
             listener.local_addr()?
         );
-        axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        until_stopped(listener, router).await?;
+    }
+    // Work that nobody waits for any more, such as an image whose sender has
+    // left, would hold up the exit. The database is safe at any moment.
+    std::process::exit(0)
+}
+
+/// How long requests on their way may go on after the signal to stop. The
+/// forum answers nobody meanwhile, and every deploy goes through this.
+const LAST_REQUESTS: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Serves until the process is told to stop.
+async fn until_stopped<L>(listener: L, router: axum::Router) -> anyhow::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
+{
+    let (told, mut stop) = tokio::sync::watch::channel(false);
+    let signal = async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("signal handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        let _ = told.send(true);
+    };
+    let too_late = async move {
+        let _ = stop.wait_for(|s| *s).await;
+        tokio::time::sleep(LAST_REQUESTS).await;
+    };
+    let served = axum::serve(listener, router).with_graceful_shutdown(signal);
+    tokio::select! {
+        r = std::future::IntoFuture::into_future(served) => r?,
+        () = too_late => tracing::warn!("stopped with requests still on their way"),
     }
     Ok(())
 }

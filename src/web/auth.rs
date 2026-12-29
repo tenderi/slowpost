@@ -116,7 +116,7 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
     }
 }
 
-async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
+async fn confirm_page(State(app): State<App>) -> WebResult {
     let site = site(&app).await;
     Ok(layout::bare_site(
         t("Sign in"),
@@ -124,7 +124,9 @@ async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebR
         html! {
             main.narrow {
                 h1 { (site) }
-                form method="post" action={"/login/" (token)} {
+                // No `action`: the form goes back to this page's own address,
+                // so nothing in the link can choose another one.
+                form method="post" {
                     button.primary.big type="submit" autofocus { (t("Sign in")) }
                 }
             }

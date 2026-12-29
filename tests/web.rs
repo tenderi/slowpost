@@ -230,6 +230,22 @@ async fn sign_in_flow_and_link_scanners() {
     assert_eq!(send(&h, get("/", Some(&c))).await.location(), "/login");
 }
 
+/// The page is drawn for any address under /login/, so its button must go
+/// back to that same address and not to one put together from the link.
+#[tokio::test]
+async fn the_sign_in_button_posts_to_its_own_page() {
+    let h = h().await;
+    for path in ["/login/abc", "/login/one%2Ftwo", "/login/..%2Ftwo"] {
+        let r = send(&h, get(path, None)).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        let main = &r.body[r.body.find("<main").unwrap()..];
+        assert!(main.contains("<form method=\"post\">"), "{path}: {main}");
+        assert!(!main.contains("action="), "{path}: {main}");
+        let r = send(&h, form(path, None, "")).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn joining_through_the_pages() {
     let h = h().await;

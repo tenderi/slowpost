@@ -936,6 +936,21 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
     })
 }
 
+/// The first post by someone else that `me` hasn't read in a thread.
+pub async fn first_unread(app: &App, me: &Member, thread_id: i64) -> Result<Option<i64>> {
+    let read = read_position(app, me, thread_id).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM posts
+         WHERE thread_id = ? AND status = 'delivered' AND seq > ? AND author_id != ?
+         ORDER BY seq LIMIT 1",
+    )
+    .bind(thread_id)
+    .bind(read)
+    .bind(me.id)
+    .fetch_optional(&app.db)
+    .await?)
+}
+
 async fn read_position(app: &App, me: &Member, thread_id: i64) -> Result<i64> {
     let mark: Option<i64> = sqlx::query_scalar(
         "SELECT last_read_seq FROM read_marks WHERE member_id = ? AND thread_id = ?",

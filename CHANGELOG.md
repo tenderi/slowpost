@@ -32,6 +32,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 - A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
 - Text typed while an image uploaded was lost.
+- After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
 - Clicking Send twice could post twice.
 - "Draft saved" was shown for a post that had already been sent, though nothing was saved.
 - After five sign-in links in an hour, a member had to wait out the hour even when none of the links worked any longer. A new one now comes as soon as the others have expired or been used.

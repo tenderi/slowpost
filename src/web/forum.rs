@@ -161,6 +161,30 @@ fn thread_href(thread_id: i64, first_unread_id: Option<i64>, round: Option<i64>)
     with_v(&to, round)
 }
 
+/// Where a thread opens after something was done in it: at `place`, a fragment
+/// or nothing. But opening it marks all of it read, so if others have posted
+/// since the reader last had it open, it opens at the first of their posts.
+async fn back_in(
+    app: &App,
+    me: &crate::service::members::Member,
+    thread_id: i64,
+    place: &str,
+    round: Option<i64>,
+) -> crate::service::Result<String> {
+    let new = match prefs::get(app, me, thread_id).await? {
+        prefs::Mode::Muted => None,
+        _ => posts::first_unread(app, me, thread_id).await?,
+    };
+    Ok(match new {
+        Some(_) => thread_href(thread_id, new, round),
+        None => with_v(&format!("/t/{thread_id}{place}"), round),
+    })
+}
+
+fn at_post(id: i64) -> String {
+    format!("#p-{id}")
+}
+
 /// How much is new in a thread, beside its title on a board.
 fn new_posts_badge(n: i64) -> Html {
     html! {
@@ -900,10 +924,13 @@ async fn thread_note(
     Query(r): Query<Round>,
     axum::Form(f): axum::Form<NoteForm>,
 ) -> WebResult {
-    let back = with_v(&format!("/t/{id}"), r.get());
+    let top = with_v(&format!("/t/{id}"), r.get());
     match notes::save(&app, &me, id, &f.note, f.visible.is_some(), app.now()).await {
-        Ok(()) => Ok(go(&back, Some("Thread note saved."))),
-        Err(AppError::Invalid(m)) => Ok(go_error(&back, &m)),
+        Ok(()) => Ok(go(
+            &back_in(&app, &me, id, "", r.get()).await?,
+            Some("Thread note saved."),
+        )),
+        Err(AppError::Invalid(m)) => Ok(go_error(&top, &m)),
         Err(e) => Err(e.into()),
     }
 }
@@ -937,7 +964,7 @@ async fn thread_pref(
 ) -> WebResult {
     let mode = prefs::Mode::parse(&f.mode).ok_or(AppError::Invalid("Unknown choice.".into()))?;
     prefs::set(&app, &me, id, mode).await?;
-    let to = with_v(&format!("/t/{id}"), r.get());
+    let to = back_in(&app, &me, id, "", r.get()).await?;
     Ok(match mode {
         prefs::Mode::Normal => go(&to, Some("This thread is back to normal.")),
         prefs::Mode::Followed => go(
@@ -968,10 +995,13 @@ async fn thread_admin(
     Query(r): Query<Round>,
     axum::Form(f): axum::Form<ThreadAdminForm>,
 ) -> WebResult {
-    let back = with_v(&format!("/t/{id}"), r.get());
+    let top = with_v(&format!("/t/{id}"), r.get());
     match posts::admin_update_thread(&app, &me, id, &f.title, f.board_id).await {
-        Ok(()) => Ok(go(&back, Some("Thread updated."))),
-        Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
+        Ok(()) => Ok(go(
+            &back_in(&app, &me, id, "", r.get()).await?,
+            Some("Thread updated."),
+        )),
+        Err(AppError::Invalid(e)) => Ok(go_error(&top, &e)),
         Err(e) => Err(e.into()),
     }
 }
@@ -988,12 +1018,18 @@ async fn thread_lock(
     Query(r): Query<Round>,
     axum::Form(f): axum::Form<LockForm>,
 ) -> WebResult {
-    let back = with_v(&format!("/t/{id}"), r.get());
+    let top = with_v(&format!("/t/{id}"), r.get());
     let locked = f.locked == 1;
     match crate::service::moderation::set_locked(&app, &me, id, locked).await {
-        Ok(()) if locked => Ok(go(&back, Some("Thread closed to new replies."))),
-        Ok(()) => Ok(go(&back, Some("Thread reopened."))),
-        Err(AppError::Invalid(e)) => Ok(go_error(&back, &e)),
+        Ok(()) => Ok(go(
+            &back_in(&app, &me, id, "", r.get()).await?,
+            Some(if locked {
+                "Thread closed to new replies."
+            } else {
+                "Thread reopened."
+            }),
+        )),
+        Err(AppError::Invalid(e)) => Ok(go_error(&top, &e)),
         Err(e) => Err(e.into()),
     }
 }
@@ -1078,7 +1114,7 @@ async fn report_send(
     let (p, th, author) = reportable(&app, &me, id).await?;
     match reports::report(&app, &me, id, &f.reason, app.now()).await {
         Ok(()) => Ok(go(
-            &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round),
+            &back_in(&app, &me, p.thread_id, &at_post(p.id), round).await?,
             Some("Thank you. The admins have been told."),
         )),
         Err(AppError::Invalid(m)) => {
@@ -1408,12 +1444,13 @@ fn is_sent(p: &Post) -> bool {
 }
 
 /// The answer to the second click on Send: the same as to the first.
-async fn sent_already(app: &App, cx: &Ctx, p: &Post, url: &str) -> WebResult {
+async fn sent_already(app: &App, cx: &Ctx, p: &Post, place: &str, round: Option<i64>) -> WebResult {
     let notice = match posts::waiting_eta(app, &cx.me, p).await? {
         Some(eta) => cx.sent_notice(eta),
         None => t("Posted.").to_string(),
     };
-    Ok(go(url, Some(&notice)))
+    let to = back_in(app, &cx.me, p.thread_id, place, round).await?;
+    Ok(go(&to, Some(&notice)))
 }
 
 /// Tells the script that nothing was saved, since the text has changed
@@ -1660,7 +1697,7 @@ async fn new_thread(
     if let Some(p) = written.as_ref().filter(|p| a == Act::Send && is_sent(p)) {
         let th = posts::get_thread(&app, p.thread_id).await?;
         if same_text(&f, Some(&th.title), &p.body_md) {
-            return sent_already(&app, &cx, p, &format!("/t/{}", th.id)).await;
+            return sent_already(&app, &cx, p, "", None).await;
         }
     }
     let draft = written.filter(|p| p.status == "draft" && pages.is_last(f.get("page"), p.id));
@@ -1764,7 +1801,7 @@ async fn reply(
         && p.thread_id == id
         && same_text(&f, None, &p.body_md)
     {
-        return sent_already(&app, &cx, &p, &back_to(&format!("#p-{}", p.id))).await;
+        return sent_already(&app, &cx, &p, &at_post(p.id), round).await;
     }
     let stored = posts::reply_draft(&app, &cx.me, id).await?;
     let was = writing::version(stored.as_ref().map(|p| (None, p.body_md.as_str())));
@@ -1833,7 +1870,10 @@ async fn reply(
             }
             image_answer(image, saved)?
         }
-        Act::Draft | Act::Save => go(&back_to("#reply"), Some("Draft saved.")),
+        Act::Draft | Act::Save => go(
+            &back_in(&app, &cx.me, id, "#reply", round).await?,
+            Some("Draft saved."),
+        ),
         Act::Upload => match add_image(&app, &cx, &draft, &f, pages).await {
             Ok(()) => go(
                 &back_to("#reply"),
@@ -1851,7 +1891,7 @@ async fn reply(
             };
             match sent {
                 Ok(eta) => go(
-                    &back_to(&format!("#p-{}", draft.id)),
+                    &back_in(&app, &cx.me, id, &at_post(draft.id), round).await?,
                     Some(&cx.sent_notice(eta)),
                 ),
                 Err(AppError::Invalid(m)) => {
@@ -1997,9 +2037,8 @@ async fn edit(
         posts::first_post_id(&app, th.id).await? == Some(p.id) && th.created_by == cx.me.id;
     let stored_title = is_first.then_some(th.title.as_str());
     let edit_url = with_v(&format!("/p/{id}/edit"), round);
-    let in_thread = with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), round);
     if a == Act::Send && is_sent(&p) && same_text(&f, stored_title, &p.body_md) {
-        return sent_already(&app, &cx, &p, &in_thread).await;
+        return sent_already(&app, &cx, &p, &at_post(p.id), round).await;
     }
     // These are only on a draft's page. The post has been sent since, and an
     // old draft must not replace what others may have read.
@@ -2091,7 +2130,10 @@ async fn edit(
                 Err(m) => Err(AppError::Invalid(m)),
             };
             match sent {
-                Ok(eta) => go(&in_thread, Some(&cx.sent_notice(eta))),
+                Ok(eta) => go(
+                    &back_in(&app, &cx.me, p.thread_id, &at_post(p.id), round).await?,
+                    Some(&cx.sent_notice(eta)),
+                ),
                 Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
                 Err(e) => return Err(e.into()),
             }
@@ -2100,7 +2142,10 @@ async fn edit(
             if p.status == "draft" {
                 go(&edit_url, Some("Draft saved."))
             } else {
-                go(&in_thread, Some("Saved."))
+                go(
+                    &back_in(&app, &cx.me, p.thread_id, &at_post(p.id), round).await?,
+                    Some("Saved."),
+                )
             }
         }
     })
@@ -2133,7 +2178,7 @@ async fn discard(
     drop(pages);
     Ok(match left {
         Some(t) => go(
-            &with_v(&format!("/t/{t}"), r.get()),
+            &back_in(&app, &me, t, "", r.get()).await?,
             Some("Draft discarded."),
         ),
         None => go("/mine", Some("Draft discarded.")),
@@ -2149,7 +2194,7 @@ async fn delete(
     let p = posts::get_post(&app, id).await?;
     posts::delete(&app, &me, id).await?;
     Ok(go(
-        &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), r.get()),
+        &back_in(&app, &me, p.thread_id, &at_post(p.id), r.get()).await?,
         Some("The post was deleted."),
     ))
 }
@@ -2163,7 +2208,7 @@ async fn deliver_now(
     let p = posts::get_post(&app, id).await?;
     posts::deliver_now(&app, &me, id, app.now()).await?;
     Ok(go(
-        &with_v(&format!("/t/{}#p-{}", p.thread_id, p.id), r.get()),
+        &back_in(&app, &me, p.thread_id, &at_post(p.id), r.get()).await?,
         Some(if me.is_admin() {
             "Delivered now."
         } else {

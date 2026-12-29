@@ -3356,3 +3356,45 @@ async fn a_scheduled_thread_appears_at_its_time() {
     h.deliver().await;
     assert!(posts::thread_page(&h.app, &anna, t.id).await.is_ok());
 }
+
+/// Full-quality images stored by an older version are cleaned once.
+#[tokio::test]
+async fn stored_images_lose_the_metadata_that_was_left_in_them() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "Photo", "Look", false, h.now())
+        .await
+        .unwrap();
+    let mut stored = Vec::new();
+    for full_quality in [true, true, true, false] {
+        let kind = uploads::Kind::Post { full_quality };
+        let u = uploads::store(&h.app, &admin, Some(p.id), jpeg(40, 30), kind, h.now())
+            .await
+            .unwrap();
+        let file = uploads::file_path(&h.app, &u.path);
+        stored.push((u, file));
+    }
+    let clean = std::fs::read(&stored[0].1).unwrap();
+    // As an older version would have left them: one with a second picture
+    // after its end, one that can't be read, and one that is missing.
+    let old = [&clean[..], b"GPS 60.17N 24.94E"].concat();
+    std::fs::write(&stored[0].1, &old).unwrap();
+    sqlx::query("UPDATE uploads SET bytes = bytes + 17 WHERE id = ?")
+        .bind(stored[0].0.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    std::fs::write(&stored[1].1, b"no picture").unwrap();
+    std::fs::remove_file(&stored[2].1).unwrap();
+
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    assert_eq!(std::fs::read(&stored[0].1).unwrap(), clean);
+    assert_eq!(std::fs::read(&stored[1].1).unwrap(), b"no picture");
+    let now = uploads::get(&h.app, stored[0].0.id).await.unwrap();
+    assert_eq!(now.bytes, stored[0].0.bytes, "counts against the quota");
+    // Once is enough.
+    std::fs::write(&stored[0].1, &old).unwrap();
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    assert_eq!(std::fs::read(&stored[0].1).unwrap(), old);
+}

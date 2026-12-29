@@ -34,6 +34,7 @@ async fn work(app: &App) -> anyhow::Result<()> {
         tracing::info!("sent {reminded} invite reminder(s)");
     }
     auth::cleanup(app, now).await?;
+    uploads::clean_stored_once(app).await?;
     let pruned = uploads::prune_if_due(app, now).await?;
     if pruned > 0 {
         tracing::info!("deleted {pruned} unused image(s)");

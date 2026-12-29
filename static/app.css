@@ -50,7 +50,7 @@ body.bare main.narrow { max-width: 480px; padding-top: 12vh; }
 main.narrow { max-width: 480px; padding-top: 12vh; }
 footer.bottom { text-align: center; padding: 20px; font-size: 14px; }
 footer.bottom a { color: var(--muted); }
-h1 { font-family: var(--serif); font-size: 30px; line-height: 1.2; margin: 0 0 14px; font-weight: 600; }
+h1 { font-family: var(--serif); font-size: 30px; line-height: 1.2; margin: 0 0 14px; font-weight: 600; overflow-wrap: anywhere; }
 h2 { font-family: var(--serif); font-size: 22px; margin: 32px 0 10px; font-weight: 600; }
 .muted { color: var(--muted); } .small { font-size: 14px; } .big { font-size: 22px; }
 .grow { flex: 1; }
@@ -85,7 +85,7 @@ h2 { font-family: var(--serif); font-size: 22px; margin: 32px 0 10px; font-weigh
 #alueet:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 ul.threads, ul.queue, ul.members, ul.tree { list-style: none; padding: 0; margin: 0; }
 ul.threads li, ul.queue li { padding: 12px 0; border-bottom: var(--bw, 1px) solid var(--line); }
-ul.threads a.title { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
+ul.threads a.title { overflow-wrap: anywhere; font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
 ul.threads li.unread a.title { font-weight: 700; }
 ul.members li { display: flex; gap: 14px; padding: 14px 0; border-bottom: var(--bw, 1px) solid var(--line); }
 /* Lists of short items use the width in columns. */
@@ -127,7 +127,8 @@ html.text-large { --text-zoom: 1.15; } html.text-larger { --text-zoom: 1.3; }
 .body pre code { background: none; padding: 0; }
 .body img { max-width: 100%; height: auto; border-radius: 6px; display: block; }
 .body a.img { display: inline-block; margin: 4px 0; }
-.body table { border-collapse: collapse; margin: 0 0 12px; font-family: var(--sans); font-size: 15px; }
+/* A block, so that a wide one scrolls by itself and not the whole page. */
+.body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 12px; font-family: var(--sans); font-size: 15px; }
 .body sup.fn-ref { line-height: 0; font-family: var(--sans); font-size: 12px; }
 .body sup.fn-ref a { text-decoration: none; padding: 0 1px; }
 .body .footnotes { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
@@ -190,7 +191,7 @@ details.admin-thread input[type=text] { width: 420px; }
 details.admin-thread select { width: auto; }
 ul.hits { list-style: none; padding: 0; margin: 0; }
 ul.hits li { padding: 12px 0; border-bottom: var(--bw, 1px) solid var(--line); }
-ul.hits a.title { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
+ul.hits a.title { overflow-wrap: anywhere; font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--text); }
 ul.hits p.excerpt { margin: 4px 0 0; }
 mark { background: var(--waiting); color: var(--text); padding: 0 2px; border-radius: 3px; font-weight: 600; }
 form.search-big input { font-size: 18px; }
@@ -329,7 +330,12 @@ body.classic .body a { text-decoration: underline; }
 }
 
 /* Print view: one column for paper or PDF. */
-body.print { min-width: 0; background: #fff; color: #111; }
+/* Paper: always light, whatever the device or the theme. */
+body.print {
+  --bg: #fff; --surface: #fff; --text: #111; --muted: #5c5546; --line: #ccc; --chip: #f0ebdf;
+  --accent: #8a4b2a; --accent-text: #fffdf8; color-scheme: light;
+  min-width: 0; background: #fff; color: #111;
+}
 main.print { max-width: 46rem; margin: 0 auto; padding: 28px 24px 64px; }
 main.print > header { border-bottom: 2px solid #111; margin-bottom: 18px; }
 main.print h1 { margin: 4px 0 10px; }
@@ -345,7 +351,7 @@ nav.crumbs:not(:first-child) { margin: 28px 0 0; }
   main.print .post { break-inside: avoid-page; }
   /* Paper can't scroll: long code lines and tables wrap instead. */
   main.print .body pre, main.print .body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
-  main.print .body table { table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
+  main.print .body table { display: table; table-layout: fixed; width: 100%; overflow-wrap: anywhere; }
   main.print a { color: inherit; text-decoration: none; }
 }
 

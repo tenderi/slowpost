@@ -1,11 +1,11 @@
 //! Passkey endpoints. The browser side is in `static/app.js`; these speak
 //! JSON with base64url fields, as WebAuthn's own JSON forms do.
 
-use super::{Owner, Viewer, WebResult, go, go_error};
+use super::{Owner, Path, Viewer, WebResult, go, go_error};
 use crate::domain::webauthn::unb64;
 use crate::service::passkeys::{self, Assertion};
 use crate::service::{App, AppError};
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;

@@ -1186,8 +1186,9 @@ impl ThreadRow {
 
 pub const BOARD_PAGE: i64 = 50;
 
-/// A board's threads, most recently active first; the viewer's own
-/// undelivered threads on top.
+/// A board's threads, the one with the newest post first; the viewer's own
+/// undelivered threads on top. By seq and not by time, which all posts of a
+/// batch share.
 pub async fn board_threads(
     app: &App,
     me: &Member,
@@ -1199,7 +1200,7 @@ pub async fn board_threads(
         thread_cols!(),
         " FROM threads
          WHERE board_id = ? AND (last_delivered_at IS NOT NULL OR created_by = ?)
-         ORDER BY last_delivered_at IS NOT NULL, last_delivered_at DESC, id DESC
+         ORDER BY last_delivered_at IS NOT NULL, last_seq DESC, id DESC
          LIMIT ? OFFSET ?"
     ))
     .bind(board_id)

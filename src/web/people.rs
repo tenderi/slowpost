@@ -2,7 +2,8 @@
 
 use super::layout;
 use super::{
-    Ctx, Flash, MultiForm, Owner, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go, go_error,
+    Ctx, Flash, MultiForm, Owner, Path, Query, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go,
+    go_error,
 };
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
@@ -11,7 +12,7 @@ use crate::service::{
     App, AppError, alter_egos, auth, away, digest, export, members, settings, undeliverable,
 };
 use axum::Router;
-use axum::extract::{Form, Multipart, Path, Query, State};
+use axum::extract::{Form, Multipart, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -293,8 +294,8 @@ async fn render_profile(
         h2 #away { (t("Away")) }
         @if m.is_away(cx.now) {
             @let until = m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive());
-            p {
-                (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) " "
+            div.row {
+                span { (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) }
                 form.inline method="post" action="/away/back" {
                     input type="hidden" name="since" value=(m.away_since.as_deref().unwrap_or_default());
                     button type="submit" { (t("I'm back")) }

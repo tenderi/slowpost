@@ -1,7 +1,9 @@
 //! Admin pages: community settings, boards, members.
 
 use super::layout;
-use super::{Admin, Ctx, Flash, Owner, TEXT_LIMIT, WebResult, allow_body, go, go_error};
+use super::{
+    Admin, Ctx, Flash, Owner, Path, Query, TEXT_LIMIT, WebResult, allow_body, go, go_error,
+};
 use crate::db::parse_ts;
 use crate::domain::health::State as Health;
 use crate::i18n::{Lang, t, tf};
@@ -11,7 +13,7 @@ use crate::service::{
     undeliverable, uploads,
 };
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, State};
 use axum::routing::{get, post};
 use maud::{Html, html};
 use serde::Deserialize;

@@ -581,6 +581,42 @@ impl IntoResponse for WebError {
 
 pub type WebResult<T = Response> = Result<T, WebError>;
 
+/// axum's `Path`, with the forum's own page for an address that can't be
+/// read, such as `/t/abc`.
+pub struct Path<T>(pub T);
+/// And its `Query`, for one like `?page=x`.
+pub struct Query<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for Path<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = WebError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> WebResult<Self> {
+        match axum::extract::Path::from_request_parts(parts, state).await {
+            Ok(axum::extract::Path(v)) => Ok(Path(v)),
+            Err(_) => Err(WebError(AppError::NotFound)),
+        }
+    }
+}
+
+impl<T, S> FromRequestParts<S> for Query<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = WebError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> WebResult<Self> {
+        match axum::extract::Query::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(v)) => Ok(Query(v)),
+            Err(_) => Err(WebError(AppError::NotFound)),
+        }
+    }
+}
+
 /// Redirect after a POST, with an optional notice for the next page.
 pub fn go(to: &str, notice: Option<&str>) -> Response {
     match notice {
@@ -777,6 +813,7 @@ impl Ctx {
             batched: self.settings.batched,
             round: self.round,
             bookmark: None,
+            may_reply: false,
         }
     }
 

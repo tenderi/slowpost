@@ -439,6 +439,8 @@ pub struct PostCtx<'a> {
     pub round: Option<i64>,
     /// The post the reader's bookmark is on, if any.
     pub bookmark: Option<i64>,
+    /// Whether the page has a reply box for a quote to go to.
+    pub may_reply: bool,
 }
 
 /// Who wrote a post, and how many they have written: the one statistic a
@@ -495,7 +497,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
             div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
             (signature(v, c))
             footer.actions {
-                a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
+                @if c.may_reply { a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) } }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
                 @if c.bookmark != Some(p.id) {
                     form.inline method="post" action=(super::with_v(&format!("/p/{}/bookmark", p.id), c.round)) {

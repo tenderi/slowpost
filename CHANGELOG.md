@@ -30,6 +30,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Fixed
 
+- A deleted post no longer counts as new on its thread's page, and a board's page no longer names its writer as the last to post.
+- The unread count at the top of a thread's page no longer includes the thread itself.
 - A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
 - Text typed while an image uploaded was lost.
 - After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.

@@ -5910,3 +5910,84 @@ async fn a_thread_opens_at_what_came_while_you_wrote() {
         assert_eq!(place(mute).await, "", "{layout}");
     }
 }
+
+/// Home and the boards leave deleted posts out of what is new, and so does
+/// the thread's own page.
+#[tokio::test]
+async fn a_deleted_post_is_not_new_anywhere() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let kalle = h.join(Some(&admin), "Kalle", "member").await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Trips").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+        for i in 1..21 {
+            posts::reply_now(&h.app, &admin, t.id, &format!("Post {i}"), h.now())
+                .await
+                .unwrap();
+        }
+        let a = sign_in(&h, &anna).await;
+        let path = format!("/t/{}", t.id);
+        send(&h, get(&path, Some(&a))).await;
+        h.advance(chrono::Duration::hours(5));
+        let (oops, _) = posts::reply_now(&h.app, &kalle, t.id, "Oops", h.now())
+            .await
+            .unwrap();
+        posts::delete(&h.app, &kalle, oops.id).await.unwrap();
+        let board = send(&h, get("/b/trips", Some(&a))).await.body;
+        let row = &board[board.find("Camping").unwrap()..];
+        let row = &row[..row.find("</main>").unwrap_or(row.len())];
+        assert!(
+            !row.contains("Kalle") && row.contains("Admin"),
+            "{layout}: the last post is the admin's"
+        );
+        let page = send(&h, get(&path, Some(&a))).await.body;
+        assert!(page.contains("was deleted"), "{layout}");
+        assert!(!page.contains("New since your last visit"), "{layout}");
+        assert!(!page.contains("<details class=\"fold\">"), "{layout}");
+
+        // The line stands at the post that Home links to.
+        let (gone, _) = posts::reply_now(&h.app, &kalle, t.id, "Oops again", h.now())
+            .await
+            .unwrap();
+        let (kept, _) = posts::reply_now(&h.app, &kalle, t.id, "Kept", h.now())
+            .await
+            .unwrap();
+        posts::delete(&h.app, &kalle, gone.id).await.unwrap();
+        let home = send(&h, get("/", Some(&a))).await.body;
+        assert!(home.contains(&format!("#p-{}", kept.id)), "{layout}");
+        let page = send(&h, get(&path, Some(&a))).await.body;
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{layout}: {s}"));
+        let line = at("id=\"new\"");
+        assert!(at(&format!("id=\"p-{}\"", gone.id)) < line, "{layout}");
+        assert!(line < at(&format!("id=\"p-{}\"", kept.id)), "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_that_reads_a_thread_doesnt_count_it_as_unread() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Trips").await;
+        let mut last = 0;
+        for title in ["Camping", "Sauna"] {
+            let (t, _) = posts::new_thread(&h.app, &admin, b.id, title, "Hi", true, h.now())
+                .await
+                .unwrap();
+            last = t.id;
+        }
+        let a = sign_in(&h, &anna).await;
+        let home = send(&h, get("/", Some(&a))).await.body;
+        assert!(home.contains("2 unread thread(s)"), "{layout}");
+        let page = send(&h, get(&format!("/t/{last}"), Some(&a))).await.body;
+        assert!(page.contains("1 unread thread(s)"), "{layout}");
+        assert!(!page.contains("2 unread thread(s)"), "{layout}");
+    }
+}

@@ -1778,5 +1778,7 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "This forum takes it slow: {} post(s) per thread per day. This one goes out on the day you chose.",
         "Täällä otetaan rauhallisesti: {} viesti(ä) ketjuun päivässä. Tämä lähtee valitsemanasi päivänä.",
+        "This draft was changed on another page just as you sent it. Check the text and send it again.",
+        "Luonnosta muutettiin toisella sivulla juuri, kun lähetit sen. Tarkista teksti ja lähetä uudelleen.",
     ),
 ];

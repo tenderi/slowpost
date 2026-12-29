@@ -1239,15 +1239,22 @@ async fn a_draft_is_sent_or_discarded_never_both() {
             .await
             .unwrap();
         assert_eq!(newest, if there { 3 } else { 2 }, "{n}");
-        // Saved as it's sent: the text is as sent, or as saved before that.
-        let d = draft().await;
-        let (saved, sent) = tokio::join!(
-            later(&h, n, posts::edit(&h.app, &admin, d, None, "Me", h.now())),
-            posts::send(&h.app, &admin, d, h.now()),
-        );
-        sent.unwrap();
-        let text = posts::get_post(&h.app, d).await.unwrap().body_md;
-        assert_eq!(text, if saved.is_ok() { "Me" } else { "Me too" }, "{n}");
+        // Saved as it's sent: only a text that was checked goes out. The other
+        // page's text may be empty, which a draft can be and a post can't.
+        for typed in ["Me", ""] {
+            let d = draft().await;
+            let (saved, sent) = tokio::join!(
+                later(&h, n, posts::edit(&h.app, &admin, d, None, typed, h.now())),
+                posts::send(&h.app, &admin, d, h.now()),
+            );
+            let p = posts::get_post(&h.app, d).await.unwrap();
+            let expected = match (saved.is_ok(), sent.is_ok()) {
+                (true, true) => ("delivered", "Me"),
+                (true, false) => ("draft", typed),
+                (false, _) => ("delivered", "Me too"),
+            };
+            assert_eq!((p.status.as_str(), p.body_md.as_str()), expected, "{n}");
+        }
     }
 }
 

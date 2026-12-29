@@ -368,18 +368,25 @@ pub async fn send_at(
     let s = settings::load(app).await?;
     let mut tx = crate::db::begin(&app.db).await?;
     check_daily_cap(&mut tx, app, me, p.thread_id, &s, not_before, now).await?;
-    // It may have been sent or discarded elsewhere since it was read.
+    // It may have been sent, discarded or changed elsewhere since it was
+    // read. Only the text that was checked goes out.
     let sent = sqlx::query(
-        "UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ? WHERE id = ? AND status = 'draft'",
+        "UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ?
+         WHERE id = ? AND status = 'draft' AND body_md = ?",
     )
     .bind(ts(now))
     .bind(not_before.map(ts))
     .bind(post_id)
+    .bind(&p.body_md)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     if sent.rows_affected() == 0 {
-        get_post(app, post_id).await?;
+        if get_post(app, post_id).await?.status == "draft" {
+            return invalid(
+                "This draft was changed on another page just as you sent it. Check the text and send it again.",
+            );
+        }
         return invalid("That post was sent already.");
     }
     if not_before.is_some() {

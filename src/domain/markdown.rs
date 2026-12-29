@@ -320,7 +320,7 @@ fn transform<'a>(
     // One whose place Markdown made nothing of, such as in an image's
     // description, comes last. It must not be lost.
     let lost = spoilers.iter().enumerate();
-    let lost = lost.filter(|(i, _)| !placed.contains(i));
+    let lost = lost.filter(|(i, _)| !placed.contains(i) && spoiler::has_place(md, *i));
     main.extend(lost.map(|(_, s)| Event::Html(s.clone().into())));
 
     // Number the footnotes the text refers to, in order of first use, then

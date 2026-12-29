@@ -69,6 +69,12 @@ pub enum Piece<'a> {
     Spoiler(usize),
 }
 
+/// Whether the place of spoiler `i` is in `md`. A footnote that only another
+/// spoiler uses, or nothing, takes the ones in it along.
+pub fn has_place(md: &str, i: usize) -> bool {
+    md.contains(&placeholder(i))
+}
+
 /// `text` around the placeholders in it; None if it has none. One usually
 /// stands alone in an HTML block, but Markdown takes a line right after a
 /// tag, quote marks and all, for a part of that block.
@@ -120,56 +126,111 @@ fn unquote<'a>(line: &'a str, max: usize, margins: &[usize]) -> (usize, &'a str)
     (n, rest)
 }
 
-/// The line without up to `max` columns of space at its start. A tab is four.
+/// The line without up to `max` columns of space at its start. A tab goes on
+/// to the next fourth column.
 fn unindent(line: &str, max: usize) -> &str {
     let mut n = 0;
     let end = line.find(|c| {
         let more = n < max && matches!(c, ' ' | '\t');
-        n += if c == '\t' { 4 } else { 1 };
+        n += if c == '\t' { 4 - n % 4 } else { 1 };
         !more
     });
     &line[end.unwrap_or(line.len())..]
 }
 
-/// What puts a line where it is: its quote marks, list markers and spaces.
-struct Lead {
+/// Where a line's text stands: in how many quotations, and how far in.
+#[derive(Default)]
+struct Place {
     /// The columns before each quote mark, since the one before it.
     margins: Vec<usize>,
     /// The columns after the last quote mark.
     indent: usize,
-    /// All of it, in bytes.
+}
+
+impl Place {
+    /// A line without what puts it here, and whether it was in the quotation.
+    fn inside<'a>(&self, line: &'a str) -> (bool, &'a str) {
+        let (quotes, rest) = unquote(line, self.margins.len(), &self.margins);
+        (quotes == self.margins.len(), unindent(rest, self.indent))
+    }
+
+    /// What a later line begins with to stand here too.
+    fn before(&self) -> String {
+        let quotes = self.margins.iter().map(|n| " ".repeat(*n) + "> ");
+        quotes.collect::<String>() + &" ".repeat(self.indent)
+    }
+}
+
+/// What puts a line where it is: its quote marks, list markers and spaces.
+#[derive(Default)]
+struct Lead {
+    place: Place,
+    /// All of it, in bytes, and up to the last quote mark.
     len: usize,
+    quoted: usize,
+    /// Whether an item or a footnote begins on the line. It needs something
+    /// on its first line for the next ones to belong to it.
+    begins: bool,
 }
 
 fn lead(line: &str) -> Lead {
-    let mut lead = Lead {
-        margins: Vec::new(),
-        indent: 0,
-        len: 0,
-    };
+    let mut lead = Lead::default();
+    let mut column = 0;
+    let mut item = false; // since the last quote mark
     loop {
         let rest = &line[lead.len..];
         let next = rest.bytes().next();
+        let space = |at: usize| matches!(rest.as_bytes().get(at), Some(b' ' | b'\t'));
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let marker = match rest.as_bytes().get(digits) {
             Some(b'-' | b'*' | b'+') if digits == 0 => 1,
             Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
             _ => 0,
         };
-        if matches!(next, Some(b' ' | b'\t')) {
-            lead.indent += if next == Some(b'\t') { 4 } else { 1 };
-            lead.len += 1;
+        let (len, columns) = if space(0) {
+            let columns = if next == Some(b'\t') {
+                4 - column % 4
+            } else {
+                1
+            };
+            lead.place.indent += columns;
+            (1, columns)
         } else if next == Some(b'>') {
-            lead.margins.push(lead.indent);
-            lead.indent = 0;
-            lead.len += 1 + usize::from(rest[1..].starts_with(' '));
-        } else if marker > 0 && matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t')) {
-            lead.indent += marker;
-            lead.len += marker;
+            let indent = std::mem::take(&mut lead.place.indent);
+            lead.place.margins.push(indent);
+            lead.quoted = lead.len + 1;
+            item = false;
+            let len = 1 + usize::from(rest[1..].starts_with(' '));
+            (len, len)
+        } else if marker > 0 && space(marker) {
+            lead.place.indent += marker;
+            (item, lead.begins) = (true, true);
+            (marker, marker)
+        } else if item && space(3) && ["[ ]", "[x]", "[X]"].iter().any(|b| rest.starts_with(b)) {
+            // A task's box. The item's next lines stand under the box.
+            item = false;
+            (4, 4)
+        } else if let Some(len) = note_label(rest) {
+            // A footnote's next lines stand four columns in.
+            lead.place.indent += 4;
+            lead.begins = true;
+            (len, len)
         } else {
             return lead;
-        }
+        };
+        lead.len += len;
+        column += columns;
     }
+}
+
+/// The length of the `[^label]:` that begins a footnote, with the spaces
+/// after it.
+fn note_label(line: &str) -> Option<usize> {
+    let (label, text) = line.strip_prefix("[^")?.split_once("]:")?;
+    let odd = |c: char| c.is_whitespace() || "[]".contains(c);
+    let spaces = text.len() - text.trim_start_matches([' ', '\t']).len();
+    (!label.is_empty() && !label.contains(odd))
+        .then_some("[^".len() + label.len() + "]:".len() + spaces)
 }
 
 enum Marker<'a> {
@@ -236,30 +297,48 @@ struct Open {
     title: String,
     md: String,
     lines: Vec<Line>,
-    /// What its lines begin with, as `Lead` has it.
-    margins: Vec<usize>,
-    indent: usize,
-    /// Spoilers begun inside this one. They hide with it.
-    inner: usize,
+    place: Place,
+    /// Where the spoilers begun inside this one stand in the hidden text, but
+    /// for those that have ended. They hide with it.
+    inner: Vec<Place>,
 }
 
 impl Open {
-    /// Adds a line that begins at `from` in the post.
+    /// Adds a line of the post, which begins there at `from`.
     fn push(&mut self, line: &str, from: usize) {
-        self.lines.push(Line {
-            at: self.md.len(),
-            from,
-            len: line.len(),
-        });
-        self.md.push_str(line);
+        self.push_part(line, from);
         self.md.push('\n');
     }
 
-    /// A line without what puts it inside the spoiler's quotation and list,
-    /// and whether it was in the quotation.
-    fn inside<'a>(&self, line: &'a str) -> (bool, &'a str) {
-        let (quotes, rest) = unquote(line, self.margins.len(), &self.margins);
-        (quotes == self.margins.len(), unindent(rest, self.indent))
+    fn push_part(&mut self, part: &str, from: usize) {
+        self.lines.push(Line {
+            at: self.md.len(),
+            from,
+            len: part.len(),
+        });
+        self.md.push_str(part);
+    }
+
+    /// Adds text that isn't in the post at this place.
+    fn push_own(&mut self, text: &str) {
+        self.push_part("", 0);
+        self.md.push_str(text);
+    }
+
+    /// A spoiler that begins inside this one: its title alone in its place.
+    fn push_inner(&mut self, line: &str, from: usize, lead: Lead, title: (&str, usize)) {
+        let quotes = &line[..lead.quoted];
+        self.push_own(quotes);
+        self.push_own("\n");
+        self.push_part(&line[..lead.len], from);
+        if title.0.is_empty() && lead.begins {
+            self.push_own("\u{a0}");
+        }
+        self.push_part(title.0, title.1);
+        self.push_own("\n");
+        self.push_own(quotes);
+        self.push_own("\n");
+        self.inner.push(lead.place);
     }
 
     /// Whether byte `at` of `line`, the next one of the hidden text, is in
@@ -271,7 +350,7 @@ impl Open {
         }
         let mut md = format!("{}{line}\n", self.md);
         for l in after.lines() {
-            let l = self.inside(l).1;
+            let l = self.place.inside(l).1;
             if l.trim().is_empty() {
                 break;
             }
@@ -352,35 +431,55 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
                 o.push(line, start);
                 continue;
             }
-            let (inside, rest) = o.inside(line);
-            let from = rest.trim_start_matches(' ');
-            let from = if rest.len() - from.len() > 3 {
-                rest
-            } else {
-                from
+            let (inside, rest) = o.place.inside(line);
+            // Whether something is a marker is judged in the hidden text, as
+            // that is rendered: what comes before the spoiler doesn't matter.
+            let begins = lead(rest);
+            let title = match marker(&rest[begins.len..]) {
+                Some(Marker::Open(title))
+                    if !o.code_at(rest, begins.len, &md[at..], &mut looks) =>
+                {
+                    Some(title)
+                }
+                _ => None,
             };
-            // Whether it is one is judged in the hidden text, as that is
-            // rendered: what comes before the spoiler doesn't matter.
-            let found = marker(from)
-                .filter(|_| !o.code_at(rest, rest.len() - from.len(), &md[at..], &mut looks));
             // Without its quote marks, a line can still belong to the
             // quotation's last paragraph. Only an empty line surely ends
             // the quotation, or another spoiler beginning outside it.
-            let ends = match found {
-                Some(Marker::Close) => o.inner == 0,
-                Some(Marker::Open(_)) => !inside,
-                None => !inside && rest.trim().is_empty(),
+            let over = |place: &Place| {
+                let (inside, rest) = place.inside(rest);
+                !inside && (title.is_some() || rest.trim().is_empty())
+            };
+            while o.inner.last().is_some_and(over) {
+                o.inner.pop();
+            }
+            // An end stands where the last spoiler began, or further out.
+            let near = o.inner.last().map_or(rest, |place| place.inside(rest).1);
+            let from = near.trim_start_matches(' ');
+            let closes = near.len() - from.len() <= 3
+                && matches!(marker(from), Some(Marker::Close))
+                && !o.code_at(rest, rest.len() - from.len(), &md[at..], &mut looks);
+            let ends = if closes {
+                o.inner.is_empty()
+            } else if title.is_some() && !inside {
+                // It must begin there too, and not be code in that text.
+                looks += outer.len();
+                looks <= MAX_LOOKS
+                    && !in_code(
+                        &format!("{outer}{line}\n"),
+                        outer.len() + lead(line).len,
+                        false,
+                    )
+            } else {
+                !inside && rest.trim().is_empty()
             };
             if !ends {
-                match found {
-                    Some(Marker::Close) => o.inner -= 1,
-                    Some(Marker::Open(title)) => {
-                        o.inner += 1;
-                        o.push("", start);
-                        o.push(title, origin(title));
-                        o.push("", start);
-                    }
-                    None => o.push(rest, origin(rest)),
+                if let Some(title) = title {
+                    o.push_inner(rest, origin(rest), begins, (title, origin(title)));
+                } else if closes {
+                    o.inner.pop();
+                } else {
+                    o.push(rest, origin(rest));
                 }
                 continue;
             }
@@ -390,15 +489,13 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
                 title: o.title,
                 md: o.md,
             });
-            if matches!(found, Some(Marker::Close)) {
+            if closes {
                 continue;
             }
         }
 
         let Lead {
-            margins,
-            indent,
-            len: before,
+            place, len: before, ..
         } = lead(line);
         // Judged in the visible text. Only a block of code makes this an
         // example: two stray backticks, one before the spoiler and one in
@@ -423,9 +520,8 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
                 title: title.chars().take(MAX_TITLE).collect(),
                 md: String::new(),
                 lines: Vec::new(),
-                margins,
-                indent,
-                inner: 0,
+                place,
+                inner: Vec::new(),
             });
         } else {
             lines[0].push(Line {
@@ -526,7 +622,32 @@ fn move_definitions(split: &mut Split) {
         let (quotes, _) = unquote(&outer[line..range.start], usize::MAX, &[]);
         all.push_str("\n\n");
         for (i, l) in outer[range.clone()].lines().enumerate() {
-            all.push_str(if i == 0 { l } else { unquote(l, quotes, &[]).1 });
+            let l = if i == 0 { l } else { unquote(l, quotes, &[]).1 };
+            match pieces(l).as_deref() {
+                // A spoiler in it hides with the one that the copy is in.
+                Some([.., Piece::Spoiler(i)]) if let Some(s) = split.spoilers.get(*i) => {
+                    let first = lead(l);
+                    let before = first.place.before();
+                    all.push_str(&l[..first.len]);
+                    all.push_str(if s.title.is_empty() {
+                        "\u{a0}"
+                    } else {
+                        &s.title
+                    });
+                    all.push_str(&format!("\n{}\n", before.trim_end()));
+                    for l in s.md.lines() {
+                        let before = if l.is_empty() {
+                            before.trim_end()
+                        } else {
+                            &before
+                        };
+                        all.push_str(before);
+                        all.push_str(l);
+                        all.push('\n');
+                    }
+                }
+                _ => all.push_str(l),
+            }
             all.push('\n');
         }
         if !keep {

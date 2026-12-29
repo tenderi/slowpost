@@ -7,6 +7,17 @@ use std::time::Duration;
 
 pub const TICK: Duration = Duration::from_secs(20);
 
+/// Delivers the posts whose time has come.
+pub async fn deliver(app: &App) -> anyhow::Result<()> {
+    let result = posts::deliver_due(app, app.now()).await;
+    if let Ok(n @ 1..) = result {
+        tracing::info!("delivered {n} post(s)");
+    }
+    let result = result.map(|_| ()).map_err(Into::into);
+    app.jobs.deliveries.record(&result, app.now());
+    result
+}
+
 /// One tick, remembered for the health page.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
     let result = work(app).await;
@@ -17,11 +28,8 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
 /// One tick's work. Delivery runs before the digest, so posts delivered at
 /// the digest's own time are in it.
 async fn work(app: &App) -> anyhow::Result<()> {
+    deliver(app).await?;
     let now = app.now();
-    let delivered = posts::deliver_due(app, now).await?;
-    if delivered > 0 {
-        tracing::info!("delivered {delivered} post(s)");
-    }
     let followed = digest::send_followed(app, now).await?;
     if followed > 0 {
         tracing::info!("sent {followed} follow email(s)");
@@ -43,13 +51,32 @@ async fn work(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn run(app: App) {
-    let mut interval = tokio::time::interval(TICK);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        interval.tick().await;
-        if let Err(e) = tick(&app).await {
-            tracing::error!("scheduler tick failed: {e:#}");
+/// Runs for as long as the program does. Deliveries also have a loop of their
+/// own: a tick can take minutes when the mail server is slow, and posts don't
+/// wait for emails.
+pub async fn run(app: App, every: Duration) {
+    let interval = || {
+        let mut i = tokio::time::interval(every);
+        i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        i
+    };
+    let deliveries = async {
+        let mut interval = interval();
+        loop {
+            interval.tick().await;
+            if let Err(e) = deliver(&app).await {
+                tracing::error!("delivering posts failed: {e:#}");
+            }
         }
-    }
+    };
+    let ticks = async {
+        let mut interval = interval();
+        loop {
+            interval.tick().await;
+            if let Err(e) = tick(&app).await {
+                tracing::error!("scheduler tick failed: {e:#}");
+            }
+        }
+    };
+    tokio::join!(deliveries, ticks);
 }

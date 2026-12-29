@@ -44,6 +44,8 @@ impl Job {
 #[derive(Debug, Default)]
 pub struct Jobs {
     pub background: Job,
+    /// Delivering posts, which also goes on while the emails take long.
+    pub deliveries: Job,
     /// Reading the mailbox for emailed posts.
     pub inbox: Job,
 }
@@ -173,8 +175,14 @@ pub async fn report(app: &App, now: DateTime<Utc>) -> Result<Report> {
         at,
         error: None,
     };
+    let deliveries = app.jobs.deliveries.check(app.started, now);
+    let background = if deliveries.state == State::Check {
+        deliveries
+    } else {
+        app.jobs.background.check(app.started, now)
+    };
     Ok(Report {
-        background: app.jobs.background.check(app.started, now),
+        background,
         mail,
         inbox: reads_mail.then(|| app.jobs.inbox.check(app.started, now)),
         disk: disk(app),

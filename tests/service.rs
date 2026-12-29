@@ -966,7 +966,7 @@ async fn huge_digests_are_split() {
     assert_eq!(h.deliver().await, digest::MAX_POSTS + 5);
     let admin_m = h.reload(&admin).await;
     let s = settings::load(&h.app).await.unwrap();
-    let (email, upto) = digest::build(&h.app, &admin_m, &s).await.unwrap();
+    let (email, upto) = digest::build(&h.app, &admin_m, &s, i64::MAX).await.unwrap();
     let email = email.unwrap();
     assert!(email.text.contains("and 6 more posts on the forum"));
     // The digest covers the first MAX_POSTS; the rest wait for the next one.

@@ -12,7 +12,7 @@ use crate::service::{
 };
 use axum::Router;
 use axum::extract::{Form, Multipart, Path, Query, State};
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use maud::html;
@@ -110,21 +110,47 @@ async fn profile_page(
     Query(flash): Query<Flash>,
     Query(welcome): Query<Welcome>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    render_profile(&app, me, flash, welcome.welcome.is_some(), None).await
+}
+
+/// The profile page. `sent` is a refused form, given back as it was sent.
+async fn render_profile(
+    app: &App,
+    me: members::Member,
+    flash: Flash,
+    welcome: bool,
+    sent: Option<ProfileForm>,
+) -> WebResult {
+    let cx = Ctx::new(app, me).await?;
     // Only the page a new member lands on after joining says hello.
-    let intro = match welcome.welcome {
-        Some(_) => Some(settings::intro_board(&app, &cx.settings).await?),
-        None => None,
+    let intro = if welcome {
+        Some(settings::intro_board(app, &cx.settings).await?)
+    } else {
+        None
     };
-    let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
-    let keys = crate::service::passkeys::list(&app, &cx.me).await?;
-    let egos = alter_egos::available(&app, &cx.me).await?;
+    let sessions = auth::session_count(app, &cx.me, cx.now).await?;
+    let keys = crate::service::passkeys::list(app, &cx.me).await?;
+    let egos = alter_egos::available(app, &cx.me).await?;
     let m = &cx.me;
+    let unsaved = sent.is_some();
+    // What the form shows.
+    let mut shown = cx.me.clone();
+    if let Some(f) = sent {
+        shown.display_name = f.display_name;
+        shown.bio = f.bio;
+        shown.signature = f.signature;
+        shown.digest = f.digest;
+        shown.language = f.language;
+        shown.hold_minutes = f.hold_minutes;
+        shown.auto_follow = f.auto_follow;
+        shown.layout = f.layout;
+        shown.text_size = f.text_size;
+    }
     let owner = layout::behind().is_none();
     let today = cx.now.with_timezone(&cx.tz()).date_naive();
     let digest_opt = |v: &str, label: &str| {
         html! {
-            label.check { input type="radio" name="digest" value=(v) checked[m.digest == v]; " " (label) }
+            label.check { input type="radio" name="digest" value=(v) checked[shown.digest == v]; " " (label) }
         }
     };
     let body = html! {
@@ -155,12 +181,12 @@ async fn profile_page(
                 }
             }
         }
-        form.stack data-guard method="post" action=(layout::as_me("/profile", m)) {
-            label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
+        form.stack data-guard data-unsaved[unsaved] method="post" action=(layout::as_me("/profile", m)) {
+            label { (t("Display name")) input type="text" name="display_name" value=(shown.display_name) maxlength="40" required; }
             label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
-                textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
+                textarea name="bio" rows="3" maxlength="500" { (shown.bio) } }
             label { (t("Signature")) " " span.hint { (t("Optional plain text below all your posts, including earlier ones. Up to 200 characters on 3 lines.")) }
-                textarea name="signature" lang=(i18n::content().code()) rows="3" maxlength=(crate::domain::text::MAX_SIGNATURE) { (m.signature) } }
+                textarea name="signature" lang=(i18n::content().code()) rows="3" maxlength=(crate::domain::text::MAX_SIGNATURE) { (shown.signature) } }
             fieldset {
                 legend { (t("Digest email")) }
                 p.small.muted { (tf("The digest brings the posts you haven't read yet, in full, at {}. Threads you follow are emailed after each delivery instead; muted threads are left out.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
@@ -172,7 +198,7 @@ async fn profile_page(
                 legend { (t("Follow automatically")) }
                 p.small.muted { (t("Followed threads are emailed to you after each delivery. You can stop following any thread from its page, and it stays that way.")) }
                 @for (v, label) in [("off", t("Only the threads I choose")), ("started", t("Threads I start")), ("joined", t("Threads I start or reply in"))] {
-                    label.check { input type="radio" name="auto_follow" value=(v) checked[m.auto_follow == v]; " " (label) }
+                    label.check { input type="radio" name="auto_follow" value=(v) checked[shown.auto_follow == v]; " " (label) }
                 }
             }
             fieldset {
@@ -183,7 +209,7 @@ async fn profile_page(
                 }
                 select name="hold_minutes" aria-label=(t("Hold my posts")) {
                     @for h in members::HOLDS {
-                        option value=(h) selected[m.hold_minutes == h] {
+                        option value=(h) selected[shown.hold_minutes == h] {
                             @if h == 0 { (t("No, post at once")) } @else { (tf("{} minutes", &[&h])) }
                         }
                     }
@@ -191,21 +217,21 @@ async fn profile_page(
             }
             fieldset {
                 legend { (t("Layout")) }
-                label.check { input type="radio" name="layout" value="cards" checked[!m.classic()]; " " (t("Cards, with the boards in a sidebar")) }
-                label.check { input type="radio" name="layout" value="classic" checked[m.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
+                label.check { input type="radio" name="layout" value="cards" checked[!shown.classic()]; " " (t("Cards, with the boards in a sidebar")) }
+                label.check { input type="radio" name="layout" value="classic" checked[shown.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
             }
             fieldset {
                 legend { (t("Text size")) }
                 p.small.muted { (t("For posts and the writing box. The columns keep their width, unlike the browser's zoom.")) }
                 @for (value, label) in [("normal", t("Normal")), ("large", t("Large")), ("larger", t("Larger"))] {
-                    label.check { input type="radio" name="text_size" value=(value) checked[m.text_size == value]; " " (label) }
+                    label.check { input type="radio" name="text_size" value=(value) checked[shown.text_size == value]; " " (label) }
                 }
             }
             label { (t("Language"))
                 select name="language" {
-                    option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
+                    option value="" selected[shown.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
                     @for l in Lang::ALL {
-                        option value=(l.code()) selected[m.language == l.code()] { (l.name()) }
+                        option value=(l.code()) selected[shown.language == l.code()] { (l.name()) }
                     }
                 }
             }
@@ -398,7 +424,15 @@ async fn profile_save(
     };
     match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),
-        Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
+        Err(AppError::Invalid(m)) => {
+            let flash = Flash {
+                notice: None,
+                error: Some(m),
+            };
+            let mut r = render_profile(&app, me, flash, false, Some(f)).await?;
+            *r.status_mut() = StatusCode::BAD_REQUEST;
+            Ok(r)
+        }
         Err(e) => Err(e.into()),
     }
 }

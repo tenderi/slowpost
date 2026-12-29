@@ -319,6 +319,8 @@ document.querySelectorAll("form[data-compose]").forEach((form) => {
 // one is lost to another button or a link.
 document.querySelectorAll("form[data-guard]").forEach((form) => {
   const ask = (e) => e.preventDefault();
+  // One that was refused and given back isn't saved either.
+  if (form.hasAttribute("data-unsaved")) addEventListener("beforeunload", ask);
   form.addEventListener("input", () => addEventListener("beforeunload", ask));
   form.addEventListener("submit", () => removeEventListener("beforeunload", ask));
 });

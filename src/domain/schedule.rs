@@ -31,9 +31,9 @@ pub fn parse_slots(s: &str) -> Result<Vec<NaiveTime>, String> {
     Ok(out)
 }
 
-/// `"7:00"` or `"07:00"`, whole minutes.
+/// `"7:00"`, `"07:00"` or, as in Finnish, `"7.00"`: whole minutes.
 pub fn parse_time(s: &str) -> Result<NaiveTime, String> {
-    NaiveTime::parse_from_str(s.trim(), "%H:%M")
+    NaiveTime::parse_from_str(&s.trim().replace('.', ":"), "%H:%M")
         .map_err(|_| format!("'{}' is not a time like 07:00.", s.trim()))
 }
 
@@ -66,7 +66,10 @@ pub fn parse_local(s: &str, tz: Tz) -> Result<DateTime<Utc>, String> {
     let local = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M"))
-        .map_err(|_| "That isn't a date and time.".to_string())?;
+        .ok()
+        // Timestamps are stored with four digits for the year.
+        .filter(|l| (2000..=9998).contains(&l.year()))
+        .ok_or("That isn't a date and time.")?;
     Ok(instant(tz, local.date(), local.time()))
 }
 
@@ -280,6 +283,26 @@ mod tests {
                 weekly,
                 "{last:?} {now}"
             );
+        }
+    }
+
+    #[test]
+    fn times_and_dates_as_they_are_typed() {
+        for t in ["7:00", "07:00", "7.00", " 07.00 "] {
+            assert_eq!(
+                parse_time(t).unwrap(),
+                NaiveTime::from_hms_opt(7, 0, 0).unwrap()
+            );
+        }
+        for t in ["", "7", "24:00", "7:60", "7,00", "seven"] {
+            assert!(parse_time(t).is_err(), "{t}");
+        }
+        assert_eq!(parse_slots("7.00, 18.30").unwrap().len(), 2);
+        let day = |year: &str| parse_local(&format!("{year}-01-08T09:00"), Helsinki);
+        assert!(day("2027").is_ok() && day("9998").is_ok());
+        // These can't be stored as timestamps that sort and parse.
+        for year in ["0000", "-001", "+12026", "12026", "1999", "9999"] {
+            assert!(day(year).is_err(), "{year}");
         }
     }
 }

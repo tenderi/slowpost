@@ -389,7 +389,7 @@ mod tests {
             ("storage_quota_mb", "x"),
             ("posts_per_thread_per_day", "101"),
             ("invite_quota", "101"),
-            ("delivery_slots", "7.00"),
+            ("delivery_slots", "7;00"),
             ("delivery_slots", "1:00 2:00 3:00 4:00 5:00"),
             ("delivery_slots", ","),
             ("digest_time", "7"),

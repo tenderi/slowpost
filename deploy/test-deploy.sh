@@ -32,7 +32,7 @@ EOF
 cat > "$T/stubs/curl" <<'EOF'
 #!/usr/bin/env bash
 T=$(dirname "$(dirname "$0")")
-# A binary that never gets healthy.
+# A binary that never gets healthy, unlike the one before it.
 [ -e "$T/bad" ] && cmp -s "$T/bad" "$T/bin/slowpost" && exit 22
 h=$(cat "$T/health")
 [ "$h" = ok ] && { echo ok; exit 0; }
@@ -97,10 +97,8 @@ receive "$T/fx1" || fail "identical and healthy again"
 # 5. A new binary migrates the database, then fails its health check: both
 #    the database and the binary go back.
 touch "$T/migrate"
-echo down > "$T/health"
-( sleep 0.5; echo ok > "$T/health" ) &   # healthy again by the rollback's check
+cp "$T/fx3" "$T/bad"
 if receive "$T/fx3"; then fail "unhealthy deploy reported success"; fi
-wait
 installed "$T/fx1" || fail "previous binary not restored"
 [ "$(rows)" = before ] || fail "database not restored: $(rows)"
 
@@ -126,7 +124,6 @@ grep -q restart "$T/calls" && fail "a refused upload restarted the service"
 
 # 9. The sender is gone before the deploy fails: rolled back all the same.
 touch "$T/migrate"
-cp "$T/fx3" "$T/bad"
 { sleep 0.3; receive_aloud "$T/fx3" || true; } | true
 installed "$T/fx4" || fail "no rollback after the sender had gone"
 [ "$(rows)" = before ] || fail "database not restored after the sender had gone: $(rows)"

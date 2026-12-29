@@ -247,11 +247,16 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
             let mut csv = String::from("id,display_name,email,role,status,invited_by,joined\n");
             for m in super::members::list(app).await? {
                 // A spreadsheet runs a value that begins like a formula,
-                // unless there is an apostrophe before it.
+                // unless there is an apostrophe before it. In Finland many
+                // begin a new value at a semicolon, whatever the quotes say.
                 let q = |s: &str| {
-                    let formula = s.starts_with(['=', '+', '-', '@']);
-                    let mark = if formula { "'" } else { "" };
-                    format!("\"{mark}{}\"", s.replace('"', "\"\""))
+                    let cells = s.split(';').map(|cell| {
+                        let start = cell.trim_start_matches([' ', '"']);
+                        let formula = start.starts_with(['=', '+', '-', '@']);
+                        format!("{}{cell}", if formula { "'" } else { "" })
+                    });
+                    let value = cells.collect::<Vec<_>>().join(";");
+                    format!("\"{}\"", value.replace('"', "\"\""))
                 };
                 csv.push_str(&format!(
                     "{},{},{},{},{},{},{}\n",

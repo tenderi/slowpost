@@ -550,6 +550,11 @@ fn relink(md: &str, to: impl Fn(&str, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(md.len() + places.len() * 40);
     let mut done = 0;
     for (at, new) in places {
+        // They don't overlap. If they ever did, better a link as typed than
+        // a crash.
+        if at.start < done {
+            continue;
+        }
         out.push_str(&md[done..at.start]);
         out.push_str(&new);
         done = at.end;
@@ -1595,6 +1600,9 @@ mod tests {
             "a\\](/uploads/1",
             "**b** <i>",
             "![i](/uploads/1 \"](/uploads/1)\")",
+            // An address that begins with the one around it.
+            "![i](/uploads/12)",
+            "![i](/t/4#p-12)",
         ];
         let addresses = [
             "/uploads/1",
@@ -1603,6 +1611,7 @@ mod tests {
             "\t</uploads/1>",
             "\n/uploads/1",
             "/uploads/2",
+            "/",
             "/t/4#p-1",
             "/t/(4)",
             "/t/\\(4",

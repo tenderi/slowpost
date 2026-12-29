@@ -24,39 +24,65 @@ fn chars(s: &str) -> usize {
 }
 
 /// Characters nobody can see, which can make two names look the same or turn
-/// the text after them around. The joiners stay: emoji and some scripts need
-/// them.
+/// the text after them around.
 fn unseen(c: char) -> bool {
     c.is_control()
-        || matches!(
-            c,
-            '\u{AD}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{FEFF}'
-        )
-        || matches!(
-            c,
-            '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-        )
-        || matches!(c, '\u{2060}'..='\u{2069}')
+        || matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{FEFF}')
+        || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
+        || matches!(c, '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}')
+        || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}')
+        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}')
+        || matches!(c, '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}')
+        || matches!(c, '\u{1D159}' | '\u{1D173}'..='\u{1D17A}')
+        || matches!(c, '\u{E0000}'..='\u{E001F}')
+}
+
+/// Characters that show only in how the ones around them look. Emoji and some
+/// scripts need them.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+        || matches!(c, '\u{E0020}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Whether `c` does anything after `before`: a joiner or a variant needs
+/// something other than a plain letter there, and tags a black flag, which
+/// they make Scotland's.
+fn joins_after(c: char, before: &str) -> bool {
+    let last = before.chars().next_back();
+    match c {
+        '\u{E0020}'..='\u{E007F}' => before
+            .trim_end_matches(|c| matches!(c, '\u{E0020}'..='\u{E007F}'))
+            .ends_with('\u{1F3F4}'),
+        // 1️⃣ is a plain digit, a variant and a box.
+        '\u{FE0F}' => last.is_some_and(|l| !l.is_ascii() || "0123456789#*".contains(l)),
+        _ => last.is_some_and(|l| !l.is_ascii()),
+    }
 }
 
 /// Collapses runs of whitespace in a one-line field, and drops what can't be
-/// seen.
+/// seen. An empty Braille cell is a space.
 pub fn one_line(s: &str) -> String {
-    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let seen = words.replace(unseen, "");
-    composed(&seen.split_whitespace().collect::<Vec<_>>().join(" "))
+    let words = |s: &str| {
+        let words = s.split(|c: char| c.is_whitespace() || c == '\u{2800}');
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut seen = String::with_capacity(s.len());
+    for c in words(s).chars() {
+        if !unseen(c) && (!joins(c) || joins_after(c, &seen)) {
+            seen.push(c);
+        }
+    }
+    composed(&words(seen.trim_end_matches(['\u{200C}', '\u{200D}'])))
 }
 
-/// Whether there is anything to see: a joiner or an empty Braille cell alone
-/// isn't.
+/// Whether there is anything to see: an accent on nothing isn't.
 fn visible(s: &str) -> bool {
-    let empty = |c| {
-        matches!(
-            c,
-            '\u{200C}' | '\u{200D}' | '\u{2800}' | '\u{FE00}'..='\u{FE0F}'
-        )
-    };
-    !s.chars().all(|c| c.is_whitespace() || empty(c))
+    use unicode_normalization::char::is_combining_mark;
+    !s.chars()
+        .all(|c| c.is_whitespace() || joins(c) || is_combining_mark(c))
 }
 
 pub fn display_name(s: &str) -> Result<String, String> {
@@ -129,7 +155,7 @@ pub fn body(s: &str, sending: bool) -> Result<String, String> {
 pub fn email(s: &str) -> Result<String, String> {
     let s = s.trim().to_lowercase();
     let ok = s.len() <= 254
-        && !s.contains(char::is_whitespace)
+        && !s.contains(|c: char| c.is_whitespace() || unseen(c) || joins(c))
         && s.split_once('@').is_some_and(|(l, d)| {
             !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')
         })
@@ -268,6 +294,10 @@ mod tests {
             "\u{2800}",
             "\u{1}",
             "\u{202e} \u{200d}",
+            "\u{34f}\u{61c}\u{17b4}\u{180e}\u{206a}\u{fff9}",
+            "\u{1d159}\u{1d173}\u{1bca0}\u{e0001}\u{e0041}\u{e0100}",
+            // An accent on nothing.
+            "\u{301}",
         ] {
             assert!(display_name(name).is_err(), "{name:?}");
             assert!(title(name).is_err(), "{name:?}");
@@ -279,6 +309,18 @@ mod tests {
             // These are written with joiners and selectors.
             ("👩\u{200d}🚀 Anna ❤\u{fe0f}", "👩\u{200d}🚀 Anna ❤\u{fe0f}"),
             ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+            (
+                "1\u{fe0f}\u{20e3} \u{845b}\u{e0100}",
+                "1\u{fe0f}\u{20e3} \u{845b}\u{e0100}",
+            ),
+            (
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f} \u{e0067}Scot",
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f} Scot",
+            ),
+            // Where they do nothing they go.
+            ("Adm\u{200c}in\u{fe0f}\u{200d}", "Admin"),
+            ("Ad\u{34f}min\u{e0020}\u{2800}", "Admin"),
+            ("Pää\u{200d}", "Pää"),
         ] {
             assert_eq!(display_name(typed).unwrap(), kept);
         }
@@ -290,6 +332,10 @@ mod tests {
             "x<anna@example.org>",
             "<anna@example.org>",
             "anna,b@example.org",
+            // Looks like Anna's.
+            "an\u{ad}na@example.org",
+            "anna@example.org\u{200b}",
+            "anna\u{200d}@example.org",
         ] {
             assert!(email(a).is_err(), "{a}");
         }

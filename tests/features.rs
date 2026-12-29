@@ -4065,6 +4065,11 @@ async fn a_member_list_holds_no_formulas() {
     members::update_profile(&h.app, &m, name, "", "off")
         .await
         .unwrap();
+    // Excel in Finnish begins a new cell at a semicolon.
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    members::update_profile(&h.app, &anna, "Anna; B;=1+1; \"@2;", "", "off")
+        .await
+        .unwrap();
     let zip = export::build(&h.app, &admin, export::Scope::Everything)
         .await
         .unwrap();
@@ -4075,6 +4080,7 @@ async fn a_member_list_holds_no_formulas() {
         .read_to_string(&mut csv)
         .unwrap();
     assert!(csv.contains(",\"'=HYPERLINK(\"\"http"), "{csv}");
+    assert!(csv.contains(",\"Anna; B;'=1+1;' \"\"@2;\","), "{csv}");
     assert!(csv.contains(",\"Admin\","), "{csv}");
 }
 

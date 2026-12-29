@@ -43,6 +43,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.
 - Deploy on merge: when the connection to the server was lost during a deploy, the receiver could stop half-way, with part of a binary installed or without rolling back a bad one. It now refuses an incomplete upload and finishes what it began.
+- Deploy on merge: when several merges came within a minute or so, the newest could be left undeployed until the next one.
 - Restarting or upgrading waited for the slowest download to finish. It now takes ten seconds at most.
 - Searching thread titles told Ä and ä, and Ö and ö, apart, so "öljy" didn't find "Öljy". It also needed the words in the same order as in the title.
 - A request that stops arriving is ended after half a minute, and one slow page no longer holds up the others on a server with one processor.

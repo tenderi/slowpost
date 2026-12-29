@@ -55,9 +55,13 @@ impl Thread {
         self.locked_at.is_some()
     }
 
-    /// Whether `m` may add a reply: delivered, and open unless `m` is an admin.
+    /// Whether the thread takes replies from `m`: admins can always write.
+    pub fn is_open_to(&self, m: &Member) -> bool {
+        !self.is_locked() || m.is_admin()
+    }
+
     fn check_open_to(&self, m: &Member) -> Result<()> {
-        if self.is_locked() && !m.is_admin() {
+        if !self.is_open_to(m) {
             return invalid("This thread is closed to new replies.");
         }
         Ok(())

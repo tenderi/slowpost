@@ -278,6 +278,10 @@ fn transform<'a>(
                 Some((n, true)) => Event::Html(CowStr::from(format!("<li value=\"{n}\">"))),
                 _ => ev,
             }),
+            // The cleaner drops form fields from emails.
+            Event::TaskListMarker(done) if matches!(target, Target::Email { .. }) => {
+                out.push(Event::Text(if done { "☑ " } else { "☐ " }.into()));
+            }
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
@@ -444,22 +448,57 @@ fn spoiler_html(s: &spoiler::Spoiler, target: Target<'_>, scope: &str) -> String
     }
 }
 
-/// A post's Markdown for the text part of an email, without its spoilers.
-pub fn mail_text(md: &str, spoiler: Hidden<'_>) -> String {
-    match spoiler::split(md) {
-        None => md.trim().to_string(),
-        Some(split) => split
-            .visible(|title| {
-                format!(
-                    "[{}. {}: {}]",
-                    spoiler_label(spoiler.label, title),
-                    spoiler.read,
-                    spoiler.url
-                )
-            })
-            .trim()
-            .to_string(),
+/// `md` with the forum's address in front of links and images that lead to
+/// the forum itself, for reading elsewhere.
+fn full_addresses(md: &str, base_url: &str) -> String {
+    let local = |dest: &str| dest.starts_with('/') && !dest.starts_with("//");
+    let mut places = Vec::new();
+    let parser = Parser::new_ext(md, options());
+    for (_, def) in parser.reference_definitions().iter() {
+        if local(&def.dest)
+            && let Some(i) = md[def.span.clone()].rfind(&*def.dest)
+        {
+            places.push(def.span.start + i);
+        }
     }
+    for (ev, at) in parser.into_offset_iter() {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = ev
+            && local(&dest_url)
+        {
+            // The address is at the end, after the text it's for.
+            let whole = &md[at.clone()];
+            let found = ["(", "(<"].iter().find_map(|before| {
+                let i = whole.rfind(&format!("{before}{dest_url}"))?;
+                Some(at.start + i + before.len())
+            });
+            places.extend(found);
+        }
+    }
+    places.sort_unstable();
+    places.dedup();
+    let mut out = String::with_capacity(md.len() + places.len() * base_url.len());
+    let mut done = 0;
+    for at in places {
+        out.push_str(&md[done..at]);
+        out.push_str(base_url);
+        done = at;
+    }
+    out + &md[done..]
+}
+
+/// A post's Markdown for the text part of an email, without its spoilers.
+pub fn mail_text(md: &str, base_url: &str, spoiler: Hidden<'_>) -> String {
+    let visible = spoiler::split(md).map(|split| {
+        split.visible(|title| {
+            format!(
+                "[{}. {}: {}]",
+                spoiler_label(spoiler.label, title),
+                spoiler.read,
+                spoiler.url
+            )
+        })
+    });
+    full_addresses(visible.as_deref().unwrap_or(md).trim(), base_url)
 }
 
 /// The Markdown anyone may see at a glance: each spoiler is only its name.
@@ -769,7 +808,7 @@ mod tests {
             mail.contains("href=\"https://forum.test/t/1#p-2\""),
             "{mail}"
         );
-        let text = mail_text(md, HIDDEN);
+        let text = mail_text(md, "https://forum.test", HIDDEN);
         assert!(
             text.contains("[Spoiler: The <end>. Read it on the forum: https://forum.test/t/1#p-2]"),
             "{text}"
@@ -1195,6 +1234,31 @@ mod tests {
         let h = web("- [x] done\n- [ ] todo");
         assert!(h.contains("checked"));
         assert!(h.contains("type=\"checkbox\""));
+        // Emails have no form fields.
+        let h = render("- [x] done\n- [ ] todo", email("https://forum.test"));
+        assert!(h.contains("☑ done") && h.contains("☐ todo"), "{h}");
+    }
+
+    #[test]
+    fn links_in_the_text_of_an_email_have_full_addresses() {
+        for (md, want) in [
+            ("[a](/t/4) ![](/uploads/3)", "[a](B/t/4) ![](B/uploads/3)"),
+            ("[/t/4](/t/4#p-1 \"x\")", "[/t/4](B/t/4#p-1 \"x\")"),
+            ("[![](/uploads/3)](</t/4>)", "[![](B/uploads/3)](<B/t/4>)"),
+            ("[a][1]\n\n[1]: /t/4", "[a][1]\n\n[1]: B/t/4"),
+            ("[a](//example.org/t/4) /t/4", "[a](//example.org/t/4) /t/4"),
+            (
+                "`[a](/t/4)` [b](https://x.test/t/4)",
+                "`[a](/t/4)` [b](https://x.test/t/4)",
+            ),
+            (
+                "Ä [ö](/t/4)\n\n:::spoiler x\n[c](/t/5)\n:::",
+                "Ä [ö](B/t/4)\n\n[Spoiler: x. Read it on the forum: https://forum.test/t/1#p-2]",
+            ),
+        ] {
+            let base = "https://forum.test";
+            assert_eq!(mail_text(md, base, HIDDEN), want.replace('B', base));
+        }
     }
 
     #[test]

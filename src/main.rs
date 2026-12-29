@@ -129,8 +129,12 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
     if cfg.mail.is_none() {
         tracing::warn!("no [mail] section in the config: sign-in links and digests go to this log");
     }
-    tokio::spawn(slowpost::scheduler::run(app.clone()));
+    tokio::spawn(slowpost::scheduler::run(
+        app.clone(),
+        slowpost::scheduler::TICK,
+    ));
     tokio::spawn(slowpost::service::inbound::run(app.clone()));
+    let outbox = app.outbox.clone();
     let router = slowpost::web::router(app);
     if let Some(path) = cfg.listen.strip_prefix("unix:") {
         let _ = std::fs::remove_file(path);
@@ -141,7 +145,7 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
         }
         tracing::info!("slowpost {} on unix:{path}", env!("CARGO_PKG_VERSION"));
-        until_stopped(listener, router).await?;
+        until_stopped(listener, router, outbox.clone()).await?;
     } else {
         let listener = tokio::net::TcpListener::bind(&cfg.listen)
             .await
@@ -151,8 +155,9 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
             env!("CARGO_PKG_VERSION"),
             listener.local_addr()?
         );
-        until_stopped(listener, router).await?;
+        until_stopped(listener, router, outbox.clone()).await?;
     }
+    let _ = tokio::time::timeout(LAST_EMAILS, outbox.empty()).await;
     // Work that nobody waits for any more, such as an image whose sender has
     // left, would hold up the exit. The database is safe at any moment.
     std::process::exit(0)
@@ -161,9 +166,16 @@ async fn serve(config: &std::path::Path) -> anyhow::Result<()> {
 /// How long requests on their way may go on after the signal to stop. The
 /// forum answers nobody meanwhile, and every deploy goes through this.
 const LAST_REQUESTS: std::time::Duration = std::time::Duration::from_secs(10);
+/// And how long emails may, after that. An answered request can leave one: a
+/// sign-in link is sent after the page has said so.
+const LAST_EMAILS: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Serves until the process is told to stop.
-async fn until_stopped<L>(listener: L, router: axum::Router) -> anyhow::Result<()>
+async fn until_stopped<L>(
+    listener: L,
+    router: axum::Router,
+    outbox: slowpost::service::outbox::Outbox,
+) -> anyhow::Result<()>
 where
     L: axum::serve::Listener,
     L::Addr: std::fmt::Debug,
@@ -176,6 +188,7 @@ where
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}
         }
+        outbox.stop();
         let _ = told.send(true);
     };
     let too_late = async move {

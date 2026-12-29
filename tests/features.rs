@@ -4,11 +4,12 @@ mod common;
 
 use chrono::Duration;
 use common::{H, h, h_instant, h_mail, hel};
+use slowpost::service::mail::FakeMailer;
 use slowpost::service::members::Member;
 use slowpost::service::prefs::{self, Mode};
 use slowpost::service::{
-    AppError, auth, digest, email_tokens, export, inbound, members, moderation, posts, search,
-    uploads,
+    App, AppError, Email, Mailer, auth, digest, email_tokens, export, inbound, members, moderation,
+    posts, search, uploads,
 };
 
 /// A delivered thread by `by`; the clock ends just after its delivery.
@@ -3397,4 +3398,254 @@ async fn stored_images_lose_the_metadata_that_was_left_in_them() {
     std::fs::write(&stored[0].1, &old).unwrap();
     slowpost::scheduler::tick(&h.app).await.unwrap();
     assert_eq!(std::fs::read(&stored[0].1).unwrap(), old);
+}
+
+// ------------------------------------------------------ emails, eventually
+
+/// Sends to the fake mailer, except that the email after `0` more never ends.
+struct Stuck(std::sync::Arc<FakeMailer>, std::sync::Mutex<usize>);
+
+#[async_trait::async_trait]
+impl Mailer for Stuck {
+    async fn send(&self, e: Email) -> anyhow::Result<()> {
+        let left = {
+            let mut left = self.1.lock().unwrap();
+            let now = *left;
+            *left = now.saturating_sub(1);
+            now
+        };
+        if left == 0 {
+            std::future::pending::<()>().await;
+        }
+        self.0.send(e).await
+    }
+}
+
+/// The app with a mail server that stops answering after `n` emails.
+fn stuck_after(h: &H, n: usize) -> App {
+    let mut app = h.app.clone();
+    app.mailer = std::sync::Arc::new(Stuck(h.mail.clone(), n.into()));
+    app
+}
+
+/// Runs `work` until it waits for the mail server, and ends it there, as
+/// ending the program would.
+async fn cut_short<T: Send + 'static>(
+    h: &H,
+    after: usize,
+    work: impl Future<Output = T> + Send + 'static,
+) {
+    let task = tokio::spawn(work);
+    while h.mail.sent.lock().unwrap().len() < after {
+        tokio::task::yield_now().await;
+    }
+    // The next one is on its way by now, or it's still being written: both
+    // are places to stop at.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!task.is_finished());
+    task.abort();
+    let _ = task.await;
+}
+
+/// An instant forum with a thread that everyone but the admin follows.
+async fn followed(names: &[&str]) -> (H, Member, Vec<Member>, i64) {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    let mut members = Vec::new();
+    for name in names {
+        let m = h.join(Some(&admin), name, "member").await;
+        prefs::set(&h.app, &m, t.id, Mode::Followed).await.unwrap();
+        members.push(m);
+    }
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    h.mail.take();
+    (h, admin, members, t.id)
+}
+
+#[tokio::test]
+async fn a_follow_email_that_fails_is_sent_later() {
+    let (h, admin, m, t) = followed(&["Anna", "Bo"]).await;
+    let follow = async |h: &H| digest::send_followed(&h.app, h.now()).await.unwrap();
+    posts::reply_now(&h.app, &admin, t, "The coast.", h.now())
+        .await
+        .unwrap();
+    *h.mail.fail.lock().unwrap() = true;
+    assert_eq!(follow(&h).await, 0);
+    *h.mail.fail.lock().unwrap() = false;
+    // Not every 20 seconds.
+    h.advance(Duration::minutes(4));
+    assert_eq!(follow(&h).await, 0);
+    posts::reply_now(&h.app, &admin, t, "In June.", h.now())
+        .await
+        .unwrap();
+    h.advance(Duration::minutes(1));
+    assert_eq!(follow(&h).await, 2);
+    let mail = h.mail.take();
+    for (e, m) in mail.iter().zip(&m) {
+        assert_eq!(e.to, m.email);
+        assert!(e.text.contains("The coast.") && e.text.contains("In June."));
+    }
+    assert_eq!(follow(&h).await, 0);
+
+    // The same for an address that doesn't work, once it does.
+    sqlx::query("UPDATE members SET last_follow_seq = 1 WHERE id = ?")
+        .bind(m[0].id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    // A new start, with nothing remembered.
+    let app = App::with_clock(
+        h.app.db.clone(),
+        (*h.app.cfg).clone(),
+        h.mail.clone(),
+        std::sync::Arc::new({
+            let now = h.now();
+            move || now
+        }),
+    );
+    assert_eq!(digest::send_followed(&app, h.now()).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_of_the_follow_emails_loses_nobody() {
+    let (h, admin, m, t) = followed(&["Anna", "Bo", "Cia", "Dan"]).await;
+    posts::reply_now(&h.app, &admin, t, "News", h.now())
+        .await
+        .unwrap();
+    let (app, now) = (stuck_after(&h, 2), h.now());
+    cut_short(&h, 2, async move { digest::send_followed(&app, now).await }).await;
+    assert_eq!(h.mail.sent.lock().unwrap().len(), 2);
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 2);
+    let to: Vec<String> = h.mail.take().into_iter().map(|e| e.to).collect();
+    let all: Vec<String> = m.into_iter().map(|m| m.email).collect();
+    assert_eq!(to, all, "everyone once");
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_of_the_digest_loses_nobody() {
+    let (h, admin, m, t) = followed(&["Anna", "Bo", "Cia"]).await;
+    for m in &m {
+        prefs::set(&h.app, m, t, Mode::Normal).await.unwrap();
+    }
+    // More than fits in one email: the rest is for the next digest.
+    for i in 0..digest::MAX_POSTS + 5 {
+        posts::reply_now(&h.app, &admin, t, &format!("News {i}."), h.now())
+            .await
+            .unwrap();
+    }
+    // A Monday, for the weekly ones.
+    h.set(hel(2026, 12, 21, 7, 0));
+    let (app, now) = (stuck_after(&h, 1), h.now());
+    cut_short(&h, 1, async move { digest::run_if_due(&app, now).await }).await;
+    h.advance(Duration::minutes(1));
+    posts::reply_now(&h.app, &admin, t, "Later", h.now())
+        .await
+        .unwrap();
+    assert!(digest::run_if_due(&h.app, h.now()).await.unwrap().is_some());
+    assert_eq!(digest::run_if_due(&h.app, h.now()).await.unwrap(), None);
+    let mail = h.mail.take();
+    for m in &m {
+        let to_them: Vec<&Email> = mail.iter().filter(|e| e.to == m.email).collect();
+        assert_eq!(to_them.len(), 1, "{}", m.email);
+        assert!(to_them[0].text.contains("News 0.") && !to_them[0].text.contains("Later"));
+    }
+}
+
+#[tokio::test]
+async fn an_outage_over_monday_only_delays_the_weekly_digest() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    sqlx::query("UPDATE members SET digest = 'weekly' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let b = h.board(&admin, "General").await;
+    // Sunday's digest is the last before the outage.
+    h.set(hel(2026, 12, 20, 7, 0));
+    digest::run_if_due(&h.app, h.now()).await.unwrap();
+    posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    let to_anna = async |h: &H| {
+        digest::run_if_due(&h.app, h.now()).await.unwrap();
+        (h.mail.take().iter())
+            .filter(|e| e.to == anna.email)
+            .count()
+    };
+    h.set(hel(2026, 12, 22, 9, 0));
+    assert_eq!(to_anna(&h).await, 1);
+    posts::new_thread(&h.app, &admin, b.id, "Food", "What?", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 23, 9, 0));
+    assert_eq!(to_anna(&h).await, 0, "weekly again");
+    h.set(hel(2026, 12, 28, 9, 0));
+    assert_eq!(to_anna(&h).await, 1);
+}
+
+/// As on a full disk: the email goes out, and then nothing can be saved.
+#[tokio::test]
+async fn nobody_gets_an_email_again_and_again_when_the_database_cant_be_written() {
+    let (h, admin, m, t) = followed(&["Anna"]).await;
+    posts::reply_now(&h.app, &admin, t, "News", h.now())
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER full BEFORE UPDATE ON members WHEN OLD.id > 1
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&h.app.db)
+    .await
+    .unwrap();
+    h.set(hel(2026, 12, 21, 7, 0));
+    for _ in 0..50 {
+        let _ = digest::send_followed(&h.app, h.now()).await;
+        let _ = digest::run_if_due(&h.app, h.now()).await;
+        h.advance(Duration::minutes(10));
+    }
+    let mail = h.mail.take();
+    assert_eq!(mail.iter().filter(|e| e.to == m[0].email).count(), 1);
+    sqlx::query("DROP TRIGGER full")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    h.advance(Duration::hours(6));
+    assert_eq!(digest::send_followed(&h.app, h.now()).await.unwrap(), 0);
+    let anna = h.reload(&m[0]).await;
+    assert!(anna.last_follow_seq > m[0].last_follow_seq);
+}
+
+#[tokio::test]
+async fn slow_mail_doesnt_hold_up_deliveries() {
+    let (h, admin, m, t) = followed(&["Anna"]).await;
+    slowpost::service::members::set_hold(&h.app, &m[0], 5)
+        .await
+        .unwrap();
+    let anna = h.reload(&m[0]).await;
+    posts::reply_now(&h.app, &admin, t, "News", h.now())
+        .await
+        .unwrap();
+    let (held, _) = posts::reply_now(&h.app, &anna, t, "Held", h.now())
+        .await
+        .unwrap();
+    let every = std::time::Duration::from_millis(20);
+    let task = tokio::spawn(slowpost::scheduler::run(stuck_after(&h, 0), every));
+    tokio::time::sleep(every * 3).await;
+    h.advance(Duration::minutes(5));
+    let wait = async {
+        while posts::get_post(&h.app, held.id).await.unwrap().status != "delivered" {
+            tokio::time::sleep(every).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .expect("the held post went out");
+    task.abort();
 }

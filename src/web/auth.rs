@@ -86,7 +86,9 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
         Ok(email) => {
             // In the background: sending takes a while and can fail, and
             // either would tell a stranger that the address is a member's.
+            let busy = app.outbox.enter();
             tokio::spawn(async move {
+                let _busy = busy;
                 if let Err(e) = auth::request_login(&app, &email, app.now()).await {
                     tracing::error!("sending a sign-in link failed: {e:#}");
                 }

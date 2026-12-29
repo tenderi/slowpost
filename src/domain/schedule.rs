@@ -126,6 +126,19 @@ pub fn is_weekly_day(at: DateTime<Utc>, tz: Tz) -> bool {
     at.with_timezone(&tz).weekday() == chrono::Weekday::Mon
 }
 
+/// Whether the digest at `at` is the weekly one too: on Mondays, and when no
+/// digest has gone out since before a Monday, as after an outage.
+pub fn is_weekly_due(last: Option<DateTime<Utc>>, at: DateTime<Utc>, tz: Tz) -> bool {
+    let day = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
+    match last {
+        None => is_weekly_day(at, tz),
+        Some(last) => {
+            let since_monday = i64::from(day(at).weekday().num_days_from_monday());
+            day(last) < day(at) - Duration::days(since_monday)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +263,23 @@ mod tests {
         // Monday 00:30 in Helsinki is still Sunday in UTC.
         assert!(is_weekly_day(hel(2026, 12, 21, 0, 30), Helsinki));
         assert!(!is_weekly_day(hel(2026, 12, 20, 23, 30), Helsinki));
+        // 21 December is a Monday.
+        let at = |d| hel(2026, 12, d, 7, 0);
+        for (last, now, weekly) in [
+            (Some(20), 21, true),
+            (Some(21), 22, false),
+            (Some(20), 22, true),
+            (Some(19), 20, false),
+            (Some(13), 20, true),
+            (Some(21), 28, true),
+            (None, 21, true),
+            (None, 22, false),
+        ] {
+            assert_eq!(
+                is_weekly_due(last.map(at), at(now), Helsinki),
+                weekly,
+                "{last:?} {now}"
+            );
+        }
     }
 }

@@ -57,6 +57,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - A new image could get the number of one that was deleted. Browsers that had seen the deleted image then showed it in place of the new one, and an old quotation of it showed the new one. Numbers are now never used again. Adds migration 0016.
 - An image whose text was moved to another post, for example from a draft in the wrong thread, was missing for everyone but its owner, and was deleted with the first post.
 - The forum export has only the images that members can see: those that a delivered post shows, and profile pictures.
+- Follow emails are no longer lost when the mail server refuses one or the server restarts. They go out later. A digest cut short by a restart goes on where it was, and a weekly digest missed on a Monday comes with the next day's.
+- A slow mail server no longer delays posts that are due.
+- A sign-in link asked for just before a restart is still sent.
 
 ## 0.4.0 (2026-12-24)
 

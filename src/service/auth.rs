@@ -156,6 +156,9 @@ pub async fn remind_unused_invites(app: &App, now: DateTime<Utc>) -> Result<usiz
     let s = settings::load(app).await?;
     let mut sent = 0;
     for member_id in inviters {
+        let Some(_busy) = app.outbox.begin() else {
+            break;
+        };
         let m = members::get(app, member_id).await?;
         if super::undeliverable::get(app, &m).await?.is_some() {
             continue;

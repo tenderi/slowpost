@@ -620,7 +620,7 @@ pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
         "deleted" => return Ok(()),
         _ => return invalid("Withdraw or discard it instead; it hasn't been delivered."),
     }
-    let ups = uploads::of_posts(app, &[p.id]).await?;
+    let ups = uploads::only_in(app, p.id).await?;
     let mut tx = app.db.begin().await?;
     uploads::delete_rows(&mut tx, &ups).await?;
     sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")

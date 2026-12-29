@@ -19,12 +19,14 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 ### Changed
 
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
+- Deploy on merge: the workflow builds in one job and sends from another, so the code that runs during a build never has the key to the server. `deploy/send.sh` sends the binary's SHA-256 along, and `deploy/receive.sh` refuses an upload that doesn't match it. Install the new receiver on your server after upgrading: `install -D -m 755 deploy/receive.sh /usr/local/lib/slowpost/receive`.
 
 ### Fixed
 
 - A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
 - Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
 - The only active admin couldn't demote or remove another admin who was already suspended.
+- Deploy on merge: when the connection to the server was lost during a deploy, the receiver could stop half-way, with part of a binary installed or without rolling back a bad one. It now refuses an incomplete upload and finishes what it began.
 
 ## 0.4.0 (2026-12-24)
 

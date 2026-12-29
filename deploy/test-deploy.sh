@@ -32,6 +32,8 @@ EOF
 cat > "$T/stubs/curl" <<'EOF'
 #!/usr/bin/env bash
 T=$(dirname "$(dirname "$0")")
+# A binary that never gets healthy.
+[ -e "$T/bad" ] && cmp -s "$T/bad" "$T/bin/slowpost" && exit 22
 h=$(cat "$T/health")
 [ "$h" = ok ] && { echo ok; exit 0; }
 exit 22
@@ -55,12 +57,16 @@ head -c 2000000 /dev/urandom > "$T/junk"
 
 sqlite3 "$T/forum.db" "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('before')"
 
-receive() {
-    PATH="$T/stubs:$PATH" \
+# receive <what arrives> [the binary that was sent, if it's another]
+receive() { receive_aloud "$@" > /dev/null; }
+receive_aloud() {
+    local sum
+    sum=$(sha256sum "${2:-$1}" | cut -d' ' -f1)
+    PATH="$T/stubs:$PATH" SSH_ORIGINAL_COMMAND="${SUM-$sum}" \
     SLOWPOST_BIN="$T/bin/slowpost" SLOWPOST_DB="$T/forum.db" \
     SLOWPOST_DB_OWNER="$(id -u):$(id -g)" SLOWPOST_SNAP_DIR="$T/snaps" \
     SLOWPOST_DEPLOY_LOG="$T/log" SLOWPOST_DEPLOY_LOCK="$T/lock" \
-    SLOWPOST_STABLE_WAIT=0 bash "$here/receive.sh" < "$1" > /dev/null
+    SLOWPOST_STABLE_WAIT=0 bash "$here/receive.sh" < "$1"
 }
 installed() { cmp -s "$T/bin/slowpost" "$1"; }
 rows() { sqlite3 "$T/forum.db" "SELECT group_concat(v) FROM t"; }
@@ -108,6 +114,30 @@ installed "$T/fx4" || fail "fx4 not installed"
 installed "$T/bin/slowpost.prev" && fail "prev is the new binary"
 cmp -s "$T/bin/slowpost.prev" "$T/fx1" || fail "prev is not the old binary"
 
+# 8. The connection is cut during the upload, or no checksum comes with it:
+#    refused, nothing changes.
+: > "$T/calls"
+head -c -4096 "$T/fx2" > "$T/cut"
+if receive "$T/cut" "$T/fx2"; then fail "half an upload accepted"; fi
+if SUM='' receive "$T/fx2"; then fail "an upload without a checksum accepted"; fi
+installed "$T/fx4" || fail "a refused upload replaced the binary"
+grep -q restart "$T/calls" && fail "a refused upload restarted the service"
+[ "$(grep -c REFUSED "$T/log")" = 3 ] || fail "refusals are missing from the log"
+
+# 9. The sender is gone before the deploy fails: rolled back all the same.
+touch "$T/migrate"
+cp "$T/fx3" "$T/bad"
+{ sleep 0.3; receive_aloud "$T/fx3" || true; } | true
+installed "$T/fx4" || fail "no rollback after the sender had gone"
+[ "$(rows)" = before ] || fail "database not restored after the sender had gone: $(rows)"
+tail -1 "$T/log" | grep -q "rolled back" || fail "the rollback is missing from the log"
+
+# 10. A link in place of the database is not followed.
+mv "$T/forum.db" "$T/elsewhere.db"; ln -s "$T/elsewhere.db" "$T/forum.db"
+if receive "$T/fx3"; then fail "a linked database accepted"; fi
+installed "$T/fx4" || fail "deployed over a linked database"
+mv "$T/elsewhere.db" "$T/forum.db"
+
 # Through all of it, the receiver never ran an uploaded binary.
 [ ! -e "$T/ran" ] || fail "the receiver executed an upload (UIDs: $(tr '\n' ' ' < "$T/ran"))"
 echo "receive.sh: all checks passed"
@@ -125,12 +155,14 @@ cat > "$T/stubs/ssh" <<'STUB'
 #!/usr/bin/env bash
 T=$(dirname "$(dirname "$0")")
 cat > "$T/sent"
+echo "${@: -1}" > "$T/sent-sum"
 STUB
 chmod +x "$T/stubs/git" "$T/stubs/ssh"
 send() { PATH="$T/stubs:$PATH" DEPLOY_HOST=root@forum.example.org bash "$here/send.sh" "$1" "$2" > /dev/null; }
 echo "$B" > "$T/tip"
 send "$T/fx2" "$B" || fail "send of main's tip"
 cmp -s "$T/sent" "$T/fx2" || fail "B was not sent"
+[ "$(cat "$T/sent-sum")" = "$(sha256sum "$T/fx2" | cut -d' ' -f1)" ] || fail "its checksum was not sent"
 rm "$T/sent"
 send "$T/fx1" "$A" || fail "a stale build should be skipped, not fail"
 [ ! -e "$T/sent" ] || fail "stale build A was sent after B"

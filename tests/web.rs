@@ -3518,6 +3518,36 @@ async fn a_double_click_sends_once() {
     }
 }
 
+/// The same with an "ä" in two pieces, which is stored as one letter.
+#[tokio::test]
+async fn a_double_click_sends_letters_in_two_pieces_once() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let (title, body) = (
+            "Sa\u{308}a\u{308}",
+            "Hyva\u{308}a\u{308} yo\u{308}ta\u{308}!",
+        );
+        let (page, reply) = (format!("/t/{}", d.thread), format!("/t/{}/reply", d.thread));
+        let new = format!("/b/{}/new", d.slug);
+        for (page, form, title, sent) in [(&page, &reply, "", 1), (&new, &new, title, 2)] {
+            let open = d.open(page).await;
+            let click = || d.press(&open, form, "send", title, body);
+            let (a, b) = tokio::join!(click(), click());
+            assert_eq!(a.location(), b.location(), "{layout} {form}");
+            assert_eq!(d.sent().await, sent, "{layout} {form}");
+        }
+        // And from a draft's own page.
+        let open = d.open(&new).await;
+        let r = d.press(&open, &new, "draft", title, body).await;
+        let edit = r.location().split('?').next().unwrap().to_string();
+        let open = d.open(&edit).await;
+        let click = || d.press(&open, &edit, "send", title, body);
+        let (a, b) = tokio::join!(click(), click());
+        assert_eq!(a.location(), b.location(), "{layout}");
+        assert!(a.location().contains("notice="), "{layout}");
+    }
+}
+
 #[tokio::test]
 async fn a_page_whose_draft_is_gone_asks_before_it_starts_another() {
     let d = desk("cards").await;

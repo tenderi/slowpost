@@ -1391,7 +1391,11 @@ fn same_text(f: &MultiForm, title: Option<&str>, body: &str) -> bool {
         }
         _ => true,
     };
-    same_title && f.get("body").replace("\r\n", "\n").trim_end() == body.trim_end()
+    use crate::domain::text;
+    // Compared as it would be stored. Older posts may have letters in two
+    // pieces, which are put together only when they're saved again.
+    same_title
+        && text::body(f.get("body"), false).is_ok_and(|b| b == text::composed(body.trim_end()))
 }
 
 /// Throws away the draft that was only started for an image, when the image

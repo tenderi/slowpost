@@ -488,7 +488,9 @@ pub async fn edit(
             .delivered_at
             .as_deref()
             .is_some_and(|d| now - crate::db::parse_ts(d) <= EDIT_GRACE);
-        let edited = (p.status == "delivered" && !fresh).then(|| ts(now));
+        // An older post whose letters are only put together reads the same.
+        let same = body == text::composed(&p.body_md);
+        let edited = (p.status == "delivered" && !fresh && !same).then(|| ts(now));
         sqlx::query(
             "UPDATE posts SET body_md = ?, edited_at = COALESCE(?, edited_at) WHERE id = ?",
         )

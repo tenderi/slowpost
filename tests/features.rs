@@ -3768,6 +3768,31 @@ async fn letters_pasted_in_two_pieces_are_found() {
     }
 }
 
+/// A post from before letters were put together isn't "edited" by saving it.
+#[tokio::test]
+async fn putting_letters_together_isnt_an_edit() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "Sauna").await;
+    let t = thread(&h, &admin, b.id, "Sää", "x").await;
+    let id = posts::first_post_id(&h.app, t).await.unwrap().unwrap();
+    sqlx::query("UPDATE posts SET body_md = ? WHERE id = ?")
+        .bind("sa\u{308}a\u{308}")
+        .bind(id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    h.advance(chrono::TimeDelta::days(2));
+    for (body, edited) in [("sa\u{308}a\u{308}", false), ("sää!", true)] {
+        posts::edit(&h.app, &admin, id, None, body, h.now())
+            .await
+            .unwrap();
+        let p = posts::get_post(&h.app, id).await.unwrap();
+        assert_eq!(p.edited_at.is_some(), edited, "{body}");
+        assert!(p.body_md.starts_with("sää"), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn an_invite_doesnt_bring_back_someone_who_left() {
     let h = h().await;

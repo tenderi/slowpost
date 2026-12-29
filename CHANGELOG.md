@@ -43,6 +43,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - The only active admin couldn't demote or remove another admin who was already suspended.
 - Deploy on merge: when the connection to the server was lost during a deploy, the receiver could stop half-way, with part of a binary installed or without rolling back a bad one. It now refuses an incomplete upload and finishes what it began.
 - Restarting or upgrading waited for the slowest download to finish. It now takes ten seconds at most.
+- Searching thread titles told Ä and ä, and Ö and ö, apart, so "öljy" didn't find "Öljy". It also needed the words in the same order as in the title.
 - A request that stops arriving is ended after half a minute, and one slow page no longer holds up the others on a server with one processor.
 - Posts with very many footnotes, or many spoilers that share long ones, take far less time and memory to show.
 - A mail server that stopped answering in the middle of an email could hold up deliveries and all later mail. Slowpost now gives up on it after a minute.

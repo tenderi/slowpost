@@ -79,13 +79,13 @@ fn visible_snippet(text: &str, q: &str) -> String {
     out
 }
 
-fn like_pattern(q: &str) -> String {
-    let escaped = q
-        .trim()
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escaped}%")
+/// Whether every word of `q` is somewhere in the title, whatever the case and
+/// the order. Also inside a word: "lämmitys" finds "Öljylämmitys".
+fn in_title(title: &str, q: &str) -> bool {
+    let title = title.to_lowercase();
+    q.to_lowercase()
+        .split_whitespace()
+        .all(|word| title.contains(word))
 }
 
 /// What to narrow a search to. 0 means any board or any author.
@@ -195,24 +195,27 @@ pub async fn posts(
     Ok((hits, more))
 }
 
-/// Delivered threads whose title contains `q`, on the chosen board. An
-/// author filter leaves titles out: a title isn't anyone's post.
+/// The latest delivered threads with every word of `q` in the title, on the
+/// chosen board. An author filter leaves titles out: a title isn't anyone's
+/// post. Matched here and not in SQL, where LIKE knows only A to Z in both
+/// cases, and "öljy" wouldn't find "Öljy".
 pub async fn titles(app: &App, q: &str, f: Filters) -> Result<Vec<TitleHit>> {
     if q.trim().is_empty() || f.author_id != 0 {
         return Ok(Vec::new());
     }
-    Ok(sqlx::query_as(
+    let mut hits: Vec<TitleHit> = sqlx::query_as(
         "SELECT t.id AS thread_id, t.title, b.name AS board_name
          FROM threads t JOIN boards b ON b.id = t.board_id
-         WHERE t.last_delivered_at IS NOT NULL AND t.title LIKE ? ESCAPE '\\'
-           AND (? = 0 OR t.board_id = ?)
-         ORDER BY t.last_delivered_at DESC LIMIT 10",
+         WHERE t.last_delivered_at IS NOT NULL AND (? = 0 OR t.board_id = ?)
+         ORDER BY t.last_delivered_at DESC",
     )
-    .bind(like_pattern(q))
     .bind(f.board_id)
     .bind(f.board_id)
     .fetch_all(&app.db)
-    .await?)
+    .await?;
+    hits.retain(|h| in_title(&h.title, q));
+    hits.truncate(10);
+    Ok(hits)
 }
 
 #[cfg(test)]
@@ -230,6 +233,24 @@ mod tests {
             Some("\"x\"* \"or\"* \"y\"*")
         );
         assert_eq!(fts_query("  -- ' "), None);
-        assert_eq!(like_pattern("50%_\\"), "%50\\%\\_\\\\%");
+    }
+
+    #[test]
+    fn titles_match_by_their_words() {
+        let title = "Öljylämmitys: tee vai kahvi, 50% C++";
+        for q in [
+            "öljy",
+            "ÖLJY",
+            "lämmitys",
+            "Kahvi tee",
+            " vai  tee ",
+            "50%",
+            "c++",
+        ] {
+            assert!(in_title(title, q), "{q}");
+        }
+        for q in ["olja", "kahvi maito", "50_", "tee, vai"] {
+            assert!(!in_title(title, q), "{q}");
+        }
     }
 }

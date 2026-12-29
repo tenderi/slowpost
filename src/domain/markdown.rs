@@ -3,7 +3,7 @@
 //! Images may only point at this forum's own uploads: a post can't make a
 //! reader's browser fetch anything from elsewhere.
 
-use super::spoiler;
+use super::spoiler::{self, Piece};
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -230,6 +230,8 @@ fn transform<'a>(
     // Labels match without regard to case, as the parser matches them.
     let mut defs: HashMap<Label, Vec<Event<'a>>> = HashMap::new();
     let mut in_def: Option<(Label, Vec<Event<'a>>)> = None;
+    let mut nested = 0; // definitions inside that one
+    let mut placed: HashSet<usize> = HashSet::new();
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     let mut linked = false; // inside a link
@@ -270,16 +272,23 @@ fn transform<'a>(
             Event::End(TagEnd::Link) => linked = false,
             _ => {}
         }
+        if let Event::Html(t) | Event::InlineHtml(t) | Event::Text(t) | Event::Code(t) = &ev
+            && let Some(pieces) = spoiler::pieces(t)
+        {
+            out.extend(pieces.into_iter().filter_map(|p| match p {
+                Piece::Text(t) => Some(Event::Text(t.to_string().into())),
+                Piece::Spoiler(i) => {
+                    placed.insert(i);
+                    spoilers.get(i).map(|s| Event::Html(s.clone().into()))
+                }
+            }));
+            continue;
+        }
         match ev {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 image = Some((dest_url.to_string(), String::new()));
             }
-            Event::Html(h) | Event::InlineHtml(h) => {
-                match spoiler::placeholder_index(&h).and_then(|i| spoilers.get(i)) {
-                    Some(html) => out.push(Event::Html(CowStr::from(html.clone()))),
-                    None => out.push(Event::Text(h)),
-                }
-            }
+            Event::Html(h) | Event::InlineHtml(h) => out.push(Event::Text(h)),
             Event::Start(Tag::Item) => out.push(match numbers.get(&at.start) {
                 Some((n, true)) => Event::Html(CowStr::from(format!("<li value=\"{n}\">"))),
                 _ => ev,
@@ -292,8 +301,11 @@ fn transform<'a>(
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
                     in_def = Some((Label::new(label.to_string()), Vec::new()));
+                } else {
+                    nested += 1;
                 }
             }
+            Event::End(TagEnd::FootnoteDefinition) if nested > 0 => nested -= 1,
             Event::End(TagEnd::FootnoteDefinition) => {
                 if let Some((label, events)) = in_def.take() {
                     defs.entry(label).or_insert(events);
@@ -305,6 +317,11 @@ fn transform<'a>(
     if let Some((label, events)) = in_def.take() {
         defs.entry(label).or_insert(events);
     }
+    // One whose place Markdown made nothing of, such as in an image's
+    // description, comes last. It must not be lost.
+    let lost = spoilers.iter().enumerate();
+    let lost = lost.filter(|(i, _)| !placed.contains(i));
+    main.extend(lost.map(|(_, s)| Event::Html(s.clone().into())));
 
     // Number the footnotes the text refers to, in order of first use, then
     // those their notes refer to, each once. A note nothing reaches is
@@ -605,15 +622,20 @@ fn parsed_text(md: &str, names: &[String]) -> String {
     let mut body = (String::new(), Vec::new());
     let mut notes: Vec<(Label, (String, Vec<Label>))> = Vec::new();
     let mut in_note: Option<(Label, (String, Vec<Label>))> = None;
+    let mut nested = 0; // definitions inside that one
     for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
-        if let Event::Start(Tag::FootnoteDefinition(label)) = &ev
-            && in_note.is_none()
-        {
-            in_note = Some((Label::new(label.to_string()), (String::new(), Vec::new())));
+        if let Event::Start(Tag::FootnoteDefinition(label)) = &ev {
+            if in_note.is_none() {
+                in_note = Some((Label::new(label.to_string()), (String::new(), Vec::new())));
+            } else {
+                nested += 1;
+            }
             continue;
         }
         if let Event::End(TagEnd::FootnoteDefinition) = &ev {
-            if let Some(n) = in_note.take() {
+            if nested > 0 {
+                nested -= 1;
+            } else if let Some(n) = in_note.take() {
                 notes.push(n);
             }
             continue;
@@ -623,13 +645,14 @@ fn parsed_text(md: &str, names: &[String]) -> String {
             None => (&mut body.0, &mut body.1),
         };
         match ev {
-            Event::Html(h) if spoiler::placeholder_index(&h).is_some() => {
-                if let Some(name) = spoiler::placeholder_index(&h).and_then(|i| names.get(i)) {
-                    out.push_str(name);
-                }
-            }
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
-                out.push_str(&t)
+                match spoiler::pieces(&t) {
+                    None => out.push_str(&t),
+                    Some(pieces) => pieces.iter().for_each(|p| match p {
+                        Piece::Text(t) => out.push_str(t),
+                        Piece::Spoiler(i) => out.push_str(names.get(*i).map_or("", |n| n)),
+                    }),
+                }
             }
             Event::SoftBreak | Event::HardBreak => out.push(' '),
             // An item's own text ends where a list inside it begins.
@@ -761,7 +784,7 @@ pub fn quote(author: &str, wrote: &str, text: &str, post: i64) -> String {
 pub fn hide(title: &str, text: &str) -> String {
     let title = super::text::one_line(title);
     let mut out = format!(":::spoiler {title}\n");
-    for line in text.trim().lines() {
+    for line in super::text::lines(text.trim()).lines() {
         let rest = line.trim_start();
         if rest.starts_with(":::") {
             out.push('\\');
@@ -1345,5 +1368,96 @@ mod tests {
         ] {
             assert_eq!(quote_gap(reply), gap, "{reply:?}");
         }
+    }
+
+    /// Where a spoiler can stand. What it hides says "butler".
+    const PLACES: &[&str] = &[
+        "10. Ten\n    :::spoiler End\n    The butler.\n    :::\n\nAfter.",
+        "- Show\n  - Episode\n    :::spoiler End\n    The butler.\n    :::\n\nAfter.",
+        "- Show\n\t- Episode\n\t\t:::spoiler End\n\t\tThe butler.\n\t\t:::\n\nAfter.",
+        "- :::spoiler End\n  The butler.\n  :::\n\nAfter.",
+        "1) :::spoiler End\n   The butler.\n   :::\n\nAfter.",
+        "- - :::spoiler End\n    The butler.\n    :::\n\nAfter.",
+        "> - :::spoiler End\n>   The butler.\n>   :::\n\nAfter.",
+        "- > :::spoiler End\n  > The butler.\n  > :::\n\nAfter.",
+        "10. Ten\n\n    > :::spoiler End\n    > The butler.\n    > :::\n\nAfter.",
+        "Text\n      :::spoiler End\nThe butler.\n:::\n\nAfter.",
+        "Text[^a]\n\n[^a]: Note\n\n    :::spoiler End\n    The butler.\n    :::\n\nAfter.",
+        // Right after a tag, and in what Markdown takes for something else.
+        "<sigh>\n:::spoiler End\nThe butler.\n:::\n\nAfter.",
+        "<sigh>\n> :::spoiler End\n> The butler.\n> :::\n\nAfter.",
+        "<sigh>\n- :::spoiler End\n  The butler.\n  :::\n\nAfter.",
+        "![a\n      :::spoiler End\nThe butler.\n:::\nb](/uploads/1)\n\nAfter.",
+        "`a\n      :::spoiler End\nThe butler.\n:::\nb`\n\nAfter.",
+    ];
+
+    #[test]
+    fn a_spoiler_is_one_wherever_it_stands() {
+        for md in PLACES {
+            let html = web(md);
+            let (open, close) = (html.find("<details"), html.find("</details>"));
+            let butler = html.find("The butler.");
+            assert!(
+                open.is_some() && open < butler && butler < close,
+                "{md}\n{html}"
+            );
+            assert_eq!(html.matches("butler").count(), 1, "{md}\n{html}");
+            assert!(
+                html.rfind("After.") > close || md.starts_with(['!', '`', 'T']),
+                "{md}\n{html}"
+            );
+            assert!(!html.contains("&lt;!--"), "{md}\n{html}");
+            let plain = plain_text(md, "Spoiler");
+            assert!(
+                !plain.contains("butler") && plain.contains("After."),
+                "{md}\n{plain}"
+            );
+            assert!(
+                plain.contains("[Spoiler: End]") || md.starts_with('!'),
+                "{md}\n{plain}"
+            );
+            let mail = mail_text(md, "https://forum.test", HIDDEN);
+            assert!(
+                !mail.contains("butler") && mail.contains("After."),
+                "{md}\n{mail}"
+            );
+        }
+        // Examples in code still are.
+        for md in [
+            "a\n\n    :::spoiler x\n    y\n    :::",
+            "- a\n\n      :::spoiler x\n",
+        ] {
+            assert!(!web(md).contains("<details"), "{md}");
+        }
+    }
+
+    #[test]
+    fn a_note_in_a_note_ends_only_itself() {
+        let md = "> :::spoiler The end\n> See[^a].\n>\n> [^a]: > [^b]: a note in a quotation\n>\n> The butler.\n> :::\n";
+        let html = web(md);
+        assert!(html.find("The butler.") < html.find("</details>"), "{html}");
+        // What only the spoiler refers to, after the inner note.
+        let md = "Open.\n\n:::spoiler T\nx[^a]\n:::\n\n[^a]: > [^b]: y\n\n    more[^s]\n\n[^s]: The butler.\n";
+        assert!(!without_spoilers(md, "Spoiler").unwrap().contains("butler"));
+        assert!(!plain_text(md, "Spoiler").contains("butler"));
+        // Taken out of a list, it leaves the end of the quotation.
+        let md = "> :::spoiler T\n> x\n> :::\n> y\n> 1. [^a]: z\n\nMine.";
+        let html = web(md);
+        assert!(html.ends_with("</blockquote>\n<p>Mine.</p>\n"), "{html}");
+    }
+
+    #[test]
+    fn a_quotation_holds_every_line() {
+        let text = "What do you think?\r\rI resign.\r\n\rRegards";
+        let html = web(&(quote("Anna", "{} wrote:", text, 7) + "Really?"));
+        let after = html.rsplit("</blockquote>").next().unwrap();
+        assert!(
+            !after.contains("resign") && !after.contains("Regards"),
+            "{html}"
+        );
+        assert!(after.contains("Really?"));
+        assert_eq!(hide("T", "a\r:::\rb"), ":::spoiler T\na\n\\:::\nb\n:::\n");
+        let sneaky = ":::spoiler T\rThe butler.\r:::\rAfter.";
+        assert_eq!(plain_text(sneaky, "Spoiler"), "[Spoiler: T] After.");
     }
 }

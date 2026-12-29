@@ -62,14 +62,32 @@ fn placeholder(i: usize) -> String {
     format!("<!--{MARK}{i}-->")
 }
 
-/// The spoiler that an HTML block of `outer` stands for.
-pub fn placeholder_index(html: &str) -> Option<usize> {
-    html.trim()
-        .strip_prefix("<!--")?
-        .strip_prefix(MARK)?
-        .strip_suffix("-->")?
-        .parse()
-        .ok()
+/// A part of the visible text as the parser gives it.
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// The place of this spoiler.
+    Spoiler(usize),
+}
+
+/// `text` around the placeholders in it; None if it has none. One usually
+/// stands alone in an HTML block, but Markdown takes a line right after a
+/// tag, quote marks and all, for a part of that block.
+pub fn pieces(text: &str) -> Option<Vec<Piece<'_>>> {
+    if !text.contains(MARK) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(&format!("<!--{MARK}"))
+        && let Some((i, after)) = after.split_once("-->")
+        && let Ok(i) = i.parse()
+    {
+        out.extend([Piece::Text(before), Piece::Spoiler(i)]);
+        rest = after;
+    }
+    out.push(Piece::Text(rest));
+    out.retain(|p| !matches!(p, Piece::Text(t) if t.trim().is_empty()));
+    Some(out)
 }
 
 impl Split {
@@ -84,12 +102,15 @@ impl Split {
 }
 
 /// Takes up to `max` quote marks off a line: how many there were, the rest.
-fn unquote(line: &str, max: usize) -> (usize, &str) {
+/// One may have three spaces before it, and one in a list also the spaces
+/// that put it there: `margins` has them, by the number of the mark.
+fn unquote<'a>(line: &'a str, max: usize, margins: &[usize]) -> (usize, &'a str) {
     let mut rest = line;
     let mut n = 0;
     while n < max {
-        let t = rest.trim_start_matches(' ');
-        if rest.len() - t.len() > 3 {
+        let margin = margins.get(n).copied().unwrap_or(0);
+        let t = unindent(rest, margin).trim_start_matches(' ');
+        if rest.len() - t.len() > margin + 3 {
             break;
         }
         let Some(t) = t.strip_prefix('>') else { break };
@@ -99,10 +120,56 @@ fn unquote(line: &str, max: usize) -> (usize, &str) {
     (n, rest)
 }
 
-/// The line without up to `max` spaces at its start, and how many there were.
-fn unindent(line: &str, max: usize) -> (usize, &str) {
-    let n = line.bytes().take(max).take_while(|b| *b == b' ').count();
-    (n, &line[n..])
+/// The line without up to `max` columns of space at its start. A tab is four.
+fn unindent(line: &str, max: usize) -> &str {
+    let mut n = 0;
+    let end = line.find(|c| {
+        let more = n < max && matches!(c, ' ' | '\t');
+        n += if c == '\t' { 4 } else { 1 };
+        !more
+    });
+    &line[end.unwrap_or(line.len())..]
+}
+
+/// What puts a line where it is: its quote marks, list markers and spaces.
+struct Lead {
+    /// The columns before each quote mark, since the one before it.
+    margins: Vec<usize>,
+    /// The columns after the last quote mark.
+    indent: usize,
+    /// All of it, in bytes.
+    len: usize,
+}
+
+fn lead(line: &str) -> Lead {
+    let mut lead = Lead {
+        margins: Vec::new(),
+        indent: 0,
+        len: 0,
+    };
+    loop {
+        let rest = &line[lead.len..];
+        let next = rest.bytes().next();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = match rest.as_bytes().get(digits) {
+            Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+            Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
+            _ => 0,
+        };
+        if matches!(next, Some(b' ' | b'\t')) {
+            lead.indent += if next == Some(b'\t') { 4 } else { 1 };
+            lead.len += 1;
+        } else if next == Some(b'>') {
+            lead.margins.push(lead.indent);
+            lead.indent = 0;
+            lead.len += 1 + usize::from(rest[1..].starts_with(' '));
+        } else if marker > 0 && matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t')) {
+            lead.indent += marker;
+            lead.len += marker;
+        } else {
+            return lead;
+        }
+    }
 }
 
 enum Marker<'a> {
@@ -169,7 +236,8 @@ struct Open {
     title: String,
     md: String,
     lines: Vec<Line>,
-    quotes: usize,
+    /// What its lines begin with, as `Lead` has it.
+    margins: Vec<usize>,
     indent: usize,
     /// Spoilers begun inside this one. They hide with it.
     inner: usize,
@@ -187,6 +255,13 @@ impl Open {
         self.md.push('\n');
     }
 
+    /// A line without what puts it inside the spoiler's quotation and list,
+    /// and whether it was in the quotation.
+    fn inside<'a>(&self, line: &'a str) -> (bool, &'a str) {
+        let (quotes, rest) = unquote(line, self.margins.len(), &self.margins);
+        (quotes == self.margins.len(), unindent(rest, self.indent))
+    }
+
     /// Whether byte `at` of `line`, the next one of the hidden text, is in
     /// code. Code in a paragraph may end further on in the paragraph, so
     /// this looks at the lines that follow, up to an empty one.
@@ -196,7 +271,7 @@ impl Open {
         }
         let mut md = format!("{}{line}\n", self.md);
         for l in after.lines() {
-            let l = unindent(unquote(l, self.quotes).1, self.indent).1;
+            let l = self.inside(l).1;
             if l.trim().is_empty() {
                 break;
             }
@@ -238,10 +313,12 @@ pub(super) fn sources(md: &str) -> Vec<Source> {
         .collect()
 }
 
-/// `md` without the character that `split` keeps for itself.
+/// `md` without the character that `split` keeps for itself, and with every
+/// line's end written so that Rust sees it: Markdown also ends a line at a
+/// carriage return alone. A browser never sends one, but a script can.
 pub(super) fn unmarked(md: &str) -> Cow<'_, str> {
-    if md.contains(MARK) {
-        md.replace(MARK, "").into()
+    if md.contains([MARK, '\r']) {
+        super::text::lines(&md.replace(MARK, "")).into()
     } else {
         md.into()
     }
@@ -275,10 +352,13 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
                 o.push(line, start);
                 continue;
             }
-            let (quotes, rest) = unquote(line, o.quotes);
-            let inside = quotes == o.quotes;
-            let rest = unindent(rest, o.indent).1;
-            let from = unindent(rest, 3).1;
+            let (inside, rest) = o.inside(line);
+            let from = rest.trim_start_matches(' ');
+            let from = if rest.len() - from.len() > 3 {
+                rest
+            } else {
+                from
+            };
             // Whether it is one is judged in the hidden text, as that is
             // rendered: what comes before the spoiler doesn't matter.
             let found = marker(from)
@@ -315,13 +395,15 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
             }
         }
 
-        let (quotes, rest) = unquote(line, usize::MAX);
-        let (indent, rest) = unindent(rest, 3);
-        let before = line.len() - rest.len();
+        let Lead {
+            margins,
+            indent,
+            len: before,
+        } = lead(line);
         // Judged in the visible text. Only a block of code makes this an
         // example: two stray backticks, one before the spoiler and one in
         // it, must not open it.
-        if let Some(Marker::Open(title)) = marker(rest)
+        if let Some(Marker::Open(title)) = marker(&line[before..])
             && {
                 looks += outer.len();
                 looks > MAX_LOOKS
@@ -341,7 +423,7 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
                 title: title.chars().take(MAX_TITLE).collect(),
                 md: String::new(),
                 lines: Vec::new(),
-                quotes,
+                margins,
                 indent,
                 inner: 0,
             });
@@ -388,6 +470,7 @@ fn move_definitions(split: &mut Split) {
         .collect();
     let mut notes: Vec<Note> = Vec::new();
     let mut in_note = false;
+    let mut nested = 0; // definitions inside that one
     let (mut refs, mut used) = (Vec::new(), Vec::new());
     for (ev, range) in parser.into_offset_iter() {
         let (refs, used) = match notes.last_mut() {
@@ -404,6 +487,8 @@ fn move_definitions(split: &mut Split) {
                     links: Vec::new(),
                 });
             }
+            Event::Start(Tag::FootnoteDefinition(_)) => nested += 1,
+            Event::End(TagEnd::FootnoteDefinition) if nested > 0 => nested -= 1,
             Event::End(TagEnd::FootnoteDefinition) => in_note = false,
             Event::FootnoteReference(l) => refs.push(label(&l)),
             Event::Start(Tag::Link { id, .. } | Tag::Image { id, .. }) if !id.is_empty() => {
@@ -438,10 +523,10 @@ fn move_definitions(split: &mut Split) {
     {
         // In a quotation, its later lines carry quote marks.
         let line = outer[..range.start].rfind('\n').map_or(0, |i| i + 1);
-        let (quotes, _) = unquote(&outer[line..range.start], usize::MAX);
+        let (quotes, _) = unquote(&outer[line..range.start], usize::MAX, &[]);
         all.push_str("\n\n");
         for (i, l) in outer[range.clone()].lines().enumerate() {
-            all.push_str(if i == 0 { l } else { unquote(l, quotes).1 });
+            all.push_str(if i == 0 { l } else { unquote(l, quotes, &[]).1 });
             all.push('\n');
         }
         if !keep {
@@ -460,6 +545,11 @@ fn move_definitions(split: &mut Split) {
     for r in drop {
         if r.start >= at {
             left.push_str(&split.outer[at..r.start]);
+            // What stands before it, a list's number say, keeps its line. An
+            // empty line after that is what ends a quotation.
+            if !left.is_empty() && !left.ends_with('\n') && split.outer[r.clone()].ends_with('\n') {
+                left.push('\n');
+            }
         }
         at = at.max(r.end);
     }

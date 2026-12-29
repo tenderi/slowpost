@@ -324,9 +324,9 @@ fn thread_table(
                         span.muted { (when(r.started_at.as_deref().unwrap_or(&r.thread.created_at))) }
                     }
                     td.small {
-                        @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
+                        @if let Some((a, at)) = &r.last_post {
                             (a) br; span.muted { (when(at)) }
-                        } @else {
+                        } @else if !r.thread.is_delivered() {
                             span.muted { (t("Not delivered yet")) }
                         }
                     }
@@ -563,9 +563,9 @@ async fn board(
                     span.small.muted {
                         @let started = crate::db::parse_ts(r.started_at.as_deref().unwrap_or(&r.thread.created_at));
                         (tf("Started by {}, {}", &[&r.started_by, &layout::when(started, cx.now, cx.tz())]))
-                        @if let (Some(a), Some(at)) = (&r.last_author, &r.thread.last_delivered_at) {
+                        @if let Some((a, at)) = &r.last_post {
                             " · " (tf("last post by {}, {}", &[a, &layout::when(crate::db::parse_ts(at), cx.now, cx.tz())]))
-                        } @else {
+                        } @else if !r.thread.is_delivered() {
                             " · " (t("Not delivered yet"))
                         }
                     }
@@ -627,6 +627,8 @@ async fn thread(
     cx.round = Round { v: q.v.clone() }.get().filter(|&v| v <= newest);
     let tp = posts::thread_page(&app, &cx.me, id).await?;
     cx.board_id = Some(tp.board.id);
+    // The page that reads a thread doesn't count it as unread.
+    cx.overview = posts::overview(&app, &cx.me).await?;
     // After this thread is marked read: where the round goes next.
     let next = match cx.round {
         Some(v) => Some(posts::round_next(&app, &cx.me, v, tp.thread.id).await?),

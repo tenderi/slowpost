@@ -921,7 +921,11 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
     let read = read_position(app, me, thread_id).await?;
     let first_unread_id = posts
         .iter()
-        .find(|v| v.post.seq.unwrap_or(0) > read && v.post.author_id != me.id)
+        .find(|v| {
+            v.post.status == "delivered"
+                && v.post.seq.unwrap_or(0) > read
+                && v.post.author_id != me.id
+        })
         .map(|v| v.post.id);
     mark_read(app, me, thread_id, thread.last_seq).await?;
     Ok(ThreadPage {
@@ -1165,7 +1169,8 @@ pub struct ThreadRow {
     /// When the opening post was delivered; None until it is. Not the
     /// thread's created_at, which is when its first draft was saved.
     pub started_at: Option<String>,
-    pub last_author: Option<String>,
+    /// Who wrote the last post that's still there, and when it came.
+    pub last_post: Option<(String, String)>,
     /// The first post the viewer hasn't read, if any: where their reading
     /// goes on. Their own posts don't count, and a muted thread has none.
     pub first_unread_id: Option<i64>,
@@ -1221,9 +1226,9 @@ pub async fn board_threads(
         .fetch_optional(&app.db)
         .await?
         .flatten();
-        let last_author: Option<String> = sqlx::query_scalar(
-            "SELECT m.display_name FROM posts p JOIN members m ON m.id = p.author_id
-             WHERE p.thread_id = ? AND p.seq IS NOT NULL ORDER BY p.seq DESC LIMIT 1",
+        let last_post: Option<(String, String)> = sqlx::query_as(
+            "SELECT m.display_name, p.delivered_at FROM posts p JOIN members m ON m.id = p.author_id
+             WHERE p.thread_id = ? AND p.status = 'delivered' ORDER BY p.seq DESC LIMIT 1",
         )
         .bind(t.id)
         .fetch_optional(&app.db)
@@ -1251,7 +1256,7 @@ pub async fn board_threads(
             thread: t,
             started_by,
             started_at,
-            last_author,
+            last_post,
             first_unread_id,
             new_posts,
             pref,

@@ -722,7 +722,7 @@ async fn new_since_last_visit() {
         .await
         .unwrap();
     assert!(!rows[0].unread() && !more);
-    assert_eq!(rows[0].last_author.as_deref(), Some("Ville"));
+    assert_eq!(rows[0].last_post.as_ref().unwrap().0, "Ville");
 
     // A newcomer doesn't start with a backlog.
     let late = h.join(Some(&admin), "Late", "member").await;

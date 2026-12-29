@@ -300,8 +300,9 @@ pub async fn store(
         None => (path.clone(), processed.full_format.mime()),
     };
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO uploads (owner_id, post_id, path, thumb_path, mime, thumb_mime, width, height, bytes, full_quality, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        // Not the number SQLite would choose: that can be a deleted image's.
+        "INSERT INTO uploads (id, owner_id, post_id, path, thumb_path, mime, thumb_mime, width, height, bytes, full_quality, created_at)
+         VALUES ((SELECT value + 1 FROM counters WHERE name = 'uploads'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(me.id)
     .bind(post_id)
@@ -325,24 +326,80 @@ pub async fn can_view(app: &App, me: &Member, u: &Upload) -> Result<bool> {
     if u.owner_id == me.id {
         return Ok(true);
     }
-    if let Some(pid) = u.post_id {
-        // A post's unsaved or removed images are nobody else's to see, and
-        // their numbers are easy to guess.
-        let body: Option<String> =
-            sqlx::query_scalar("SELECT body_md FROM posts WHERE id = ? AND status = 'delivered'")
-                .bind(pid)
-                .fetch_optional(&app.db)
-                .await?;
-        return Ok(
-            body.is_some_and(|b| crate::domain::markdown::referenced_uploads(&b).contains(&u.id))
-        );
-    }
-    let avatar: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM members WHERE avatar_upload_id = ?")
+    shown_to_all(app, u).await
+}
+
+/// Whether a delivered post shows the image, or a member has it as their
+/// picture. A post's unsaved or removed images are nobody else's to see, and
+/// their numbers are easy to guess.
+async fn shown_to_all(app: &App, u: &Upload) -> Result<bool> {
+    let picture: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE avatar_upload_id = ?)")
             .bind(u.id)
+            .fetch_one(&app.db)
+            .await?;
+    if picture {
+        return Ok(true);
+    }
+    // Its own post first, since that is quick to find.
+    let body: Option<String> =
+        sqlx::query_scalar("SELECT body_md FROM posts WHERE id = ? AND status = 'delivered'")
+            .bind(u.post_id)
             .fetch_optional(&app.db)
             .await?;
-    Ok(avatar.is_some())
+    if body.is_some_and(|b| crate::domain::markdown::referenced_uploads(&b).contains(&u.id)) {
+        return Ok(true);
+    }
+    let others = also_shown_in(app, u).await?;
+    Ok(others.first().is_some_and(|(_, s)| s == "delivered"))
+}
+
+/// The owner's other posts that show the image, delivered ones first. Text is
+/// moved between posts, and its images are still the ones that were added to
+/// the first post.
+async fn also_shown_in(app: &App, u: &Upload) -> Result<Vec<(i64, String)>> {
+    let posts: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, status, body_md FROM posts
+         WHERE author_id = ? AND id != COALESCE(?, 0) AND status != 'deleted' AND instr(body_md, ?) > 0
+         ORDER BY status = 'delivered' DESC, id DESC",
+    )
+    .bind(u.owner_id)
+    .bind(u.post_id)
+    .bind(format!("/uploads/{}", u.id))
+    .fetch_all(&app.db)
+    .await?;
+    Ok(posts
+        .into_iter()
+        .filter(|(_, _, body)| crate::domain::markdown::referenced_uploads(body).contains(&u.id))
+        .map(|(id, status, _)| (id, status))
+        .collect())
+}
+
+/// Gives the image to another post that shows it, if there is one, because
+/// its own post is going away or no longer shows it.
+async fn hand_over(app: &App, u: &Upload) -> Result<bool> {
+    let posts = also_shown_in(app, u).await?;
+    let Some((post_id, _)) = posts.first() else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE uploads SET post_id = ? WHERE id = ?")
+        .bind(post_id)
+        .bind(u.id)
+        .execute(&app.db)
+        .await?;
+    Ok(true)
+}
+
+/// The images that go when this post does. Those that another post by their
+/// owner shows are handed over to it.
+pub async fn only_in(app: &App, post_id: i64) -> Result<Vec<Upload>> {
+    let mut going = Vec::new();
+    for u in of_posts(app, &[post_id]).await? {
+        if !hand_over(app, &u).await? {
+            going.push(u);
+        }
+    }
+    Ok(going)
 }
 
 /// The file to send: (bytes, mime).
@@ -384,12 +441,17 @@ pub async fn delete(app: &App, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the images that an edit took out of a post.
+/// Deletes the images that an edit took out of a post, unless another post
+/// by their owner shows them.
 pub async fn taken_out(app: &App, post_id: i64, before: &str, after: &str) -> Result<()> {
     use crate::domain::markdown::referenced_uploads;
     let left = referenced_uploads(after);
     for id in referenced_uploads(before) {
-        if !left.contains(&id) && get(app, id).await.is_ok_and(|u| u.post_id == Some(post_id)) {
+        if !left.contains(&id)
+            && let Ok(u) = get(app, id).await
+            && u.post_id == Some(post_id)
+            && !hand_over(app, &u).await?
+        {
             delete(app, id).await?;
         }
     }
@@ -409,7 +471,9 @@ pub async fn prune(app: &App) -> Result<usize> {
     .await?;
     let mut n = 0;
     for (upload_id, body) in rows {
-        if !crate::domain::markdown::referenced_uploads(&body).contains(&upload_id) {
+        if !crate::domain::markdown::referenced_uploads(&body).contains(&upload_id)
+            && !hand_over(app, &get(app, upload_id).await?).await?
+        {
             delete(app, upload_id).await?;
             n += 1;
         }
@@ -472,12 +536,8 @@ pub async fn remove_all_files(app: &App, ups: &[Upload]) {
 }
 
 pub async fn delete_for_post(app: &App, post_id: i64) -> Result<()> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads WHERE post_id = ?")
-        .bind(post_id)
-        .fetch_all(&app.db)
-        .await?;
-    for id in ids {
-        delete(app, id).await?;
+    for u in only_in(app, post_id).await? {
+        delete(app, u.id).await?;
     }
     Ok(())
 }
@@ -495,15 +555,16 @@ pub async fn owned_by(app: &App, member_id: i64) -> Result<Vec<Upload>> {
 
 /// Uploads anyone signed in can see: in delivered posts, and avatars.
 pub async fn visible_to_all(app: &App) -> Result<Vec<Upload>> {
-    Ok(sqlx::query_as(concat!(
-        "SELECT ",
-        cols!(),
-        " FROM uploads WHERE post_id IN (SELECT id FROM posts WHERE status = 'delivered')
-           OR id IN (SELECT avatar_upload_id FROM members WHERE avatar_upload_id IS NOT NULL)
-         ORDER BY id"
-    ))
-    .fetch_all(&app.db)
-    .await?)
+    let all: Vec<Upload> = sqlx::query_as(concat!("SELECT ", cols!(), " FROM uploads ORDER BY id"))
+        .fetch_all(&app.db)
+        .await?;
+    let mut seen = Vec::new();
+    for u in all {
+        if shown_to_all(app, &u).await? {
+            seen.push(u);
+        }
+    }
+    Ok(seen)
 }
 
 /// Where an upload's file lives on disk.

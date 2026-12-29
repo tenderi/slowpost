@@ -789,6 +789,120 @@ fn jpeg(w: u32, hh: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+async fn image(h: &H, owner: &Member, post: Option<i64>) -> uploads::Upload {
+    let kind = match post {
+        Some(_) => uploads::Kind::Post {
+            full_quality: false,
+        },
+        None => uploads::Kind::Avatar,
+    };
+    uploads::store(&h.app, owner, post, jpeg(40, 30), kind, h.now())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_deleted_images_number_is_never_given_to_another() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let (_, p) = posts::new_thread(&h.app, &admin, b.id, "Photo", "Look", false, h.now())
+            .await
+            .unwrap();
+        let u = image(&h, &admin, Some(p.id)).await;
+        let body = format!("![](/uploads/{})", u.id);
+        posts::edit(&h.app, &admin, p.id, None, &body, h.now())
+            .await
+            .unwrap();
+        posts::send(&h.app, &admin, p.id, h.now()).await.unwrap();
+        posts::delete(&h.app, &admin, p.id).await.unwrap();
+        assert!(uploads::get(&h.app, u.id).await.is_err());
+        seen.push(u.id);
+    }
+    // The same for members' pictures.
+    let u = image(&h, &admin, None).await;
+    uploads::delete(&h.app, u.id).await.unwrap();
+    seen.push(u.id);
+    seen.push(image(&h, &admin, None).await.id);
+    assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+}
+
+/// A text written in one thread and then moved to another takes its images
+/// along, though they were added to the first post.
+#[tokio::test]
+async fn images_follow_the_text_to_another_post() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bertta = h.join(Some(&admin), "Bertta", "member").await;
+    let b = h.board(&admin, "General").await;
+    let draft = async |title| {
+        let (_, p) = posts::new_thread(&h.app, &anna, b.id, title, "Look", false, h.now())
+            .await
+            .unwrap();
+        p.id
+    };
+    let write = async |post, text: &str| {
+        posts::edit(&h.app, &anna, post, None, text, h.now())
+            .await
+            .unwrap();
+    };
+    let send = async |post| {
+        posts::send(&h.app, &anna, post, h.now()).await.unwrap();
+    };
+    let sees = async |id| match uploads::get(&h.app, id).await {
+        Ok(u) => uploads::can_view(&h.app, &bertta, &u).await.unwrap(),
+        Err(_) => false,
+    };
+    let exported = async |id: i64| {
+        let all = uploads::visible_to_all(&h.app).await.unwrap();
+        all.iter().any(|u| u.id == id)
+    };
+
+    let (wrong, right) = (draft("Wrong").await, draft("Right").await);
+    let u = image(&h, &anna, Some(wrong)).await.id;
+    let text = format!("Look\n\n![](/uploads/{u})");
+    write(wrong, &text).await;
+    write(right, &text).await;
+    assert!(!sees(u).await && !exported(u).await, "both are drafts");
+    send(right).await;
+    assert!(sees(u).await && exported(u).await);
+    posts::discard_draft(&h.app, &anna, wrong).await.unwrap();
+    assert!(sees(u).await, "gone with the discarded draft");
+    // A number that only begins the same is another image.
+    let longer = draft("Longer").await;
+    write(longer, &format!("![](/uploads/{u}0)")).await;
+    send(longer).await;
+    // Nobody else's post can show it, or keep it.
+    posts::new_thread(&h.app, &admin, b.id, "Quote", &text, true, h.now())
+        .await
+        .unwrap();
+    posts::delete(&h.app, &anna, right).await.unwrap();
+    assert!(uploads::get(&h.app, u).await.is_err());
+
+    // A long post split in two: sending the first half leaves the image that
+    // was moved to the other.
+    let (first, second) = (draft("First").await, draft("Second").await);
+    let u = image(&h, &anna, Some(first)).await.id;
+    write(second, &format!("![](/uploads/{u})")).await;
+    send(first).await;
+    h.advance(Duration::hours(25));
+    slowpost::scheduler::tick(&h.app).await.unwrap();
+    assert!(!sees(u).await, "only a draft shows it");
+    send(second).await;
+    assert!(sees(u).await && exported(u).await);
+    // Taken out of one of two posts that show it, it stays in the other.
+    let third = draft("Third").await;
+    write(third, &format!("![](/uploads/{u})")).await;
+    send(third).await;
+    write(second, "Look").await;
+    assert!(sees(u).await);
+    write(third, "Look").await;
+    assert!(uploads::get(&h.app, u).await.is_err());
+}
+
 #[tokio::test]
 async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
     let h = h().await;

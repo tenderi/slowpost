@@ -69,6 +69,10 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - A spoiler is hidden wherever it stands: also in a numbered or nested list, on the same line as a list's dash, and right after a line of HTML. It used to work only near the start of a line.
 - A footnote written inside another one could end the spoiler or quotation around it too early.
 - A quotation holds all of the quoted text, also when its lines end in an unusual way.
+- Names and titles can't be invisible, or hold characters that nobody sees or that turn the text after them around.
+- An email address that mail would go somewhere else than it says is refused.
+- In the text part of emails, posts are set in, so that a line of one can't look like the start of the next. The forum export's `members.csv` can't hold a formula, and its README says that posts are as typed.
+- Exports show images that have a title or an address written further down, too.
 - A footnote in a reply was mixed up with one in the post it quotes when both had the same label, such as `[^1]`. Quoted footnotes now get labels of their own.
 - Copied spreadsheet cells were pasted as a picture of them instead of as text.
 - When the settings, a board or your profile can't be saved, the form comes back as you typed it. Moving a board up or down also saves what was typed in its form.

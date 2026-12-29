@@ -486,38 +486,50 @@ fn spoiler_html(s: &spoiler::Spoiler, target: Target<'_>, scope: &str) -> String
 /// the forum itself, for reading elsewhere.
 fn full_addresses(md: &str, base_url: &str) -> String {
     let local = |dest: &str| dest.starts_with('/') && !dest.starts_with("//");
+    relink(md, |dest| local(dest).then(|| format!("{base_url}{dest}")))
+}
+
+/// `md` with another address in the links and images `to` gives one for. The
+/// rest of the text stays as typed, examples in code too.
+fn relink(md: &str, to: impl Fn(&str) -> Option<String>) -> String {
     let mut places = Vec::new();
     let parser = Parser::new_ext(md, options());
     for (_, def) in parser.reference_definitions().iter() {
-        if local(&def.dest)
+        if let Some(new) = to(&def.dest)
             && let Some(i) = md[def.span.clone()].rfind(&*def.dest)
         {
-            places.push(def.span.start + i);
+            places.push((def.span.start + i, def.dest.len(), new));
         }
     }
     for (ev, at) in parser.into_offset_iter() {
         if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = ev
-            && local(&dest_url)
+            && let Some(new) = to(&dest_url)
         {
             // The address is at the end, after the text it's for.
             let whole = &md[at.clone()];
             let found = ["(", "(<"].iter().find_map(|before| {
                 let i = whole.rfind(&format!("{before}{dest_url}"))?;
-                Some(at.start + i + before.len())
+                Some((at.start + i + before.len(), dest_url.len(), new.clone()))
             });
             places.extend(found);
         }
     }
     places.sort_unstable();
     places.dedup();
-    let mut out = String::with_capacity(md.len() + places.len() * base_url.len());
+    let mut out = String::with_capacity(md.len() + places.len() * 40);
     let mut done = 0;
-    for at in places {
+    for (at, len, new) in places {
         out.push_str(&md[done..at]);
-        out.push_str(base_url);
-        done = at;
+        out.push_str(&new);
+        done = at + len;
     }
     out + &md[done..]
+}
+
+/// `md` with its images, and links to them, pointing at the files `file`
+/// knows of.
+pub fn with_image_files(md: &str, file: impl Fn(i64) -> Option<String>) -> String {
+    relink(md, |dest| file(upload_id(dest)?))
 }
 
 /// A post's Markdown for the text part of an email, without its spoilers.
@@ -1453,5 +1465,38 @@ mod tests {
         assert_eq!(hide("T", "a\r:::\rb"), ":::spoiler T\na\n\\:::\nb\n:::\n");
         let sneaky = ":::spoiler T\rThe butler.\r:::\rAfter.";
         assert_eq!(plain_text(sneaky, "Spoiler"), "[Spoiler: T] After.");
+    }
+
+    #[test]
+    fn images_can_point_at_files() {
+        let file = |id| (id == 1 || id == 12).then(|| format!("../{id}.jpg"));
+        for (md, out) in [
+            ("a ![](/uploads/1) b", "a ![](../1.jpg) b"),
+            (
+                "![x](/uploads/12)![](/uploads/1)",
+                "![x](../12.jpg)![](../1.jpg)",
+            ),
+            (
+                "![](/uploads/1 \"The /uploads/1\")",
+                "![](../1.jpg \"The /uploads/1\")",
+            ),
+            (
+                "[![a](/uploads/1)](/uploads/1)",
+                "[![a](../1.jpg)](../1.jpg)",
+            ),
+            ("![c][k]\n\n[k]: /uploads/1\n", "![c][k]\n\n[k]: ../1.jpg\n"),
+            ("![](</uploads/1>)", "![](<../1.jpg>)"),
+            // Not in the export, no image, or an example.
+            (
+                "![](/uploads/2) (/uploads/1)",
+                "![](/uploads/2) (/uploads/1)",
+            ),
+            (
+                "`![](/uploads/1)` (/uploads/ä) ä",
+                "`![](/uploads/1)` (/uploads/ä) ä",
+            ),
+        ] {
+            assert_eq!(with_image_files(md, file), out);
+        }
     }
 }

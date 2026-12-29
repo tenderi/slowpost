@@ -5,7 +5,7 @@ use super::members::Member;
 use super::uploads;
 use super::{App, AppError, Result, forbidden};
 use crate::db::parse_ts;
-use crate::domain::text;
+use crate::domain::{markdown, text};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -93,31 +93,6 @@ impl Drop for Zip {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-/// The text with its images pointing at their files in the export. One pass,
-/// however many images there are.
-fn link_images(body: &str, names: &BTreeMap<i64, String>) -> String {
-    const LINK: &str = "(/uploads/";
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body;
-    while let Some(at) = rest.find(LINK) {
-        let after = &rest[at + LINK.len()..];
-        let id = after.split_once(')').map(|(id, _)| id);
-        let name = id.and_then(|id| names.get(&id.parse().ok()?));
-        out.push_str(&rest[..at]);
-        match (id, name) {
-            (Some(id), Some(name)) => {
-                out.push_str(&format!("(../../{name})"));
-                rest = &after[id.len() + 1..];
-            }
-            _ => {
-                out.push_str(LINK);
-                rest = after;
-            }
-        }
-    }
-    out + rest
 }
 
 pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
@@ -211,7 +186,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
                 "waiting" => " (waiting for delivery)",
                 _ => "",
             };
-            let body = link_images(&r.body_md, &image_names);
+            let body = markdown::with_image_files(&r.body_md, |id| {
+                image_names.get(&id).map(|name| format!("../../{name}"))
+            });
             md.push_str(&format!(
                 "---\n\n**{}**, {when}{state} <a id=\"p{}\"></a>\n\n{}\n\n",
                 r.author,
@@ -237,7 +214,7 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
             m.display_name, s.instance_name
         ),
         Scope::Everything => format!(
-            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.fi.md, about.en.md\n",
+            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.fi.md, about.en.md\n\nPosts are just as their writers typed them. So a program that shows Markdown may fetch a picture from another site, which the forum never does, and a post can contain lines that look like the beginning of another post.\n",
             s.instance_name
         ),
     };
@@ -269,7 +246,13 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
         Scope::Everything => {
             let mut csv = String::from("id,display_name,email,role,status,invited_by,joined\n");
             for m in super::members::list(app).await? {
-                let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                // A spreadsheet runs a value that begins like a formula,
+                // unless there is an apostrophe before it.
+                let q = |s: &str| {
+                    let formula = s.starts_with(['=', '+', '-', '@']);
+                    let mark = if formula { "'" } else { "" };
+                    format!("\"{mark}{}\"", s.replace('"', "\"\""))
+                };
                 csv.push_str(&format!(
                     "{},{},{},{},{},{},{}\n",
                     m.id,
@@ -333,30 +316,4 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
     .await
     .map_err(|e| AppError::Other(e.into()))?
     .map_err(AppError::Other)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn images_point_into_the_export() {
-        let names = BTreeMap::from([(1, "images/1.jpg".into()), (12, "images/12.png".into())]);
-        for (md, out) in [
-            ("a ![](/uploads/1) b", "a ![](../../images/1.jpg) b"),
-            (
-                "![x](/uploads/12)![](/uploads/1)",
-                "![x](../../images/12.png)![](../../images/1.jpg)",
-            ),
-            // Not in the export, or no image at all.
-            ("![](/uploads/2) (/uploads/", "![](/uploads/2) (/uploads/"),
-            (
-                "(/uploads/1 (/uploads/1)",
-                "(/uploads/1 (../../images/1.jpg)",
-            ),
-            ("(/uploads/ä) ä", "(/uploads/ä) ä"),
-        ] {
-            assert_eq!(link_images(md, &names), out);
-        }
-    }
 }

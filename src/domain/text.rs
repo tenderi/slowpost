@@ -23,14 +23,45 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-/// Collapses runs of whitespace in a one-line field.
+/// Characters nobody can see, which can make two names look the same or turn
+/// the text after them around. The joiners stay: emoji and some scripts need
+/// them.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{AD}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{FEFF}'
+        )
+        || matches!(
+            c,
+            '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+        )
+        || matches!(c, '\u{2060}'..='\u{2069}')
+}
+
+/// Collapses runs of whitespace in a one-line field, and drops what can't be
+/// seen.
 pub fn one_line(s: &str) -> String {
-    composed(&s.split_whitespace().collect::<Vec<_>>().join(" "))
+    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let seen = words.replace(unseen, "");
+    composed(&seen.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether there is anything to see: a joiner or an empty Braille cell alone
+/// isn't.
+fn visible(s: &str) -> bool {
+    let empty = |c| {
+        matches!(
+            c,
+            '\u{200C}' | '\u{200D}' | '\u{2800}' | '\u{FE00}'..='\u{FE0F}'
+        )
+    };
+    !s.chars().all(|c| c.is_whitespace() || empty(c))
 }
 
 pub fn display_name(s: &str) -> Result<String, String> {
     let s = one_line(s);
-    if s.is_empty() {
+    if !visible(&s) {
         return Err("Choose a display name.".into());
     }
     if chars(&s) > MAX_NAME {
@@ -41,7 +72,7 @@ pub fn display_name(s: &str) -> Result<String, String> {
 
 pub fn title(s: &str) -> Result<String, String> {
     let s = one_line(s);
-    if s.is_empty() {
+    if !visible(&s) {
         return Err("The thread needs a title.".into());
     }
     if chars(&s) > MAX_TITLE {
@@ -92,14 +123,18 @@ pub fn body(s: &str, sending: bool) -> Result<String, String> {
     Ok(s)
 }
 
-/// Lower-cased, trimmed, and shaped like an address. Delivery is the real test.
+/// Lower-cased, trimmed, and shaped like an address. Delivery is the real
+/// test, so it must be one that mail is sent to just as it's written: not
+/// `x<anna@example.org>`, which goes to Anna.
 pub fn email(s: &str) -> Result<String, String> {
     let s = s.trim().to_lowercase();
     let ok = s.len() <= 254
         && !s.contains(char::is_whitespace)
         && s.split_once('@').is_some_and(|(l, d)| {
             !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')
-        });
+        })
+        && s.parse::<lettre::message::Mailbox>()
+            .is_ok_and(|m| m.name.is_none() && AsRef::<str>::as_ref(&m.email) == s);
     if ok {
         Ok(s)
     } else {
@@ -223,5 +258,47 @@ mod tests {
         assert_eq!(initials("anna maria virtanen"), "AV");
         assert_eq!(initials("Ö"), "Ö");
         assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn names_can_be_seen() {
+        for name in [
+            "\u{200b}",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{1}",
+            "\u{202e} \u{200d}",
+        ] {
+            assert!(display_name(name).is_err(), "{name:?}");
+            assert!(title(name).is_err(), "{name:?}");
+        }
+        for (typed, kept) in [
+            ("\u{202e}nimdA", "nimdA"),
+            ("Admin\u{200b}", "Admin"),
+            ("An\u{ad}na \u{200b} V", "Anna V"),
+            // These are written with joiners and selectors.
+            ("👩\u{200d}🚀 Anna ❤\u{fe0f}", "👩\u{200d}🚀 Anna ❤\u{fe0f}"),
+            ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+        ] {
+            assert_eq!(display_name(typed).unwrap(), kept);
+        }
+    }
+
+    #[test]
+    fn an_address_is_mailed_as_written() {
+        for a in [
+            "x<anna@example.org>",
+            "<anna@example.org>",
+            "anna,b@example.org",
+        ] {
+            assert!(email(a).is_err(), "{a}");
+        }
+        for a in [
+            "anna@example.org",
+            "anna.b+forum@mail.example.org",
+            "o'brien_1@example.org",
+        ] {
+            assert_eq!(email(a).unwrap(), a);
+        }
     }
 }

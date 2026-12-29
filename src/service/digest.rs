@@ -119,12 +119,20 @@ async fn render(
                 read: tr(l, "Read it on the forum"),
                 url: &url,
             };
-            text.push_str(&format!(
-                "{} · {}\n\n{}\n\n----\n\n",
-                r.author,
-                when,
-                markdown::mail_text(&r.body_md, base, spoiler)
-            ));
+            // Set in, so that no line of a post can pass for the beginning
+            // of the next one.
+            let body = markdown::mail_text(&r.body_md, base, spoiler);
+            let body: String = body
+                .lines()
+                .map(|l| {
+                    if l.is_empty() {
+                        "\n".into()
+                    } else {
+                        format!("  {l}\n")
+                    }
+                })
+                .collect();
+            text.push_str(&format!("{} · {}\n\n{body}\n----\n\n", r.author, when));
             html.push_str(&format!(
                 "<div style=\"border-top:1px solid #ddd;padding:10px 0\"><p style=\"margin:0 0 6px;font-size:14px\"><b>{}</b> <span style=\"color:#666\">· {}</span></p>{}</div>",
                 esc(&r.author),

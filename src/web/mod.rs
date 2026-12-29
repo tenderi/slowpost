@@ -20,6 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Pa
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
+use futures::FutureExt;
 use maud::html;
 use std::collections::HashMap;
 
@@ -70,7 +71,7 @@ pub fn router(app: App) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(arrive_in_time))
         .layer(middleware::from_fn(own_messages))
-        .layer(middleware::from_fn(to_the_end))
+        .layer(middleware::from_fn_with_state(app.clone(), to_the_end))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -302,7 +303,10 @@ async fn language(
     let chosen =
         cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
     let lang = mine.or(chosen).unwrap_or(forum);
-    let page = crate::i18n::scope(lang, forum, next.run(req));
+    // A panic is caught here, where its page gets the language and the theme.
+    let work = std::panic::AssertUnwindSafe(next.run(req)).catch_unwind();
+    let page = async { work.await.unwrap_or_else(|_| crashed()) };
+    let page = crate::i18n::scope(lang, forum, page);
     let mut res = layout::page_scope(theme, behind.map(|m| m.display_name), page).await;
     if let Some(cookie) = moved.and_then(|c| HeaderValue::from_str(&c).ok())
         && !res.headers().contains_key(header::SET_COOKIE)
@@ -420,14 +424,26 @@ async fn own_messages(mut req: Request, next: Next) -> Response {
 /// Runs a request that may change something on a task of its own, so that it
 /// is finished even if its sender goes away. The server drops a page's work
 /// with its connection, which would leave a post without its images, or
-/// images without a post.
-async fn to_the_end(req: Request, next: Next) -> Response {
+/// images without a post. A stop waits for it (see `main.rs`).
+async fn to_the_end(
+    axum::extract::State(app): axum::extract::State<App>,
+    req: Request,
+    next: Next,
+) -> Response {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return next.run(req).await;
     }
-    tokio::spawn(next.run(req)).await.unwrap_or_else(|e| {
-        WebError(AppError::Other(anyhow::anyhow!("a request crashed: {e}"))).into_response()
-    })
+    let busy = app.changes.enter();
+    let work = async move {
+        let _busy = busy;
+        next.run(req).await
+    };
+    tokio::spawn(work).await.unwrap_or_else(|_| crashed())
+}
+
+/// The page after a panic, whose message is in the log already.
+fn crashed() -> Response {
+    WebError(AppError::Other(anyhow::anyhow!("a request crashed"))).into_response()
 }
 
 /// Refuses state-changing requests that a browser marks as coming from

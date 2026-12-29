@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
-/// Emails on their way. When the program is told to stop it begins no more
-/// of them, and waits a moment for these.
+/// Emails on their way, or requests. When the program is told to stop it
+/// begins no more emails, and waits a moment for these.
 #[derive(Clone, Default)]
 pub struct Outbox {
     busy: Arc<watch::Sender<usize>>,

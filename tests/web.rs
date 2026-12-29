@@ -6446,7 +6446,6 @@ async fn a_second_click_on_a_post_with_an_older_title() {
     assert_eq!(r.status, StatusCode::SEE_OTHER);
 }
 
-
 /// The files under the uploads folder, and those the database knows of.
 async fn image_files(h: &H) -> (Vec<String>, Vec<String>) {
     let dir = h.app.cfg.uploads_dir();
@@ -6597,4 +6596,84 @@ async fn two_pictures_at_once_leave_one() {
         .await
         .unwrap();
     assert_eq!(Some(left[0]), me.avatar_upload_id);
+}
+
+#[tokio::test]
+async fn an_image_for_a_draft_that_is_gone_says_so_on_a_page_that_isnt() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let c = sign_in(&h, &admin).await;
+    let write = async |title: &str, body: &str, now: bool| {
+        posts::new_thread(&h.app, &admin, board.id, title, body, now, h.now())
+            .await
+            .unwrap()
+    };
+    let (thread, _) = write("Lake", "first", true).await;
+    let (_, own) = write("Sea", "", false).await;
+    let image = jpeg(60, 40);
+    for (path, title) in [
+        (format!("/p/{}/edit", own.id), Some("Sea")),
+        (format!("/t/{}/reply", thread.id), None),
+        (format!("/b/{}/new", board.slug), Some("River")),
+    ] {
+        // The draft is discarded while its image waits to be worked on.
+        let hold = h.app.image_permits.clone().acquire_owned().await.unwrap();
+        let mut fields = vec![("body", "Look"), ("action", "upload")];
+        fields.extend(title.map(|t| ("title", t)));
+        let discard = async {
+            let draft: i64 = loop {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let saved = "SELECT id FROM posts WHERE status = 'draft' AND body_md = 'Look'";
+                let id = sqlx::query_scalar(saved).fetch_optional(&h.app.db).await;
+                if let Some(id) = id.unwrap() {
+                    break id;
+                }
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // Its sender may have left; a stop waits for it all the same.
+            let empty = h.app.changes.empty();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), empty)
+                    .await
+                    .is_err()
+            );
+            posts::discard_draft(&h.app, &admin, draft).await.unwrap();
+            drop(hold);
+        };
+        let (r, ()) = tokio::join!(
+            send(&h, multipart(&path, &c, &fields, Some(&image))),
+            discard
+        );
+        h.app.changes.empty().await;
+        let page = send(&h, get(r.location(), Some(&c))).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(page.body.contains("That post was deleted."), "{path}");
+        assert!(!page.body.contains("Your draft is saved"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_crash_gives_a_page_in_the_readers_language() {
+    let h = h_instant().await;
+    let mut s = slowpost::service::settings::load(&h.app).await.unwrap();
+    s.language = slowpost::i18n::Lang::Fi;
+    slowpost::service::settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "x", true, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    // A time that can't be read is a bug, and so is a panic.
+    sqlx::query("UPDATE posts SET delivered_at = 'broken' WHERE id = ?")
+        .bind(p.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let edit = format!("/p/{}/edit", p.id);
+    let fields = [("title", "Lake"), ("body", "new"), ("action", "save")];
+    let r = send(&h, multipart(&edit, &c, &fields, None)).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
 }

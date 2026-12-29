@@ -560,6 +560,44 @@ async fn the_only_active_admin_can_demote_a_suspended_one() {
     assert!(matches!(me, Err(AppError::Invalid(_))));
 }
 
+/// The member who sent an image can leave before it has been worked on. The
+/// work goes on, so the next image must still wait for its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_image_keeps_its_turn() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let mut image = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut image)
+        .encode_image(&image::RgbImage::new(6000, 4000))
+        .unwrap();
+    let (app, now) = (h.app.clone(), h.now());
+    let upload = tokio::spawn(async move {
+        uploads::store(&app, &admin, None, image, uploads::Kind::Avatar, now).await
+    });
+    let permits = &h.app.image_permits;
+    while permits.available_permits() == 1 {
+        tokio::task::yield_now().await;
+    }
+    // Let the work begin, then hang up in the middle of it.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    upload.abort();
+    assert!(upload.await.unwrap_err().is_cancelled());
+    assert_eq!(permits.available_permits(), 0);
+    let _next = permits.acquire().await.unwrap();
+}
+
+/// Anyone may ask for a challenge, and each request clears the old ones.
+#[tokio::test]
+async fn clearing_old_challenges_does_not_read_them_all() {
+    let h = h().await;
+    let plan: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("EXPLAIN QUERY PLAN DELETE FROM webauthn_challenges WHERE expires_at < 'x'")
+            .fetch_all(&h.app.db)
+            .await
+            .unwrap();
+    assert!(plan[0].3.starts_with("SEARCH"), "{}", plan[0].3);
+}
+
 #[tokio::test]
 async fn confirmation_emails_are_limited() {
     let h = h().await;
@@ -821,6 +859,13 @@ async fn unused_images_are_pruned_and_exports_hold_posts_and_images() {
     std::io::Read::read_to_string(&mut z.by_name(&md_name).unwrap(), &mut md).unwrap();
     assert!(md.contains("# Photos"));
     assert!(md.contains(&format!("(../../images/{}.jpg)", keep.id)));
+
+    // The file goes when nobody needs it, also if the member left before
+    // the export was ready.
+    let left = || std::fs::read_dir(export::dir(&h.app)).unwrap().count();
+    assert_eq!(left(), 1);
+    std::mem::drop(path);
+    assert_eq!(left(), 0);
 
     let anna = h.join(Some(&admin), "Anna", "member").await;
     assert!(

@@ -73,7 +73,54 @@ fn ext(mime: &str) -> &'static str {
 
 /// Builds the zip in the data directory and returns its path. The caller
 /// sends it and removes it.
-pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> {
+/// Where exports are made. Nothing in it is worth keeping after a restart.
+pub fn dir(app: &App) -> PathBuf {
+    app.cfg.data_dir.join("tmp")
+}
+
+/// A finished export. Its file goes with it, also when the member closed the
+/// tab before it was ready and nobody is left to take it.
+#[derive(Debug)]
+pub struct Zip(PathBuf);
+
+impl AsRef<std::path::Path> for Zip {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Zip {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The text with its images pointing at their files in the export. One pass,
+/// however many images there are.
+fn link_images(body: &str, names: &BTreeMap<i64, String>) -> String {
+    const LINK: &str = "(/uploads/";
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find(LINK) {
+        let after = &rest[at + LINK.len()..];
+        let id = after.split_once(')').map(|(id, _)| id);
+        let name = id.and_then(|id| names.get(&id.parse().ok()?));
+        out.push_str(&rest[..at]);
+        match (id, name) {
+            (Some(id), Some(name)) => {
+                out.push_str(&format!("(../../{name})"));
+                rest = &after[id.len() + 1..];
+            }
+            _ => {
+                out.push_str(LINK);
+                rest = after;
+            }
+        }
+    }
+    out + rest
+}
+
+pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
     if matches!(scope, Scope::Everything) && !me.is_admin() {
         return forbidden("Only admins can export the whole forum.");
     }
@@ -164,10 +211,7 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
                 "waiting" => " (waiting for delivery)",
                 _ => "",
             };
-            let mut body = r.body_md.clone();
-            for (id, name) in &image_names {
-                body = body.replace(&format!("(/uploads/{id})"), &format!("(../../{name})"));
-            }
+            let body = link_images(&r.body_md, &image_names);
             md.push_str(&format!(
                 "---\n\n**{}**, {when}{state} <a id=\"p{}\"></a>\n\n{}\n\n",
                 r.author,
@@ -243,10 +287,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
         }
     }
 
-    let dir = app.cfg.data_dir.join("tmp");
+    let dir = dir(app);
     let name = format!("export-{}.zip", &super::random_token()[..16]);
-    let path = dir.join(name);
-    let out = path.clone();
+    let zip = Zip(dir.join(name));
     let stamp = {
         use chrono::{Datelike, Timelike};
         let l = app.now().with_timezone(&tz);
@@ -260,9 +303,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
         )
         .unwrap_or_default()
     };
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Zip> {
         std::fs::create_dir_all(&dir)?;
-        let f = std::fs::File::create(&out)?;
+        let f = std::fs::File::create(&zip)?;
         let mut z = zip::ZipWriter::new(std::io::BufWriter::new(f));
         let text_opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
@@ -285,10 +328,35 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             }
         }
         z.finish()?.flush()?;
-        Ok(())
+        Ok(zip)
     })
     .await
     .map_err(|e| AppError::Other(e.into()))?
-    .map_err(AppError::Other)?;
-    Ok(path)
+    .map_err(AppError::Other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_point_into_the_export() {
+        let names = BTreeMap::from([(1, "images/1.jpg".into()), (12, "images/12.png".into())]);
+        for (md, out) in [
+            ("a ![](/uploads/1) b", "a ![](../../images/1.jpg) b"),
+            (
+                "![x](/uploads/12)![](/uploads/1)",
+                "![x](../../images/12.png)![](../../images/1.jpg)",
+            ),
+            // Not in the export, or no image at all.
+            ("![](/uploads/2) (/uploads/", "![](/uploads/2) (/uploads/"),
+            (
+                "(/uploads/1 (/uploads/1)",
+                "(/uploads/1 (../../images/1.jpg)",
+            ),
+            ("(/uploads/ä) ä", "(/uploads/ä) ä"),
+        ] {
+            assert_eq!(link_images(md, &names), out);
+        }
+    }
 }

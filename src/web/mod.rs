@@ -60,12 +60,48 @@ pub fn router(app: App) -> Router {
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(FORM_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
+        .layer(middleware::from_fn(arrive_in_time))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(
             app.clone(),
             security_headers,
         ))
         .with_state(app)
+}
+
+/// How long a request's body may take to arrive: this, and a second more for
+/// every `SLOWEST_LINE` bytes that have. Nor may it pause for longer.
+const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bytes a second. A large photo gets through on a poor connection.
+const SLOWEST_LINE: u64 = 20_000;
+
+/// Ends requests whose body stops arriving, so that none holds its connection
+/// for good.
+async fn arrive_in_time(req: Request, next: Next) -> Response {
+    use futures::StreamExt;
+    use tokio::time::{Duration, Instant, timeout_at};
+    if axum::body::HttpBody::is_end_stream(req.body()) {
+        return next.run(req).await;
+    }
+    let begun = Instant::now();
+    let (parts, body) = req.into_parts();
+    let state = Some((body.into_data_stream(), 0u64));
+    let body = futures::stream::unfold(state, move |state| async move {
+        let (mut body, got) = state?;
+        let whole = begun + BODY_WAIT + Duration::from_secs(got / SLOWEST_LINE);
+        let until = whole.min(Instant::now() + BODY_WAIT);
+        match timeout_at(until, body.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let got = got + chunk.len() as u64;
+                Some((Ok(chunk), Some((body, got))))
+            }
+            Ok(Some(Err(e))) => Some((Err(e), None)),
+            Ok(None) => None,
+            Err(_) => Some((Err(axum::Error::new("it took too long to arrive")), None)),
+        }
+    });
+    let body = axum::body::Body::from_stream(body);
+    next.run(Request::from_parts(parts, body)).await
 }
 
 // ---------------------------------------------------------------- auth
@@ -696,6 +732,61 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sends `chunks` of a body, each after the given pause, through the time
+    /// limit; the clock jumps ahead by itself. How much arrived, and whether
+    /// it was all.
+    async fn arrive(chunks: u64, bytes: usize, pause: u64) -> (usize, bool) {
+        use tower::ServiceExt;
+        let body = futures::stream::unfold(0, move |n| async move {
+            if n == chunks {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            Some((Ok::<_, std::io::Error>(vec![b'x'; bytes]), n + 1))
+        });
+        let count = |body: axum::body::Body| async move {
+            use futures::StreamExt;
+            let mut body = body.into_data_stream();
+            let mut got = 0;
+            while let Some(chunk) = body.next().await {
+                match chunk {
+                    Ok(c) => got += c.len(),
+                    Err(_) => return format!("{got} cut"),
+                }
+            }
+            format!("{got} whole")
+        };
+        let app = Router::new()
+            .route("/", axum::routing::post(count))
+            .layer(DefaultBodyLimit::disable())
+            .layer(middleware::from_fn(arrive_in_time));
+        let req = Request::post("/")
+            .body(axum::body::Body::from_stream(body))
+            .unwrap();
+        let answer = app.oneshot(req).await.unwrap().into_body();
+        let answer = axum::body::to_bytes(answer, 100).await.unwrap();
+        let answer = String::from_utf8(answer.to_vec()).unwrap();
+        let (got, how) = answer.split_once(' ').unwrap();
+        (got.parse().unwrap(), how == "whole")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_stops_arriving_is_given_up_on() {
+        // Never a byte, then a few at a time for as long as it's let.
+        let begun = tokio::time::Instant::now();
+        assert_eq!(arrive(1, 10, 100_000).await, (0, false));
+        assert_eq!(begun.elapsed().as_secs(), 30);
+        let (got, whole) = arrive(100_000, 10, 5).await;
+        assert!(!whole && got < 100, "{got}");
+        // An ordinary form, and a large photo on a slow line: 20 MB at
+        // 25 KB a second takes over 13 minutes.
+        assert_eq!(arrive(2, 100, 1).await, (200, true));
+        assert_eq!(arrive(200, 100_000, 4).await, (20_000_000, true));
+        // Much has arrived, but then it pauses.
+        assert_eq!(arrive(2, 5_000_000, 29).await, (10_000_000, true));
+        assert_eq!(arrive(2, 5_000_000, 31).await, (0, false));
+    }
 
     #[test]
     fn cookies_and_queries() {

@@ -2173,7 +2173,9 @@ async fn deliver_now(
 
 async fn preview(Viewer(_me): Viewer, mp: Multipart) -> WebResult {
     let f = MultiForm::read(mp).await?;
-    let html = layout::render_body(f.get("body"));
+    // What no post may hold isn't worth drawing either.
+    let body = crate::domain::text::body(f.get("body"), false).map_err(AppError::Invalid)?;
+    let html = layout::render_body(&body);
     Ok((
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         html.into_string(),

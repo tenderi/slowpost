@@ -63,6 +63,9 @@ impl Mailer for FakeMailer {
     }
 }
 
+/// How long sending one email may take.
+const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct SmtpMailer {
     transport: lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
     from: lettre::message::Mailbox,
@@ -125,7 +128,11 @@ impl Mailer for SmtpMailer {
             )?,
             None => b.header(ContentType::TEXT_PLAIN).body(e.text)?,
         };
-        self.transport.send(msg).await?;
+        // The transport's own limit covers only the connecting. A server that
+        // goes quiet later would hold up the scheduler for good.
+        tokio::time::timeout(SEND_WAIT, self.transport.send(msg))
+            .await
+            .context("the mail server stopped answering")??;
         Ok(())
     }
 }
@@ -163,6 +170,32 @@ impl lettre::message::header::Header for ListUnsubscribePost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes the connection and then says nothing. The clock
+    /// jumps ahead whenever everyone is waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_mail_server_is_given_up_on() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = cfg(Security::None);
+        c.smtp_host = "127.0.0.1".into();
+        c.smtp_port = server.local_addr().unwrap().port();
+        let mailer = SmtpMailer::new(&c).unwrap();
+        let quiet = async {
+            let _held = server.accept().await;
+            std::future::pending::<()>().await
+        };
+        let sent = mailer.send(Email {
+            to: "anna@example.org".into(),
+            subject: "Hi".into(),
+            text: "Hi".into(),
+            ..Default::default()
+        });
+        tokio::select! {
+            r = sent => assert!(r.is_err()),
+            () = quiet => unreachable!(),
+            () = tokio::time::sleep(2 * SEND_WAIT) => panic!("still waiting"),
+        }
+    }
 
     fn cfg(security: Security) -> MailConfig {
         MailConfig {

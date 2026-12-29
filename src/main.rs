@@ -30,32 +30,30 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut config = std::env::var("SLOWPOST_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| "config.toml".into());
-    if let Some(i) = args.iter().position(|a| a == "--config") {
-        let path = args.get(i + 1).context("--config needs a file")?.clone();
-        config = PathBuf::from(path);
-        args.drain(i..=i + 1);
-    }
-    let cmd = args.first().map(String::as_str).unwrap_or("serve");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (config, cmd) = parse_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}\n\n{USAGE}");
+        std::process::exit(2);
+    });
+    let config = config
+        .or_else(|| std::env::var_os("SLOWPOST_CONFIG").map(PathBuf::from))
+        .unwrap_or_else(|| "config.toml".into());
     match cmd {
-        "--version" | "version" => {
+        Command::Version => {
             println!("slowpost {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        "help" | "--help" | "-h" => {
+        Command::Help => {
             println!("{USAGE}");
             Ok(())
         }
-        "serve" => serve(&config).await,
-        "migrate" => {
+        Command::Serve => serve(&config).await,
+        Command::Migrate => {
             let (_, app) = open(&config).await?;
             println!("database at {} is up to date", app.cfg.db_path().display());
             Ok(())
         }
-        "check-config" => {
+        Command::CheckConfig => {
             let cfg = Config::load(&config)?;
             println!("base_url  {}", cfg.base_url);
             println!("listen    {}", cfg.listen);
@@ -68,14 +66,19 @@ async fn main() -> anyhow::Result<()> {
                 ),
                 None => println!("mail      none: emails are written to the log"),
             }
+            // As `serve` would, so that a mistake in it shows here.
+            cfg.mail.as_ref().map(SmtpMailer::new).transpose()?;
+            match cfg.mail.as_ref().and_then(|m| m.incoming.as_ref()) {
+                Some(i) => println!(
+                    "replies   to {}, read from {}:{}",
+                    i.address, i.imap_host, i.imap_port
+                ),
+                None => println!("replies   by email are off"),
+            }
             Ok(())
         }
-        "invite" => {
-            let role = if args.iter().any(|a| a == "--admin") {
-                "admin"
-            } else {
-                "member"
-            };
+        Command::Invite { admin } => {
+            let role = if admin { "admin" } else { "member" };
             let (_, app) = open(&config).await?;
             let (inv, raw) = auth::create_invite(&app, None, role, app.now()).await?;
             println!("{}", auth::invite_url(&app, &raw));
@@ -85,12 +88,11 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        "test-email" => {
-            let to = args.get(1).context("test-email needs an address")?;
+        Command::TestEmail(to) => {
             let (_, app) = open(&config).await?;
             let s = settings::load(&app).await?;
             app.send_mail(Email {
-                to: to.clone(),
+                to,
                 subject: format!("Test message from {}", s.instance_name),
                 text: format!(
                     "If you can read this, {} can send email.\n",
@@ -102,11 +104,56 @@ async fn main() -> anyhow::Result<()> {
             println!("sent (or logged, without a [mail] section)");
             Ok(())
         }
-        _ => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
-        }
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Serve,
+    Invite { admin: bool },
+    TestEmail(String),
+    CheckConfig,
+    Migrate,
+    Version,
+    Help,
+}
+
+/// The config file, if one is named, and the command. Anything unknown is an
+/// error: a mistyped `--admin` must not make another kind of invite.
+fn parse_args(args: &[String]) -> Result<(Option<PathBuf>, Command), String> {
+    let mut config = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let path = match arg {
+            "--config" => args.next().unwrap_or(""),
+            "--help" | "-h" => return Ok((None, Command::Help)),
+            _ => match arg.strip_prefix("--config=") {
+                Some(path) => path,
+                None => {
+                    rest.push(arg);
+                    continue;
+                }
+            },
+        };
+        if path.is_empty() {
+            return Err("--config needs a file".into());
+        }
+        config = Some(PathBuf::from(path));
+    }
+    let cmd = match rest[..] {
+        [] | ["serve"] => Command::Serve,
+        ["invite"] => Command::Invite { admin: false },
+        ["invite", "--admin"] => Command::Invite { admin: true },
+        ["test-email", to] if to.contains('@') => Command::TestEmail(to.into()),
+        ["test-email"] => return Err("test-email needs an address".into()),
+        ["check-config"] => Command::CheckConfig,
+        ["migrate"] => Command::Migrate,
+        ["--version" | "version"] => Command::Version,
+        ["help"] => Command::Help,
+        _ => return Err(format!("not a command: slowpost {}", rest.join(" "))),
+    };
+    Ok((config, cmd))
 }
 
 async fn open(config: &std::path::Path) -> anyhow::Result<(Config, App)> {
@@ -201,4 +248,70 @@ where
         () = too_late => tracing::warn!("stopped with requests still on their way"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<(Option<PathBuf>, Command), String> {
+        parse_args(
+            &line
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn commands() {
+        let admin = Command::Invite { admin: true };
+        for (line, want) in [
+            ("", Command::Serve),
+            ("serve", Command::Serve),
+            ("invite", Command::Invite { admin: false }),
+            ("invite --admin", admin),
+            (
+                "test-email a@example.org",
+                Command::TestEmail("a@example.org".into()),
+            ),
+            ("check-config", Command::CheckConfig),
+            ("migrate", Command::Migrate),
+            ("--version", Command::Version),
+            ("invite --help", Command::Help),
+            ("-h", Command::Help),
+        ] {
+            assert_eq!(parse(line), Ok((None, want)), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_config_file_can_be_named_both_ways() {
+        for line in [
+            "--config x.toml serve",
+            "serve --config x.toml",
+            "--config=x.toml",
+        ] {
+            let want = (Some("x.toml".into()), Command::Serve);
+            assert_eq!(parse(line), Ok(want), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_mistake_is_refused() {
+        for line in [
+            "invite --admim",
+            "invite admin",
+            "serve --port 80",
+            "test-email",
+            "test-email anna",
+            "--config",
+            "--config= serve",
+            "--confg x.toml",
+            "migrate now",
+            "invites",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
 }

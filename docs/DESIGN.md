@@ -246,9 +246,9 @@ The reference deployment is the smallest UpCloud Starter server (1 core, 1 GB RA
 | Uploads directory | restic, encrypted and deduplicated | Nightly | 7 daily, 4 weekly, 6 monthly |
 | Config file | restic, with the uploads | Nightly | Same as uploads |
 
-- A dedicated IAM user that can only write to the one bucket
-- Bucket versioning on, so a compromised server cannot wipe the backups
-- An S3 lifecycle rule to expire old versions, so costs stay at cents per month
+- A dedicated IAM user that reaches only the one bucket. It has to be able to delete there: both tools remove what they no longer need
+- Bucket versioning on, so what a compromised server deletes can be brought back
+- An S3 lifecycle rule to expire old versions after 90 days, so costs stay at cents per month. A break-in has to be noticed within that time, and not from Admin → Health, which believes the server
 - The repo ships `litestream.yml`, a restic systemd timer, and a `restore.sh` that rebuilds an instance on a fresh server
 - The keys to the backups, and `config.toml` with the mail settings, are kept off the server in AWS Secrets Manager (`deploy/secrets.sh`)
 - Test the restore on a fresh server before inviting anyone, and again a couple of times a year

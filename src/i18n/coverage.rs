@@ -28,8 +28,8 @@ const MARKERS: &[&str] = &[
     "map_err(|_| format!(\"",
 ];
 
-/// Files whose errors go to the log, not to people.
-const FOR_THE_LOG: &[&str] = &["domain/webauthn.rs"];
+/// Files whose errors go to the log or the terminal, not to a page.
+const FOR_THE_LOG: &[&str] = &["domain/webauthn.rs", "src/main.rs"];
 
 /// Literals that sit behind a marker but are not text for people.
 const NOT_TEXT: &[&str] = &[

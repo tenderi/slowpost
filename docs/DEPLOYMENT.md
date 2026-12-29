@@ -96,7 +96,7 @@ username = "forum@example.org"
 password = "..."        # or SLOWPOST_IMAP_PASSWORD in /etc/slowpost/env
 ```
 
-The forum checks the mailbox every minute over TLS, posts what members sent (only from their own address), answers each with a short confirmation, and deletes handled messages. Give it a mailbox of its own: everything in it is read. `slowpost check-config` shows whether replies are on.
+The forum checks the mailbox every minute over TLS, posts what members sent (only from their own address), answers each with a short confirmation, and deletes handled messages. Give it a mailbox of its own: everything in it is read. `slowpost check-config` shows whether replies are on, and where they go.
 
 ## 3. HTTPS with Caddy
 
@@ -148,8 +148,8 @@ Two tools, both from Debian/Ubuntu packages or their release pages:
 In the AWS console (or with the CLI), region `eu-north-1` (Stockholm):
 
 1. Create a bucket, e.g. `slowpost-backups-yourname`. Block all public access (the default).
-2. Turn on **versioning**. A compromised server can then only add new versions, never destroy old ones.
-3. Add the lifecycle rule from `deploy/s3-lifecycle.json`, which expires old versions after 30 days so costs stay at cents a month:
+2. Turn on **versioning**. The server's key has to be able to delete, because both tools remove what they no longer need. With versioning, whatever it deletes or overwrites stays as an old version that it can't touch.
+3. Add the lifecycle rule from `deploy/s3-lifecycle.json`, which expires old versions after 90 days so costs stay at cents a month. That is also how long you have to notice if someone takes over the server and deletes the backups:
    `aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://deploy/s3-lifecycle.json`
 4. Create an IAM user for the server with the policy in `deploy/iam-policy.json` (replace `YOUR-BUCKET`). It can read and write objects but can't delete old versions or change the bucket. Make an access key for it.
 
@@ -203,6 +203,25 @@ aws login --remote                      # your own AWS sign-in, not the server's
 It saves `litestream.yml`, `/etc/default/litestream`, `restic.env`, `restic.password`, `config.toml` and, if you keep mail passwords or the bounce secret there, `/etc/slowpost/env` as one secret (about $0.40 a month), creating it the first time, and prints only the names. Run it again whenever one of them changes, after adding the `[mail]` section, for example. The AWS variables have to be unset because they override the login: with the backup key in charge, Secrets Manager refuses. The server's own backup key is deliberately not allowed to read or write secrets; the `aws login` session runs out on its own. To do the same with a narrower user than your own, give it `secretsmanager:CreateSecret`, `DescribeSecret`, `PutSecretValue` and `GetSecretValue` on `arn:aws:secretsmanager:eu-north-1:ACCOUNT:secret:slowpost/*`.
 
 A password manager works too, if you'd rather: copy the same files there by hand.
+
+### If the backups are deleted
+
+Someone who takes over the server can delete the backups, and can make the health page below say that all is well. So look at the bucket from another computer now and then, with your own login: `aws s3 ls s3://BUCKET --recursive | sort | tail -3` shows the newest files.
+
+What was deleted can be brought back for 90 days, with your own login and not the server's key:
+
+1. Deactivate the server's access key in IAM, so that nothing more is deleted.
+2. A deleted file is only hidden by a *delete marker*. Remove the markers made since the break-in (change the date):
+
+   ```sh
+   aws s3api list-object-versions --bucket BUCKET --output text \
+     --query "DeleteMarkers[?IsLatest && LastModified>='2027-01-31'].[Key,VersionId]" |
+   while IFS=$'\t' read -r key version; do
+     aws s3api delete-object --bucket BUCKET --key "$key" --version-id "$version"
+   done
+   ```
+3. A file that was overwritten has its earlier versions in the same listing, under `Versions`. Copy the last good one over it with `aws s3api copy-object`.
+4. Restore on a new server, with a new key.
 
 ### Show their age in the forum
 

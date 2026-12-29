@@ -3649,3 +3649,52 @@ async fn slow_mail_doesnt_hold_up_deliveries() {
         .expect("the held post went out");
     task.abort();
 }
+
+/// Opening a thread marks all of it read, so the emails open it where the
+/// posts they brought begin.
+#[tokio::test]
+async fn emails_open_a_thread_at_their_first_post() {
+    let h = h_mail().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bo = h.join(Some(&admin), "Bo", "member").await;
+    let b = h.board(&admin, "General").await;
+    let t = thread(&h, &admin, b.id, "Trip & more", "Where to?").await;
+    posts::thread_page(&h.app, &anna, t).await.unwrap();
+    prefs::set(&h.app, &bo, t, Mode::Followed).await.unwrap();
+    digest::send_followed(&h.app, h.now()).await.unwrap();
+    let first = reply(&h, &admin, t, "The [coast](/t/1).").await;
+    let second = reply(&h, &admin, t, "In June.\n\n:::spoiler\nX\n:::").await;
+    next_delivery(&h).await;
+    let both = async |h: &H| {
+        h.mail.take();
+        digest::send_followed(&h.app, h.now()).await.unwrap();
+        digest::send_all(&h.app, h.now()).await.unwrap();
+        let mail = h.mail.take();
+        let to = |m: &Member| mail.iter().find(|e| e.to == m.email).unwrap().clone();
+        [to(&anna), to(&bo)]
+    };
+    for e in both(&h).await {
+        let html = e.html.unwrap();
+        let link = format!("http://forum.test/t/{t}#p-{first}");
+        assert_eq!(html.matches(&link).count(), 2, "title and foot: {html}");
+        assert!(e.text.contains(&format!("(General)\n{link}\n")));
+        // A spoiler's link is to its own post.
+        assert!(html.contains(&format!("/t/{t}#p-{second}\"")));
+        assert!(e.text.contains("[coast](http://forum.test/t/1)"));
+        assert!(html.contains("?subject=Re%3A%20Trip%20%26%20more"));
+        assert!(e.text.contains("Reply by email:"));
+    }
+
+    // A closed thread takes no replies, by email either.
+    reply(&h, &admin, t, "Decided.").await;
+    next_delivery(&h).await;
+    moderation::set_locked(&h.app, &admin, t, true)
+        .await
+        .unwrap();
+    for e in both(&h).await {
+        assert!(e.reply_to.is_none() && !e.text.contains("Reply by email"));
+        let html = e.html.unwrap();
+        assert!(html.contains("Open on the forum") && !html.contains("Reply "));
+    }
+}

@@ -36,6 +36,8 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Text typed while an image uploaded was lost.
 - After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
 - Clicking Send twice could post twice.
+- Links in digests and follow emails open a thread at the first post in the email, not at its top.
+- Digests and follow emails no longer offer replies to a closed thread. They show which tasks in a list are done, and links in their text part have full addresses.
 - "Draft saved" was shown for a post that had already been sent, though nothing was saved.
 - After five sign-in links in an hour, a member had to wait out the hour even when none of the links worked any longer. A new one now comes as soon as the others have expired or been used.
 - A thread could be published under the title "Untitled draft". It now asks for a title.

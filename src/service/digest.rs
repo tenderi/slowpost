@@ -3,6 +3,7 @@
 //! Followed and muted threads stay out of the digest.
 
 use super::members::Member;
+use super::posts::Thread;
 use super::settings::{self, Settings};
 use super::{App, Email, Result, email_tokens, undeliverable};
 use crate::db::{parse_ts, ts};
@@ -10,7 +11,7 @@ use crate::domain::markdown::{self, Hidden, Target};
 use crate::domain::schedule;
 use crate::i18n::{Lang, tr, trf};
 use chrono::{DateTime, Utc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Most posts in one email; the rest wait on the forum.
 pub const MAX_POSTS: usize = 200;
@@ -38,8 +39,10 @@ pub fn format_time(lang: Lang, t: DateTime<Utc>, tz: chrono_tz::Tz) -> String {
     crate::i18n::when(lang, t, t, tz)
 }
 
+/// For a mailto link, where a plus sign isn't a space.
 fn url_encode(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+    let form: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
+    form.replace('+', "%20")
 }
 
 /// What goes around the posts in an email.
@@ -48,6 +51,14 @@ struct Frame {
     intro: String,
     footer_reason: &'static str,
     more: usize,
+}
+
+/// Where `m` can send a reply to the thread by email, if they can.
+async fn reply_address(app: &App, m: &Member, thread: &Thread) -> Result<Option<String>> {
+    if !thread.is_open_to(m) {
+        return Ok(None);
+    }
+    email_tokens::reply_address(app, m, thread.id).await
 }
 
 /// Renders posts grouped by thread as (text, html, thread ids), with each
@@ -66,8 +77,13 @@ async fn render(
         }
     }
     let mut reply: HashMap<i64, String> = HashMap::new();
+    let mut closed = HashSet::new();
     for (id, ..) in &threads {
-        if let Some(a) = email_tokens::reply_address(app, m, *id).await? {
+        let thread = super::posts::get_thread(app, *id).await?;
+        if !thread.is_open_to(m) {
+            closed.insert(*id);
+        }
+        if let Some(a) = reply_address(app, m, &thread).await? {
             reply.insert(*id, a);
         }
     }
@@ -84,7 +100,10 @@ async fn render(
         esc(&frame.intro)
     ));
     for (thread_id, title, board, posts) in &threads {
-        let link = format!("{base}/t/{thread_id}");
+        // At the first of these posts: opening a thread marks it all read,
+        // so at the top the reader would lose their place.
+        let top = format!("{base}/t/{thread_id}");
+        let link = format!("{top}#p-{}", posts[0].id);
         text.push_str(&format!("== {title} ({board})\n{link}\n\n"));
         html.push_str(&format!(
             "<h2 style=\"font-size:21px;margin:30px 0 2px\"><a href=\"{}\" style=\"color:#222\">{}</a></h2><p style=\"margin:0 0 12px;color:#666;font-size:14px\">{}</p>",
@@ -94,7 +113,7 @@ async fn render(
         ));
         for r in posts {
             let when = format_time(l, parse_ts(&r.delivered_at), tz);
-            let url = format!("{link}#p-{}", r.id);
+            let url = format!("{top}#p-{}", r.id);
             let spoiler = Hidden {
                 label: tr(l, "Spoiler"),
                 read: tr(l, "Read it on the forum"),
@@ -104,7 +123,7 @@ async fn render(
                 "{} · {}\n\n{}\n\n----\n\n",
                 r.author,
                 when,
-                markdown::mail_text(&r.body_md, spoiler)
+                markdown::mail_text(&r.body_md, base, spoiler)
             ));
             html.push_str(&format!(
                 "<div style=\"border-top:1px solid #ddd;padding:10px 0\"><p style=\"margin:0 0 6px;font-size:14px\"><b>{}</b> <span style=\"color:#666\">· {}</span></p>{}</div>",
@@ -136,7 +155,11 @@ async fn render(
                 html.push_str(&format!(
                     "<p style=\"font-size:14px\"><a href=\"{}\">{}</a></p>",
                     esc(&link),
-                    esc(tr(l, "Reply on the forum"))
+                    esc(if closed.contains(thread_id) {
+                        tr(l, "Open on the forum")
+                    } else {
+                        tr(l, "Reply on the forum")
+                    })
                 ));
             }
         }
@@ -536,7 +559,8 @@ async fn follow_email(app: &App, s: &Settings, m: &Member, rows: &[Row]) -> Resu
         )
     };
     let reply_to = if threads.len() == 1 {
-        email_tokens::reply_address(app, m, threads[0]).await?
+        let thread = super::posts::get_thread(app, threads[0]).await?;
+        reply_address(app, m, &thread).await?
     } else {
         None
     };

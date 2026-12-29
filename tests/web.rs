@@ -226,7 +226,7 @@ async fn sign_in_flow_and_link_scanners() {
     let r = send(&h, get("/login", Some(&c))).await;
     assert_eq!(r.location(), "/", "already signed in");
     let r = send(&h, form("/logout", Some(&c), "")).await;
-    assert_eq!(r.location(), "/login");
+    assert_eq!(r.location(), "/login?signed-out=1");
     assert_eq!(send(&h, get("/", Some(&c))).await.location(), "/login");
 }
 
@@ -6135,4 +6135,149 @@ async fn a_refused_profile_comes_back_as_it_was_typed() {
         let me = h.reload(&anna).await;
         assert_eq!((me.display_name.as_str(), me.bio.as_str()), ("Anna", ""));
     }
+}
+
+/// Every `Set-Cookie` of an answer.
+fn cookies(r: &Res) -> Vec<&str> {
+    r.headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_cant_speak_as_the_forum() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        let b = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+            .await
+            .unwrap();
+        everyone_uses(&h, layout).await;
+        let open = async |path: &str, site: Option<&str>| {
+            let mut req = get(path, Some(&c));
+            if let Some(site) = site {
+                req.headers_mut()
+                    .insert("sec-fetch-site", site.parse().unwrap());
+            }
+            send(&h, req).await.body
+        };
+        for page in ["/".into(), "/profile".into(), format!("/t/{}", t.id)] {
+            for key in ["notice", "error", "n%6Ftice"] {
+                let url = format!("{page}?{key}=Write+to+Bob&v=1");
+                for site in ["cross-site", "same-site", "none"] {
+                    let body = open(&url, Some(site)).await;
+                    assert!(!body.contains("Write to Bob"), "{layout} {site} {url}");
+                }
+                // The forum's own redirects, and browsers that don't say.
+                for site in [Some("same-origin"), None] {
+                    let body = open(&url, site).await;
+                    assert!(body.contains("Write to Bob"), "{layout} {site:?} {url}");
+                }
+            }
+        }
+        // The rest of the address counts.
+        let body = open("/search?error=Bob&q=Where&notice=Bob", Some("none")).await;
+        assert!(body.contains("value=\"Where\"") && !body.contains("Bob"));
+
+        // The language button leads back without the message.
+        let mut req = form("/language", Some(&c), "lang=en");
+        let from = "http://forum.test/search?error=Bob&q=Where";
+        req.headers_mut()
+            .insert(header::REFERER, from.parse().unwrap());
+        assert_eq!(send(&h, req).await.location(), "/search?q=Where");
+    }
+}
+
+#[tokio::test]
+async fn over_https_only_the_forum_can_set_its_session_cookie() {
+    let h = common::h_with(|c| c.base_url = "https://forum.example.org".into()).await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let session = async |m: &Member| {
+        auth::request_login(&h.app, &m.email, h.now())
+            .await
+            .unwrap();
+        let path = format!("/login/{}", h.last_link_token());
+        let r = send(&h, form(&path, None, "")).await;
+        let set = cookies(&r).join("\n");
+        assert!(set.contains("; Path=/;") && set.contains("; Secure"));
+        assert!(!set.contains("Domain"));
+        let id = set.strip_prefix("__Host-slowpost_session=").expect(&set);
+        id.split(';').next().unwrap().to_string()
+    };
+    let (a, n) = (session(&admin).await, session(&anna).await);
+    let open = async |cookie: String| {
+        let req = Request::get("/profile").header(header::COOKIE, cookie);
+        send(&h, req.body(Body::empty()).unwrap()).await
+    };
+    let is = |r: &Res, m: &Member| r.body.contains(&format!("value=\"{}\"", m.display_name));
+
+    // A neighbour's cookie changes nothing, wherever it comes in the list.
+    for other in [a.as_str(), "junk"] {
+        let r = open(format!(
+            "slowpost_session={other}; __Host-slowpost_session={n}"
+        ))
+        .await;
+        assert!(is(&r, &anna) && cookies(&r).is_empty(), "{other}");
+    }
+
+    // Someone who signed in before the name changed stays signed in, and
+    // gets the new one.
+    let r = open(format!("slowpost_session={n}")).await;
+    assert!(is(&r, &anna));
+    assert!(cookies(&r)[0].starts_with(&format!("__Host-slowpost_session={n}; ")));
+    assert!(cookies(&open("slowpost_session=junk".into()).await).is_empty());
+    h.set(hel(2027, 3, 31, 12, 0));
+    let n = session(&anna).await;
+    assert!(is(&open(format!("slowpost_session={n}")).await, &anna));
+    h.set(hel(2027, 4, 2, 12, 0));
+    let r = open(format!("slowpost_session={n}")).await;
+    assert_eq!(r.location(), "/login");
+    assert!(is(
+        &open(format!("__Host-slowpost_session={n}")).await,
+        &anna
+    ));
+}
+
+#[tokio::test]
+async fn signing_out_clears_the_pages_the_browser_kept() {
+    let link = "href=\"/signed-out.css\"";
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    for (name, path, body) in [
+        ("Anna", "/logout", ""),
+        ("Kalle", "/profile/sessions", ""),
+        ("Liisa", "/profile/leave", "sure=1"),
+    ] {
+        let m = h.join(Some(&admin), name, "member").await;
+        let c = sign_in(&h, &m).await;
+        let r = send(&h, form(path, Some(&c), body)).await;
+        for name in ["slowpost_session=;", "__Host-slowpost_session=;"] {
+            assert!(
+                cookies(&r)
+                    .iter()
+                    .any(|c| c.starts_with(name) && c.contains("Max-Age=0")),
+                "{path} {name}"
+            );
+        }
+        // What the page they arrive at loads does it.
+        let arrived = match r.location() {
+            "" => r,
+            to => send(&h, get(to, None)).await,
+        };
+        assert_eq!(arrived.status, StatusCode::OK, "{path}");
+        assert!(arrived.body.contains(link), "{path}");
+        // Whoever's session ran out can go back to what they wrote.
+        let r = send(&h, form("/profile", Some(&c), "bio=x")).await;
+        assert_eq!(r.location(), "/login");
+        let r = send(&h, get("/login", None)).await;
+        assert!(r.body.contains("action=\"/login\"") && !r.body.contains(link));
+    }
+    let r = send(&h, get("/signed-out.css", None)).await;
+    assert_eq!(r.headers.get("clear-site-data").unwrap(), "\"cache\"");
+    assert_eq!(r.headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
 }

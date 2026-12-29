@@ -636,13 +636,9 @@ async fn email_confirm(State(app): State<App>, Path(token): Path<String>) -> Web
 
 async fn sign_out_everywhere(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
     auth::logout_everywhere(&app, &me).await?;
-    let cookie = format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-        super::COOKIE
-    );
     Ok((
-        [(header::SET_COOKIE, cookie)],
-        axum::response::Redirect::to("/login"),
+        super::signed_out(&app),
+        axum::response::Redirect::to(super::SIGNED_OUT),
     )
         .into_response())
 }
@@ -663,16 +659,12 @@ async fn leave(State(app): State<App>, Owner(me): Owner, Form(f): Form<LeaveForm
     match members::leave(&app, &me, f.erase.is_some()).await {
         Ok(()) => {
             let s = crate::service::settings::load(&app).await?;
-            let cookie = format!(
-                "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-                super::COOKIE
-            );
             let page = layout::bare_site(
                 t("Goodbye"),
                 &s.instance_name,
-                html! { main.narrow { h1 { (t("Goodbye")) } p { (tf("You've left {}. Thank you for the conversations.", &[&s.instance_name])) } } },
+                html! { (layout::forget_pages()) main.narrow { h1 { (t("Goodbye")) } p { (tf("You've left {}. Thank you for the conversations.", &[&s.instance_name])) } } },
             );
-            Ok(([(header::SET_COOKIE, cookie)], page).into_response())
+            Ok((super::signed_out(&app), page).into_response())
         }
         Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
         Err(e) => Err(e.into()),

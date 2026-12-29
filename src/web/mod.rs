@@ -24,6 +24,13 @@ use maud::html;
 use std::collections::HashMap;
 
 pub const COOKIE: &str = "slowpost_session";
+/// Its name over HTTPS. Browsers take a cookie with this prefix only from
+/// the host itself, so another site under the same domain can't put its own
+/// in its place.
+pub const HOST_COOKIE: &str = "__Host-slowpost_session";
+/// Until when a session under the plain name is still taken over HTTPS, and
+/// moved to the other. Every such cookie has run out by then.
+const PLAIN_COOKIE_ENDS: &str = "2027-04-01T00:00:00Z";
 /// A visitor's language choice, for pages seen before signing in.
 pub const LANG_COOKIE: &str = "slowpost_lang";
 
@@ -50,6 +57,7 @@ pub fn router(app: App) -> Router {
         .route("/hooks/ses/{secret}", axum::routing::post(ses_report))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
+        .route("/signed-out.css", get(forget_pages))
         .merge(auth::routes())
         .merge(forum::routes())
         .merge(people::routes())
@@ -61,6 +69,7 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(FORM_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(arrive_in_time))
+        .layer(middleware::from_fn(own_messages))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -122,6 +131,58 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The name this forum gives its session cookie.
+pub fn session_cookie_name(app: &App) -> &'static str {
+    if app.cfg.https() { HOST_COOKIE } else { COOKIE }
+}
+
+/// The session id the browser sent.
+pub fn session_id(app: &App, headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, session_cookie_name(app)).or_else(|| plain_session_id(app, headers))
+}
+
+/// A session id from before the cookie got its prefix.
+fn plain_session_id(app: &App, headers: &HeaderMap) -> Option<String> {
+    let moves = app.cfg.https()
+        && cookie_value(headers, HOST_COOKIE).is_none()
+        && app.now() < crate::db::parse_ts(PLAIN_COOKIE_ENDS);
+    if moves {
+        cookie_value(headers, COOKIE)
+    } else {
+        None
+    }
+}
+
+/// The headers that take the session cookie away.
+pub fn signed_out(app: &App) -> impl axum::response::IntoResponseParts + use<> {
+    let secure = if app.cfg.https() { "; Secure" } else { "" };
+    let gone = |name: &str| format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
+    axum::response::AppendHeaders([
+        (header::SET_COOKIE, gone(COOKIE)),
+        (header::SET_COOKIE, gone(HOST_COOKIE)),
+    ])
+}
+
+/// Where signing out leads. Someone whose session ran out goes to the plain
+/// page: Back is their way to what they wrote.
+pub const SIGNED_OUT: &str = "/login?signed-out=1";
+
+/// An empty stylesheet that makes the browser forget the pages it kept,
+/// which its Back button would show the next person. The pages that signing
+/// out leads to link it (`layout::forget_pages`), because a header on the
+/// page itself comes too early: Chromium keeps the page that was left only
+/// once the next one has arrived.
+async fn forget_pages() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE.as_str(), "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL.as_str(), "no-store"),
+            ("clear-site-data", "\"cache\""),
+        ],
+        "",
+    )
+}
+
 impl FromRequestParts<App> for Viewer {
     type Rejection = Response;
 
@@ -132,7 +193,7 @@ impl FromRequestParts<App> for Viewer {
 
 /// The request's session, or the answer that sends it away.
 async fn signed_in(parts: &Parts, app: &App) -> Result<auth_svc::SessionState, Response> {
-    let session = match cookie_value(&parts.headers, COOKIE) {
+    let session = match session_id(app, &parts.headers) {
         Some(raw) => auth_svc::session_state(app, &raw, app.now())
             .await
             .map_err(|e| WebError(e).into_response())?,
@@ -205,7 +266,7 @@ async fn language(
         .await
         .map(|s| s.language)
         .unwrap_or_default();
-    let session = match cookie_value(req.headers(), COOKIE) {
+    let session = match session_id(&app, req.headers()) {
         Some(raw) => auth_svc::session_state(&app, &raw, app.now())
             .await
             .ok()
@@ -221,7 +282,11 @@ async fn language(
         .and_then(|m| crate::i18n::Lang::parse(&m.language));
     // Stylesheets and scripts don't link a theme; pages do.
     let path = req.uri().path();
-    let theme = if path.starts_with("/static/") || path.starts_with("/theme/") {
+    let part = path.starts_with("/static/") || path.starts_with("/theme/");
+    let moved = plain_session_id(&app, req.headers())
+        .filter(|_| member.is_some() && !part)
+        .map(|id| auth::session_cookie(&app, &id));
+    let theme = if part {
         None
     } else if behind.is_some() {
         Some(crate::service::themes::admin_mode_href())
@@ -237,7 +302,13 @@ async fn language(
         cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
     let lang = mine.or(chosen).unwrap_or(forum);
     let page = crate::i18n::scope(lang, forum, next.run(req));
-    layout::page_scope(theme, behind.map(|m| m.display_name), page).await
+    let mut res = layout::page_scope(theme, behind.map(|m| m.display_name), page).await;
+    if let Some(cookie) = moved.and_then(|c| HeaderValue::from_str(&c).ok())
+        && !res.headers().contains_key(header::SET_COOKIE)
+    {
+        res.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    res
 }
 
 /// The longest message Amazon SNS sends.
@@ -281,7 +352,7 @@ async fn switch_language(
 ) -> Result<Response, WebError> {
     let lang = crate::i18n::Lang::parse(&f.lang)
         .ok_or_else(|| AppError::Invalid("Unknown language.".into()))?;
-    if let Some(raw) = cookie_value(&headers, COOKIE)
+    if let Some(raw) = session_id(&app, &headers)
         && let Some(m) = auth_svc::session(&app, &raw, app.now()).await?
     {
         crate::service::members::set_language(&app, &m, lang.code()).await?;
@@ -312,8 +383,37 @@ fn back_path(headers: &HeaderMap) -> String {
     if path.starts_with("//") || path.starts_with("/\\") || !path.starts_with('/') {
         "/".into()
     } else {
-        path.into()
+        without_messages(path).unwrap_or_else(|| path.into())
     }
+}
+
+/// `path` without `?notice=` and `?error=`, if it has them.
+fn without_messages(path: &str) -> Option<String> {
+    let (base, query) = path.split_once('?')?;
+    let is_message = |pair: &&str| {
+        url::form_urlencoded::parse(pair.as_bytes()).any(|(k, _)| k == "notice" || k == "error")
+    };
+    let rest: Vec<&str> = query.split('&').filter(|p| !is_message(p)).collect();
+    if rest.len() == query.split('&').count() {
+        None
+    } else if rest.is_empty() {
+        Some(base.into())
+    } else {
+        Some(format!("{base}?{}", rest.join("&")))
+    }
+}
+
+/// Shows a message in the address only when the forum itself sent the
+/// browser there. Otherwise any link in an email could speak as the forum.
+async fn own_messages(mut req: Request, next: Next) -> Response {
+    let site = req.headers().get("sec-fetch-site");
+    if site.is_some_and(|s| s != "same-origin")
+        && let Some(rest) = without_messages(&req.uri().to_string())
+        && let Ok(uri) = rest.parse()
+    {
+        *req.uri_mut() = uri;
+    }
+    next.run(req).await
 }
 
 /// Refuses state-changing requests that a browser marks as coming from

@@ -38,6 +38,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Home and the unsubscribe page say which emails stop. Invite reminders still come.
 - After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
 - Clicking Send twice could post twice.
+- After signing out, the browser's Back button no longer shows the pages you had open.
+- A link from an email or another site can't show its own text in the forum's message box.
+- Over HTTPS, the session cookie has a name that other sites on the same domain can't use (`__Host-slowpost_session`). Everyone stays signed in.
 - Links in digests and follow emails open a thread at the first post in the email, not at its top.
 - Digests and follow emails no longer offer replies to a closed thread. They show which tasks in a list are done, and links in their text part have full addresses.
 - "Draft saved" was shown for a post that had already been sent, though nothing was saved.

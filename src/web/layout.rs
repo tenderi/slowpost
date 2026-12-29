@@ -356,6 +356,11 @@ pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     }
 }
 
+/// Goes on the page that signing out leads to.
+pub fn forget_pages() -> Html {
+    html! { link rel="stylesheet" href="/signed-out.css"; }
+}
+
 /// One button to the other language, named in that language.
 pub fn language_switch() -> Html {
     let other = match i18n::current() {

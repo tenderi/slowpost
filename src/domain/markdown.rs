@@ -86,6 +86,11 @@ fn is_footnote_id(v: &str) -> bool {
     is_scope(scope) && !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A list item's number. The parser takes nine digits at most.
+fn is_number(v: &str) -> bool {
+    (1..=9).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// `/uploads/123` → `Some(123)`.
 pub fn upload_id(url: &str) -> Option<i64> {
     let rest = url.strip_prefix("/uploads/")?;
@@ -162,6 +167,53 @@ pub(super) fn reachable(
     numbers
 }
 
+/// The number each item of a numbered list shows, by where the item begins in
+/// `md`, and whether that breaks the count, so that it has to be written out.
+///
+/// Markdown counts on from a list's first number, whatever the others say.
+/// But a Finnish date or ordinal at the start of a line is written like a
+/// list item ("24. joulukuuta"), and must stay as it is. So the typed numbers
+/// count, unless they are all the same: that is how one writes a list for
+/// Markdown to number.
+fn item_numbers(md: &str) -> HashMap<usize, (u64, bool)> {
+    let mut numbers = HashMap::new();
+    let numbered = |w: &[u8]| matches!(w, [d, b'.' | b')'] if d.is_ascii_digit());
+    if !md.as_bytes().windows(2).any(numbered) {
+        return numbers;
+    }
+    // The items of each open list, unless it has bullets.
+    let mut lists: Vec<Option<Vec<(usize, u64)>>> = Vec::new();
+    for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::List(first)) => lists.push(first.map(|_| Vec::new())),
+            Event::Start(Tag::Item) => {
+                let text = md[at.start..].trim_start();
+                let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+                if let Some(Some(items)) = lists.last_mut()
+                    && let Ok(n) = text[..digits].parse()
+                {
+                    items.push((at.start, n));
+                }
+            }
+            Event::End(TagEnd::List(_)) => {
+                let items = lists.pop().flatten().unwrap_or_default();
+                let Some(&(_, first)) = items.first() else {
+                    continue;
+                };
+                let same = items.len() > 1 && items.iter().all(|(_, n)| *n == first);
+                let mut next = first;
+                for (at, typed) in items {
+                    let n = if same { next } else { typed };
+                    numbers.insert(at, (n, n != next));
+                    next = n + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    numbers
+}
+
 /// Rewrites the event stream: raw HTML becomes text, images become our own
 /// markup (or text, if they point anywhere but an upload), nesting stops at
 /// `MAX_NESTING`, and footnotes are numbered and gathered at the end. Where
@@ -172,6 +224,7 @@ fn transform<'a>(
     scope: &str,
     spoilers: &[String],
 ) -> Vec<Event<'a>> {
+    let numbers = item_numbers(md);
     let mut main = Vec::new();
     // Each definition's events by label, references inside them untouched.
     // Labels match without regard to case, as the parser matches them.
@@ -179,7 +232,7 @@ fn transform<'a>(
     let mut in_def: Option<(Label, Vec<Event<'a>>)> = None;
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
-    for ev in Parser::new_ext(md, options()) {
+    for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
         let out = match in_def.as_mut() {
             Some((_, events)) => events,
             None => &mut main,
@@ -221,6 +274,10 @@ fn transform<'a>(
                     None => out.push(Event::Text(h)),
                 }
             }
+            Event::Start(Tag::Item) => out.push(match numbers.get(&at.start) {
+                Some((n, true)) => Event::Html(CowStr::from(format!("<li value=\"{n}\">"))),
+                _ => ev,
+            }),
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 // A definition inside another is kept where it is.
                 if in_def.is_none() {
@@ -334,7 +391,7 @@ static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut b = ammonia::Builder::default();
     b.link_rel(Some("noopener noreferrer nofollow"))
         .add_tag_attributes("a", &["class", "id"])
-        .add_tag_attributes("li", &["id"])
+        .add_tag_attributes("li", &["id", "value"])
         .add_tag_attributes("sup", &["class"])
         .add_tag_attributes("div", &["class"])
         .add_tag_attributes("img", &["loading"])
@@ -345,6 +402,7 @@ static WEB_CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
             let refused = (el == "img" && attr == "src" && !value.starts_with("/uploads/"))
                 || (el == "a" && attr == "class" && value != "img" && value != "fn-back")
                 || (attr == "id" && !is_footnote_id(value))
+                || (el == "li" && attr == "value" && !is_number(value))
                 || (el == "sup" && attr == "class" && value != "fn-ref")
                 || (el == "div" && attr == "class" && value != "footnotes")
                 || (el == "details" && attr == "class" && value != "spoiler");
@@ -456,7 +514,12 @@ pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
             if let Some(base) = base {
                 b.url_relative(ammonia::UrlRelative::RewriteWithBase(base));
             }
-            b.rm_tags(&["img"]);
+            b.rm_tags(&["img"])
+                .add_tag_attributes("li", &["value"])
+                .attribute_filter(|el, attr, value| {
+                    let refused = el == "li" && attr == "value" && !is_number(value);
+                    (!refused).then(|| value.into())
+                });
             b.clean(&raw).to_string()
         }
     }
@@ -480,12 +543,13 @@ pub fn plain_text(md: &str, spoiler: &str) -> String {
 
 /// The plain text of `md`, with `names` for its spoilers' placeholders.
 fn parsed_text(md: &str, names: &[String]) -> String {
+    let numbers = item_numbers(md);
     // The body's text, then each note's, with the references in each, so
     // that only the notes the page would show are kept.
     let mut body = (String::new(), Vec::new());
     let mut notes: Vec<(Label, (String, Vec<Label>))> = Vec::new();
     let mut in_note: Option<(Label, (String, Vec<Label>))> = None;
-    for ev in Parser::new_ext(md, options()) {
+    for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
         if let Event::Start(Tag::FootnoteDefinition(label)) = &ev
             && in_note.is_none()
         {
@@ -516,6 +580,11 @@ fn parsed_text(md: &str, names: &[String]) -> String {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
             ) => out.push(' '),
             Event::Start(Tag::Image { .. }) => out.push_str("[image] "),
+            Event::Start(Tag::Item) => {
+                if let Some((n, _)) = numbers.get(&at.start) {
+                    out.push_str(&format!("{n}. "));
+                }
+            }
             Event::FootnoteReference(label) => {
                 out.push('[');
                 out.push_str(&label);
@@ -672,6 +741,76 @@ mod tests {
             }
         }
         assert_eq!(word_count("One two.\n:::spoiler\nThree four.\n:::\n"), 4);
+    }
+
+    /// Each list item's number as a reader sees it.
+    fn shown_numbers(html: &str) -> Vec<u64> {
+        let mut lists: Vec<Option<u64>> = Vec::new();
+        let mut seen = Vec::new();
+        let value = |tag: &str| tag.split('"').nth(1).map(|v| v.parse().unwrap());
+        for tag in html.split('<').filter_map(|t| t.split('>').next()) {
+            match tag.split(' ').next().unwrap() {
+                "ol" => lists.push(Some(value(tag).unwrap_or(1))),
+                "ul" => lists.push(None),
+                "/ol" | "/ul" => {
+                    lists.pop();
+                }
+                "li" => {
+                    if let Some(Some(next)) = lists.last_mut() {
+                        let n = value(tag).unwrap_or(*next);
+                        seen.push(n);
+                        *next = n + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn numbers_at_the_start_of_lines_stay_as_typed() {
+        for (md, numbers) in [
+            ("24. joulukuuta\n26. joulukuuta\n", vec![24, 26]),
+            (
+                "24. joulukuuta\n\n26. joulukuuta\n\n1. tammikuuta",
+                vec![24, 26, 1],
+            ),
+            ("> 6. tammikuuta\n> 28. helmikuuta\n", vec![6, 28]),
+            ("- a\n\n   3. b\n   5. c\n- d", vec![3, 5]),
+            ("  2) a\n  4) b", vec![2, 4]),
+            ("1. a\n\n   7. b\n   9. c\n2. d\n4. e", vec![1, 7, 9, 2, 4]),
+            // Markdown's own way to have a list numbered.
+            ("1. a\n1. b\n1. c", vec![1, 2, 3]),
+            ("3. a\n3. b", vec![3, 4]),
+            ("1. a\n2. b\n3. c", vec![1, 2, 3]),
+            ("007. a\n9. b", vec![7, 9]),
+        ] {
+            for html in [web(md), render(md, email("https://forum.test"))] {
+                assert_eq!(shown_numbers(&html), numbers, "{md:?}: {html}");
+            }
+        }
+        // Nothing is written out that a browser counts by itself.
+        assert!(!web("1. a\n2. b\n\ntext\n\n5. c\n6. d").contains("value"));
+        // In a footnote, which is drawn apart from the text.
+        let h = web("a[^1]\n\n[^1]: Dates\n\n    3. b\n    8. c\n");
+        assert!(h.contains("<li value=\"8\">"), "{h}");
+        // A post can't write the attribute itself.
+        assert!(!web("<li value=\"8\">x</li>").contains("<li"));
+
+        for (md, text) in [
+            (
+                "24. joulukuuta nähdään klo 12!",
+                "24. joulukuuta nähdään klo 12!",
+            ),
+            (
+                "24. joulukuuta\n26. joulukuuta",
+                "24. joulukuuta 26. joulukuuta",
+            ),
+            ("1. a\n1. b\n- c", "1. a 2. b c"),
+        ] {
+            assert_eq!(excerpt(md, 160, "Spoiler"), text);
+        }
     }
 
     #[test]

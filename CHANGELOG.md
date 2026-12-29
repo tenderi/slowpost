@@ -46,6 +46,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - Restarting or upgrading waited for the slowest download to finish. It now takes ten seconds at most.
 - Searching thread titles told Ä and ä, and Ö and ö, apart, so "öljy" didn't find "Öljy". It also needed the words in the same order as in the title.
 - A request that stops arriving is ended after half a minute, and one slow page no longer holds up the others on a server with one processor.
+- A Finnish date or ordinal at the start of a line keeps its number. "24. joulukuuta" and "26. joulukuuta" on lines of their own are a numbered list in Markdown, and were shown as 24 and 25; excerpts left the numbers out.
 - Posts with very many footnotes, or many spoilers that share long ones, take far less time and memory to show.
 - A mail server that stopped answering in the middle of an email could hold up deliveries and all later mail. Slowpost now gives up on it after a minute.
 - An export that was cancelled before it was ready left its file on the server until someone removed it.

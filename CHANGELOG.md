@@ -8,6 +8,110 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 - `deploy/secrets.sh` keeps the backups' keys (restic's password, the bucket keys, `litestream.yml`) and the mail settings (`config.toml`, and `/etc/slowpost/env` if passwords are kept there) in AWS Secrets Manager, as one secret. `save` runs on the server; `load` puts them back on a new one, and `load --config` brings the mail settings too, for a failover. Without restic's password the image backups can't be decrypted, so operators should run `save` once on their server (see "Keep the keys off the server" in `docs/DEPLOYMENT.md`).
 
+### Security
+
+- The button on the sign-in link page can only sign in. Upgrading is recommended.
+- "Sign out everywhere" also cancels open sign-in and address-change links, and so does suspending or removing a member.
+- Asking for a new email address now also tells the current address, while the change can still be stopped. The notice sent once the address has changed no longer names the new one. A change also ends the private addresses for posting by email that were sent to the old mailbox.
+- Admin mode can no longer change who gets into the admin account: its email address, new passkeys, invites that make admins, linking other members to it, and leaving the forum. Sign in to the account itself for those.
+- The invite page shows admins the open invites that make admins and somebody else made, and the admin log says when one is made.
+- The page a sign-in link opens says whose account it is for.
+- Asking for an email address that belongs to another member, or joining with one, no longer says so. The member who has it gets an email instead.
+- Trying to do something to a post nobody has seen yet gives the same answer whether there is one or not.
+- An admin who becomes an ordinary member loses their open invites that make admins. Their other invites still work.
+
+### Changed
+
+- Pages stay quick when a forum has very many posts, and large pictures use less memory on the server.
+- A single letter in a search finds only that letter as a word, not every word that begins with it.
+- When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
+- Deploy on merge: the workflow builds in one job and sends from another, so the code that runs during a build never has the key to the server. `deploy/send.sh` sends the binary's SHA-256 along, and `deploy/receive.sh` refuses an upload that doesn't match it. Install the new receiver on your server after upgrading: `install -D -m 755 deploy/receive.sh /usr/local/lib/slowpost/receive`.
+- Images are added while you go on writing. Choosing, dropping or pasting one no longer reloads the page, several can be added at once, and each lands where the cursor was. If one can't be added, the page says so, and Send waits until you've seen it.
+- The draft is saved at least every ten seconds while you type, not only when you pause, and also when you follow a link. The browser asks before you leave a page with text that isn't saved yet, also where nothing saves by itself (editing a sent post, a thread note, the profile).
+- Images that their post doesn't show are deleted once a day, instead of only when the post is sent. An image added in the last day is kept, since someone may still be writing the text around it, but only its owner can open it. An image taken out of a sent post is still deleted at once.
+- On a forum with alter egos, the members page no longer says who invited whom. Admins have the invite tree.
+- A report about a post isn't emailed to the admin account its author can switch to, and the form says what a writer who is also an admin can see.
+- Images can have up to 65 megapixels. Larger ones, such as a phone's 108 or 200 megapixel photos, are refused with a message, because working on them could take more memory than a small server has.
+- `deploy/slowpost.service` sets `TimeoutStopSec=20` and `LimitNOFILE=8192`. Upgrades don't change an installed unit: copy the new one to `/etc/systemd/system/`, run `systemctl daemon-reload` and restart Slowpost. Adds migration 0015, an index.
+
+### Fixed
+
+- A deleted post no longer counts as new on its thread's page, and a board's page no longer names its writer as the last to post.
+- The unread count at the top of a thread's page no longer includes the thread itself.
+- The command line refuses what it doesn't know. A mistyped `invite --admin` made an invite for an ordinary member. `--config=file` works too.
+- `check-config` also finds a sender address that isn't one, and says where replies by email go. A `base_url` with a folder in it is refused: links in emails couldn't work.
+- For operators: the guide no longer says that a server someone has taken over can't destroy its backups. It says how long you have to notice, now 90 days, and how to bring them back. Run the lifecycle command in `docs/DEPLOYMENT.md` again to get the longer time.
+- A page left open somewhere no longer overwrites newer writing. If a draft or post was changed, sent or discarded on another page, nothing is saved, and the writing page shows both versions to choose from.
+- Text typed while an image uploaded was lost.
+- Someone who goes away again before dismissing "While you were away" gets both times in one summary. The first one used to disappear.
+- Home and the unsubscribe page say which emails stop. Invite reminders still come.
+- After you send a reply, save or do something else in a thread, it opens at the first post others wrote in the meantime, if there is one. It used to open at your own post, below theirs, and theirs were marked as read.
+- After a batch, a board lists its threads by their newest post, as the board index does.
+- A wide table scrolls by itself, and a long word in a title breaks, instead of the whole page scrolling sideways.
+- A picture inside a link opens the link. Excerpts and reading times keep the words of lists and tables apart.
+- Quote is no longer offered where nobody can reply. The invite page says when posts are delivered only on a forum that does so in batches.
+- The print view is light on a dark device too. An address with a mistake in it gives the forum's own page in the reader's language.
+- Clicking Send twice could post twice.
+- Two things done to one post at the same moment, such as deleting it while its author saves it, could leave it half done: a deleted post with text, or a sent one gone. One of the two now happens, and the other is refused.
+- What you do is finished even if the connection breaks half-way. An image could be left on the server without a post, or a thread without its post.
+- Uploading a profile picture twice at once left one of them on the server for good. Such leftovers are now deleted with the unused images.
+- An action could fail with an error page while a command such as `slowpost invite` was writing to the database. It now waits for its turn.
+- When the disk is full, posting gives an error page and a line in the log. It used to say "There's nothing here."
+- Digests start from the moment they're turned on, and so do those of a member who is let back in. The first one used to hold everything unread since they stopped, up to 200 posts a day.
+- With batches, Home named the wrong delivery in the half hour before one, and counted posts scheduled for later days among those waiting for it.
+- Enter in the "Send later" field, or in the title in a browser without JavaScript, saves the draft or the changes. It used to ask for an image.
+- Changing the language on the page of a refused reply gave an empty page.
+- The columns of a table keep the alignment they're given.
+- An image in an excerpt or a digest is called "kuva" in Finnish, and Finnish has its singulars ("1 lukematon ketju").
+- A board that looks empty but can't be deleted says why: someone has started a thread on it that isn't out yet.
+- A theme must keep links readable on notes and error messages too. Themes saved before this stay in use, and can be renamed or no longer shared as they are.
+- After signing out, the browser's Back button no longer shows the pages you had open.
+- Someone who left and uses a new invite is told to ask an admin to let them back in, and the page for leaving says so too. It used to say that a new invite is enough.
+- Letters pasted as two characters, which happens with ä and ö from a Mac or a PDF, are saved as one, so that searches find them.
+- The limit of posts per thread per day counts a post on the day it's meant for. Posts sent for later got around it. One that is posted at once after all counts on that day.
+- If a background job crashes, its next round runs all the same. It used to stop until a restart.
+- A link from an email or another site can't show its own text in the forum's message box.
+- Over HTTPS, the session cookie has a name that other sites on the same domain can't use (`__Host-slowpost_session`). Everyone stays signed in.
+- Links in digests and follow emails open a thread at the first post in the email, not at its top.
+- Digests and follow emails no longer offer replies to a closed thread. They show which tasks in a list are done, and links in their text part have full addresses.
+- "Draft saved" was shown for a post that had already been sent, though nothing was saved.
+- After five sign-in links in an hour, a member had to wait out the hour even when none of the links worked any longer. A new one now comes as soon as the others have expired or been used.
+- A thread could be published under the title "Untitled draft". It now asks for a title.
+- Many messages were in English on Finnish pages: most of those with a number or a name in them ("That file is over the 10 MB limit."), and the checks on titles, names, image formats and settings.
+- A spoiler is hidden wherever it stands: also in a numbered or nested list, on the same line as a list's dash, and right after a line of HTML. It used to work only near the start of a line.
+- A footnote written inside another one could end the spoiler or quotation around it too early.
+- A quotation holds all of the quoted text, also when its lines end in an unusual way.
+- Names and titles can't be invisible. Characters that nobody sees or that turn the text after them around are left out, but for the ones that emoji and some scripts need.
+- An email address that mail would go somewhere else than it says is refused.
+- In the text part of emails, posts are set in, so that a line of one can't look like the start of the next. The forum export's `members.csv` can't hold a formula, and its README says that posts are as typed.
+- Exports show images that have a title or an address written further down, too.
+- A browser that is used stays signed in. It used to be signed out 90 days after signing in, however often it was used.
+- A footnote in a reply was mixed up with one in the post it quotes when both had the same label, such as `[^1]`. Quoted footnotes now get labels of their own.
+- Copied spreadsheet cells were pasted as a picture of them instead of as text.
+- When the settings, a board or your profile can't be saved, the form comes back as you typed it. Moving a board up or down also saves what was typed in its form.
+- Times can be typed the Finnish way (`7.00`), and a "send later" date must have a year between 2000 and 9998.
+- An old settings page can no longer choose a deleted board as the introductions board.
+- A post withdrawn at the moment it was delivered could be a draft again and still show in the thread. It now stays delivered, and the page says so.
+- Two admins suspending, demoting or removing each other at the same moment, or leaving together, could leave the forum without an admin.
+- The only active admin couldn't demote or remove another admin who was already suspended.
+- Deploy on merge: when the connection to the server was lost during a deploy, the receiver could stop half-way, with part of a binary installed or without rolling back a bad one. It now refuses an incomplete upload and finishes what it began.
+- Deploy on merge: when several merges came within a minute or so, the newest could be left undeployed until the next one.
+- Restarting or upgrading waited for the slowest download to finish. It now takes ten seconds at most.
+- Searching thread titles told Ä and ä, and Ö and ö, apart, so "öljy" didn't find "Öljy". It also needed the words in the same order as in the title.
+- A request that stops arriving is ended after half a minute, and one slow page no longer holds up the others on a server with one processor.
+- A Finnish date or ordinal at the start of a line keeps its number. "24. joulukuuta" and "26. joulukuuta" on lines of their own are a numbered list in Markdown, and were shown as 24 and 25; excerpts left the numbers out.
+- Posts with very many footnotes, or many spoilers that share long ones, take far less time and memory to show.
+- A mail server that stopped answering in the middle of an email could hold up deliveries and all later mail. Slowpost now gives up on it after a minute.
+- Images kept at full quality could keep some metadata: what phones add after the end of a photo, and kinds of data Slowpost didn't know. Now only the picture, its colours and its orientation are kept. Images stored earlier are cleaned once, soon after the upgrade.
+- A PNG photo taken upright and kept at full quality opened on its side.
+- An export that was cancelled before it was ready left its file on the server until someone removed it.
+- A new image could get the number of one that was deleted. Browsers that had seen the deleted image then showed it in place of the new one, and an old quotation of it showed the new one. Numbers are now never used again. Adds migration 0016.
+- An image whose text was moved to another post, for example from a draft in the wrong thread, was missing for everyone but its owner, and was deleted with the first post.
+- The forum export has only the images that members can see: those that a delivered post shows, and profile pictures.
+- Follow emails are no longer lost when the mail server refuses one or the server restarts. They go out later. A digest cut short by a restart goes on where it was, and a weekly digest missed on a Monday comes with the next day's.
+- A slow mail server no longer delays posts that are due.
+- A sign-in link asked for just before a restart is still sent.
+
 ## 0.4.0 (2026-12-24)
 
 ### Added

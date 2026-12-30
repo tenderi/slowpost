@@ -148,7 +148,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     a.brand href="/" { (f.site) }
                     nav {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(unread_threads(total_unread)) { (total_unread) } }
                         }
                         (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
@@ -182,7 +182,7 @@ pub fn page(title: &str, f: Frame<'_>, body: Html) -> Html {
                                     li class=[(f.board_id == Some(b.id)).then_some("on")] {
                                         a href={"/b/" (b.slug)} { (b.name) }
                                         @if let Some(n) = f.overview.unread_by_board.get(&b.id) {
-                                            span.count title=(tf("{} unread thread(s)", &[n])) { (n) }
+                                            span.count title=(unread_threads(*n)) { (n) }
                                         }
                                     }
                                 }
@@ -251,7 +251,7 @@ fn classic_page(title: &str, f: Frame<'_>, body: Html) -> Html {
                     }
                     nav.main aria-label=(t("Main")) {
                         a href="/" class=[(f.active == "new").then_some("on")] {
-                            (t("Home")) @if total_unread > 0 { " " span.count title=(tf("{} unread thread(s)", &[&total_unread])) { (total_unread) } }
+                            (t("Home")) @if total_unread > 0 { " " span.count title=(unread_threads(total_unread)) { (total_unread) } }
                         }
                         (link("/boards", t("Boards"), "boards"))
                         a href="/mine" class=[(f.active == "mine").then_some("on")] {
@@ -356,6 +356,11 @@ pub fn bare_site(title: &str, site: &str, body: Html) -> Html {
     }
 }
 
+/// Goes on the page that signing out leads to.
+pub fn forget_pages() -> Html {
+    html! { link rel="stylesheet" href="/signed-out.css"; }
+}
+
 /// One button to the other language, named in that language.
 pub fn language_switch() -> Html {
     let other = match i18n::current() {
@@ -404,10 +409,29 @@ pub fn avatar(name: &str, upload: Option<i64>, size: &str) -> Html {
     }
 }
 
-/// "Spoiler" in the language of the text around it, which is marked with it.
+/// "Spoiler" and "image" in the language of the text around them, which is
+/// marked with it.
 fn web() -> Target<'static> {
     Target::Web {
         spoiler: i18n::tr(i18n::content(), "Spoiler"),
+        image: i18n::tr(i18n::content(), "image"),
+    }
+}
+
+/// The beginning of a post, on a page in the reader's language.
+pub fn excerpt(md: &str, max: usize) -> String {
+    let words = markdown::Words {
+        spoiler: t("Spoiler"),
+        image: t("image"),
+    };
+    markdown::excerpt(md, max, words)
+}
+
+/// What a count of unread threads stands for.
+fn unread_threads(n: i64) -> String {
+    match n {
+        1 => t("1 unread thread").to_string(),
+        n => tf("{} unread threads", &[&n]),
     }
 }
 
@@ -434,6 +458,8 @@ pub struct PostCtx<'a> {
     pub round: Option<i64>,
     /// The post the reader's bookmark is on, if any.
     pub bookmark: Option<i64>,
+    /// Whether the page has a reply box for a quote to go to.
+    pub may_reply: bool,
 }
 
 /// Who wrote a post, and how many they have written: the one statistic a
@@ -490,7 +516,7 @@ pub fn post(v: &PostView, c: &PostCtx<'_>) -> Html {
             div.body lang=(i18n::content().code()) { (render_body_in(&p.body_md, &format!("p{}", p.id))) }
             (signature(v, c))
             footer.actions {
-                a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) }
+                @if c.may_reply { a.quote href=(super::with_v(&format!("/t/{}?quote={}#reply", p.thread_id, p.id), c.round)) data-quote=(p.id) { (t("Quote")) } }
                 @if mine { a href=(super::with_v(&format!("/p/{}/edit", p.id), c.round)) { (t("Edit")) } }
                 @if c.bookmark != Some(p.id) {
                     form.inline method="post" action=(super::with_v(&format!("/p/{}/bookmark", p.id), c.round)) {
@@ -561,16 +587,28 @@ pub struct Composer<'a> {
     pub switched: Option<&'a Member>,
     /// The "send later" time as typed (`2027-01-08T09:00`), or empty.
     pub send_at: &'a str,
+    /// The text the form was drawn from (see `service::writing`).
+    pub was: &'a str,
+    /// The form holds writing that isn't stored anywhere yet.
+    pub unsaved: bool,
 }
 
 pub fn composer(c: &Composer<'_>) -> Html {
     let sending = c.status == "draft" || c.status == "new";
     html! {
         form.compose method="post" action=(c.action) enctype="multipart/form-data"
-            data-compose="" data-autosave=[c.autosave.then_some("on")] {
+            data-compose="" data-autosave=[c.autosave.then_some("on")] data-unsaved[c.unsaved] {
+            // Enter in the title presses the form's first button, seen or not.
+            @if sending { button type="submit" name="action" value="draft" formnovalidate hidden {} }
+            @else { button type="submit" name="action" value="save" hidden {} }
             input type="hidden" name="as" value=(c.author.id);
+            // Which page this is, what it was drawn from, and for what kind
+            // of post: a page left open must not undo newer writing.
+            input type="hidden" name="page" value=(&crate::service::random_token()[..16]);
+            @if !c.was.is_empty() { input type="hidden" name="was" value=(c.was); }
+            input type="hidden" name="drawn" value=(c.status);
             @if let Some(title) = c.title {
-                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required lang=(i18n::content().code()); }
+                label { (t("Title")) input type="text" name="title" value=(title) maxlength="150" required placeholder=[(c.status == "draft").then(|| t("Untitled draft"))] lang=(i18n::content().code()); }
             }
             div.editor {
                 label {
@@ -581,9 +619,11 @@ pub fn composer(c: &Composer<'_>) -> Html {
             }
             fieldset.images {
                 legend { (t("Add an image")) " " span.hint { (t("or drop or paste one into the text")) } }
-                input type="file" name="image" accept="image/jpeg,image/png,image/webp";
+                // Before the file: choosing one uploads it at once.
                 label.check { input type="checkbox" name="full_quality"; " " (t("Keep full quality (for art and photography; uses more space)")) }
-                button type="submit" name="action" value="upload" { (t("Upload")) }
+                input type="file" name="image" accept="image/jpeg,image/png,image/webp";
+                button type="submit" name="action" value="upload" formnovalidate { (t("Upload")) }
+                p.errors.image-problem hidden role="alert" data-adding=(t("Adding the image")) data-text=(t("The image couldn't be added.")) {}
             }
             @if let (Some(now), "new") = (c.switched, c.status) {
                 div.row {
@@ -598,13 +638,14 @@ pub fn composer(c: &Composer<'_>) -> Html {
                 }
                 @if sending {
                     button.primary type="submit" name="action" value="send" { (t("Send")) }
-                    button type="submit" name="action" value="draft" { (t("Save draft")) }
+                    button type="submit" name="action" value="draft" formnovalidate { (t("Save draft")) }
                     @if let Some(eta) = &c.eta { span.muted.small { (tf("Sent now, it's delivered at {}.", &[eta])) } }
                 } @else {
                     button.primary type="submit" name="action" value="save" { (t("Save changes")) }
                     @if c.status == "delivered" { span.muted.small { (t("The post will be marked as edited.")) } }
                 }
-                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved")) {}
+                span.saved.muted.small aria-live="polite" data-label=(t("Draft saved {}")) data-failed=(t("Draft not saved"))
+                    data-conflict=(t("Not saved: this draft was changed on another page. Press Save draft to see both.")) {}
             }
             @if sending {
                 details.later open[!c.send_at.is_empty()] {

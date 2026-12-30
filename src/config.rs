@@ -180,6 +180,12 @@ impl Config {
         if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
             bail!("base_url must start with https:// (or http:// for testing)");
         }
+        let url = url::Url::parse(&base_url).context("base_url")?;
+        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+            bail!(
+                "base_url must be only the address of a host, like https://forum.example.org: the forum can't be in a folder of a site"
+            );
+        }
         let tz: Tz = f
             .timezone
             .parse()
@@ -319,6 +325,17 @@ mod tests {
         assert!(c.mail.is_none());
         assert!(c.https());
         assert_eq!(c.url("/t/1"), "https://f.example/t/1");
+    }
+
+    #[test]
+    fn the_forum_has_a_host_to_itself() {
+        let ok =
+            |u: &str| Config::parse(&format!("base_url = \"{u}\""), Path::new("/x"), None).is_ok();
+        assert!(ok("https://forum.example.org") && ok("https://forum.example.org:8443/"));
+        assert!(ok("http://127.0.0.1:8765") && ok("http://[::1]:8080"));
+        assert!(!ok("https://forum.example.org/foorumi/"));
+        assert!(!ok("https://forum.example.org/?x=1") && !ok("https://forum.example.org#x"));
+        assert!(!ok("https://") && !ok("forum.example.org"));
     }
 
     #[test]

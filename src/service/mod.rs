@@ -15,6 +15,7 @@ pub mod mail;
 pub mod members;
 pub mod moderation;
 pub mod notes;
+pub mod outbox;
 pub mod passkeys;
 pub mod posts;
 pub mod prefs;
@@ -24,6 +25,7 @@ pub mod settings;
 pub mod themes;
 pub mod undeliverable;
 pub mod uploads;
+pub mod writing;
 
 use crate::config::Config;
 use chrono::{DateTime, Utc};
@@ -43,11 +45,19 @@ pub struct App {
     /// Image decoding is the one memory-hungry thing the app does; one at a
     /// time keeps a 1 GB server safe.
     pub image_permits: Arc<Semaphore>,
+    /// Which open page wrote which draft (see `writing`).
+    pub pages: Arc<tokio::sync::Mutex<writing::Pages>>,
     /// Wall time for the edges. Tests pass a fixed clock instead.
     clock: Clock,
     /// When this run of the program began, and how its jobs are doing.
     started: DateTime<Utc>,
     pub jobs: Arc<health::Jobs>,
+    /// Emails on their way, and how far the follow emails and digests are.
+    pub outbox: outbox::Outbox,
+    /// Requests on their way that may change something.
+    pub changes: outbox::Outbox,
+    pub follows: Arc<outbox::Run>,
+    pub digests: Arc<outbox::Run>,
 }
 
 impl App {
@@ -61,9 +71,14 @@ impl App {
             cfg: Arc::new(cfg),
             mailer,
             image_permits: Arc::new(Semaphore::new(1)),
+            pages: Arc::default(),
             started: clock(),
             clock,
             jobs: Arc::default(),
+            outbox: Default::default(),
+            changes: Default::default(),
+            follows: Arc::default(),
+            digests: Arc::default(),
         }
     }
 
@@ -77,6 +92,7 @@ impl App {
 
     /// Sends an email, and remembers whether that worked for the health page.
     pub async fn send_mail(&self, email: Email) -> anyhow::Result<()> {
+        let _busy = self.outbox.enter();
         let result = self.mailer.send(email).await;
         if let Err(e) = health::sent(self, &result).await {
             tracing::error!("couldn't record how an email went: {e:#}");

@@ -5,7 +5,7 @@ use super::members::Member;
 use super::uploads;
 use super::{App, AppError, Result, forbidden};
 use crate::db::parse_ts;
-use crate::domain::text;
+use crate::domain::{markdown, text};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -73,7 +73,29 @@ fn ext(mime: &str) -> &'static str {
 
 /// Builds the zip in the data directory and returns its path. The caller
 /// sends it and removes it.
-pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> {
+/// Where exports are made. Nothing in it is worth keeping after a restart.
+pub fn dir(app: &App) -> PathBuf {
+    app.cfg.data_dir.join("tmp")
+}
+
+/// A finished export. Its file goes with it, also when the member closed the
+/// tab before it was ready and nobody is left to take it.
+#[derive(Debug)]
+pub struct Zip(PathBuf);
+
+impl AsRef<std::path::Path> for Zip {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Zip {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<Zip> {
     if matches!(scope, Scope::Everything) && !me.is_admin() {
         return forbidden("Only admins can export the whole forum.");
     }
@@ -164,10 +186,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
                 "waiting" => " (waiting for delivery)",
                 _ => "",
             };
-            let mut body = r.body_md.clone();
-            for (id, name) in &image_names {
-                body = body.replace(&format!("(/uploads/{id})"), &format!("(../../{name})"));
-            }
+            let body = markdown::with_image_files(&r.body_md, |id| {
+                image_names.get(&id).map(|name| format!("../../{name}"))
+            });
             md.push_str(&format!(
                 "---\n\n**{}**, {when}{state} <a id=\"p{}\"></a>\n\n{}\n\n",
                 r.author,
@@ -193,7 +214,7 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             m.display_name, s.instance_name
         ),
         Scope::Everything => format!(
-            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.fi.md, about.en.md\n",
+            "All delivered posts on {}, exported {now}.\n\nthreads/   one Markdown file per thread\nimages/    every uploaded picture\nmembers.csv\nabout.fi.md, about.en.md\n\nPosts are just as their writers typed them. So a program that shows Markdown may fetch a picture from another site, which the forum never does, and a post can contain lines that look like the beginning of another post.\n",
             s.instance_name
         ),
     };
@@ -225,7 +246,18 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
         Scope::Everything => {
             let mut csv = String::from("id,display_name,email,role,status,invited_by,joined\n");
             for m in super::members::list(app).await? {
-                let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                // A spreadsheet runs a value that begins like a formula,
+                // unless there is an apostrophe before it. In Finland many
+                // begin a new value at a semicolon, whatever the quotes say.
+                let q = |s: &str| {
+                    let cells = s.split(';').map(|cell| {
+                        let start = cell.trim_start_matches([' ', '"']);
+                        let formula = start.starts_with(['=', '+', '-', '@']);
+                        format!("{}{cell}", if formula { "'" } else { "" })
+                    });
+                    let value = cells.collect::<Vec<_>>().join(";");
+                    format!("\"{}\"", value.replace('"', "\"\""))
+                };
                 csv.push_str(&format!(
                     "{},{},{},{},{},{},{}\n",
                     m.id,
@@ -243,10 +275,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
         }
     }
 
-    let dir = app.cfg.data_dir.join("tmp");
+    let dir = dir(app);
     let name = format!("export-{}.zip", &super::random_token()[..16]);
-    let path = dir.join(name);
-    let out = path.clone();
+    let zip = Zip(dir.join(name));
     let stamp = {
         use chrono::{Datelike, Timelike};
         let l = app.now().with_timezone(&tz);
@@ -260,9 +291,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
         )
         .unwrap_or_default()
     };
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Zip> {
         std::fs::create_dir_all(&dir)?;
-        let f = std::fs::File::create(&out)?;
+        let f = std::fs::File::create(&zip)?;
         let mut z = zip::ZipWriter::new(std::io::BufWriter::new(f));
         let text_opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
@@ -285,10 +316,9 @@ pub async fn build(app: &App, me: &Member, scope: Scope<'_>) -> Result<PathBuf> 
             }
         }
         z.finish()?.flush()?;
-        Ok(())
+        Ok(zip)
     })
     .await
     .map_err(|e| AppError::Other(e.into()))?
-    .map_err(AppError::Other)?;
-    Ok(path)
+    .map_err(AppError::Other)
 }

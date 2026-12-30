@@ -17,6 +17,7 @@ pub mod action {
     pub const MOVE: &str = "move";
     pub const LOCK: &str = "lock";
     pub const UNLOCK: &str = "unlock";
+    /// Also what tells a removal from leaving: `members::may_come_back`.
     pub const STATUS: &str = "status";
     pub const ROLE: &str = "role";
     /// Linking a member to an admin account, ending that, and each switch.

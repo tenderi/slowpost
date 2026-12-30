@@ -7017,3 +7017,62 @@ async fn an_older_theme_can_be_unshared_in_the_editor() {
         assert_eq!((&*name, shared), ("Mine", false));
     }
 }
+
+#[tokio::test]
+async fn someone_who_left_comes_back_with_an_invite() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let profile = send(&h, get("/profile", Some(&c))).await.body;
+        assert!(profile.contains("ask a member for an invite"), "{layout}");
+        let body = format!("as={}&sure=on", anna.id);
+        let r = send(&h, form("/profile/leave", Some(&c), &body)).await;
+        assert!(r.body.contains("Goodbye"), "{layout}");
+
+        let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap();
+        let body = "display_name=Anna&email=anna%40example.org";
+        let r = send(&h, form(&format!("/invite/{raw}"), None, body)).await;
+        assert!(r.body.contains("One more step"), "{layout}");
+        let link = format!("/login/{}", h.last_link_token());
+        let page = send(&h, get(&link, None)).await.body;
+        assert!(page.contains("Sign in as Anna"), "{layout}");
+        let r = send(&h, form(&link, None, "")).await;
+        assert!(r.location().starts_with("/profile?notice=Welcome+back"));
+        let c = cookies(&r)[0].split(['=', ';']).nth(1).unwrap();
+        let page = send(&h, get(r.location(), Some(c))).await.body;
+        assert!(page.contains("Digests are off until"), "{layout}");
+        assert!(!page.contains("id=\"welcome\""), "{layout}: isn't new");
+    }
+}
+
+#[tokio::test]
+async fn everyone_sees_that_a_member_is_suspended() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let pekka = h.join(Some(&admin), "Pekka", "member").await;
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let badges = async || {
+            let page = send(&h, get("/members", Some(&c))).await.body;
+            let at = page.find(&format!("id=\"member-{}\"", pekka.id))?;
+            Some(page[at..].split("</li>").next()?.contains(">suspended<"))
+        };
+        for (status, badge) in [
+            ("active", Some(false)),
+            ("suspended", Some(true)),
+            ("removed", None),
+        ] {
+            slowpost::service::members::set_status(&h.app, &admin, pekka.id, status)
+                .await
+                .unwrap();
+            assert_eq!(badges().await, badge, "{layout} {status}");
+        }
+    }
+}

@@ -4,7 +4,7 @@
 //! (a POST) spends the link. Mail scanners that fetch every link in a message
 //! would otherwise use up sign-in links before their owner could.
 
-use super::{Path, Query, SIGNED_OUT, WebError, WebResult, layout, session_id, signed_out};
+use super::{Path, Query, SIGNED_OUT, WebError, WebResult, go, layout, session_id, signed_out};
 use crate::i18n::{self, t, tf};
 use crate::service::{App, AppError, auth, members, settings};
 use axum::Router;
@@ -165,8 +165,17 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
             e => WebError(e),
         })?;
     let cookie = session_cookie(&app, &s.raw_id);
-    let to = if s.joined { "/profile?welcome=1" } else { "/" };
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(to)).into_response())
+    let to = if s.returned {
+        go(
+            "/profile",
+            Some("Welcome back. Digests are off until you turn them on here."),
+        )
+    } else if s.joined {
+        Redirect::to("/profile?welcome=1").into_response()
+    } else {
+        Redirect::to("/").into_response()
+    };
+    Ok(([(header::SET_COOKIE, cookie)], to).into_response())
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {

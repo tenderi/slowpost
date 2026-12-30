@@ -392,6 +392,41 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether an invite can bring them back: they left on their own, and no
+/// admin shut them out. An admin's change of status is always in the log, and
+/// leaving never is, so the newest entry tells which it was.
+pub async fn may_come_back(conn: &mut sqlx::SqliteConnection, m: &Member) -> Result<bool> {
+    if m.status != "removed" {
+        return Ok(false);
+    }
+    let by_admin: Option<String> = sqlx::query_scalar(
+        "SELECT detail FROM mod_log WHERE member_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(m.id)
+    .bind(super::moderation::action::STATUS)
+    .fetch_optional(conn)
+    .await?;
+    Ok(by_admin.is_none_or(|status| status == "active"))
+}
+
+/// Someone who left uses an invite. Their account is as they left it, in its
+/// old place in the invite tree, but they have the role the invite gives: an
+/// admin who left doesn't become one again through a member's invite.
+pub(super) async fn come_back(
+    conn: &mut sqlx::SqliteConnection,
+    now: chrono::DateTime<chrono::Utc>,
+    id: i64,
+    role: &str,
+) -> Result<()> {
+    apply_status(&mut *conn, now, id, "active").await?;
+    sqlx::query("UPDATE members SET role = ? WHERE id = ?")
+        .bind(role)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 async fn apply_status(
     conn: &mut sqlx::SqliteConnection,
     now: chrono::DateTime<chrono::Utc>,

@@ -22,6 +22,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Changed
 
+- Someone who left can come back with a new invite, used with the same address: they get their old account back. If an admin removed them, an admin still has to let them back in.
 - Pages stay quick when a forum has very many posts, and large pictures use less memory on the server.
 - A single letter in a search finds only that letter as a word, not every word that begins with it.
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.
@@ -66,7 +67,6 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - A board that looks empty but can't be deleted says why: someone has started a thread on it that isn't out yet.
 - A theme must keep links readable on notes and error messages too. Themes saved before this stay in use, and can be renamed or no longer shared as they are.
 - After signing out, the browser's Back button no longer shows the pages you had open.
-- Someone who left and uses a new invite is told to ask an admin to let them back in, and the page for leaving says so too. It used to say that a new invite is enough.
 - Letters pasted as two characters, which happens with ä and ö from a Mac or a PDF, are saved as one, so that searches find them.
 - The limit of posts per thread per day counts a post on the day it's meant for. Posts sent for later got around it. One that is posted at once after all counts on that day.
 - If a background job crashes, its next round runs all the same. It used to stop until a restart.

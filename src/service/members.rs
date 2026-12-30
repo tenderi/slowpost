@@ -41,6 +41,9 @@ pub struct Member {
     pub layout: String,
     /// "normal", "large" or "larger": the size of the reading text.
     pub text_size: String,
+    /// When they left on their own. `None` if they're here, or if an admin
+    /// shut them out.
+    pub left_at: Option<String>,
 }
 
 impl Member {
@@ -81,7 +84,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size"
+        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size, left_at"
     };
 }
 
@@ -364,8 +367,14 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         }
     }
     // One transaction: whoever may not leave after all keeps everything.
+    let now = app.now();
     let mut tx = crate::db::begin(&app.db).await?;
-    apply_status(&mut tx, app.now(), me.id, "removed").await?;
+    apply_status(&mut tx, now, me.id, "removed").await?;
+    sqlx::query("UPDATE members SET left_at = ? WHERE id = ?")
+        .bind(crate::db::ts(now))
+        .bind(me.id)
+        .execute(&mut *tx)
+        .await?;
     keep_an_admin(&mut tx).await?;
     if erase {
         super::posts::erase_rows_of(&mut tx, me.id, &ups).await?;
@@ -393,20 +402,9 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
 }
 
 /// Whether an invite can bring them back: they left on their own, and no
-/// admin shut them out. An admin's change of status is always in the log, and
-/// leaving never is, so the newest entry tells which it was.
-pub async fn may_come_back(conn: &mut sqlx::SqliteConnection, m: &Member) -> Result<bool> {
-    if m.status != "removed" {
-        return Ok(false);
-    }
-    let by_admin: Option<String> = sqlx::query_scalar(
-        "SELECT detail FROM mod_log WHERE member_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
-    )
-    .bind(m.id)
-    .bind(super::moderation::action::STATUS)
-    .fetch_optional(conn)
-    .await?;
-    Ok(by_admin.is_none_or(|status| status == "active"))
+/// admin shut them out.
+pub fn may_come_back(m: &Member) -> bool {
+    m.status == "removed" && m.left_at.is_some()
 }
 
 /// Someone who left uses an invite. Their account is as they left it, in its
@@ -427,13 +425,15 @@ pub(super) async fn come_back(
     Ok(())
 }
 
+/// Every change of status goes through here, so `left_at` never outlives the
+/// departure it's about.
 async fn apply_status(
     conn: &mut sqlx::SqliteConnection,
     now: chrono::DateTime<chrono::Utc>,
     target_id: i64,
     status: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE members SET status = ? WHERE id = ?")
+    sqlx::query("UPDATE members SET status = ?, left_at = NULL WHERE id = ?")
         .bind(status)
         .bind(target_id)
         .execute(&mut *conn)

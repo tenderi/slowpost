@@ -268,9 +268,7 @@ pub async fn check_invite(app: &App, raw: &str, now: DateTime<Utc>) -> Result<In
 /// on their own: an invite brings them back (`members::may_come_back`).
 fn taken<T>(status: &str) -> Result<T> {
     if status == "removed" {
-        return invalid(
-            "An admin removed the account with that address. Ask an admin to let you back in.",
-        );
+        return invalid("Only an admin can let the account with that address back in. Ask one.");
     }
     invalid("That address already belongs to a member here. Sign in instead.")
 }
@@ -290,10 +288,7 @@ pub async fn start_join(
     // Not said to the one who asks: one invite could try out any number of
     // addresses. The email says it, to whoever has the address.
     let owner = members::by_email(app, &email).await?;
-    let returning = match &owner {
-        Some(o) => members::may_come_back(&mut *app.db.acquire().await?, o).await?,
-        None => false,
-    };
+    let returning = owner.as_ref().is_some_and(members::may_come_back);
     // They get their account back, and its name with it.
     let name = match &owner {
         Some(o) if returning => o.display_name.clone(),
@@ -353,7 +348,7 @@ fn already_here(app: &App, s: &settings::Settings, owner: &Member) -> Email {
     let text = if owner.status == "removed" {
         trf(
             lang,
-            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that an admin has removed, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that only an admin can let back in.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
             &[&owner.display_name, &s.instance_name],
         )
     } else {
@@ -564,7 +559,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
             }
             let email = email.unwrap_or_default();
             let id = if let Some(m) = members::by_email_in(&mut tx, &email).await? {
-                if !members::may_come_back(&mut tx, &m).await? {
+                if !members::may_come_back(&m) {
                     return taken(&m.status);
                 }
                 members::come_back(&mut tx, now, m.id, &inv.role).await?;

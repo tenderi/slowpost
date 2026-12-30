@@ -1763,8 +1763,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Tämä on pieni, yksityinen foorumi verkkaiselle keskustelulle. Tykkäyksiä tai syötteitä ei ole.",
     ),
     (
-        "An admin removed the account with that address. Ask an admin to let you back in.",
-        "Ylläpitäjä on poistanut tilin, jolla on tämä osoite. Pyydä ylläpitäjää päästämään sinut takaisin.",
+        "Only an admin can let the account with that address back in. Ask one.",
+        "Vain ylläpitäjä voi päästää takaisin tilin, jolla on tämä osoite. Pyydä sitä ylläpitäjältä.",
     ),
     (
         "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
@@ -1798,8 +1798,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Made on the server", "Luotu palvelimella"),
     (
-        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that an admin has removed, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
-        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka ylläpitäjä on poistanut, eikä kutsu palauta sellaista tiliä.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
+        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that only an admin can let back in.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka vain ylläpitäjä voi päästää takaisin.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
     ),
     (
         "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",

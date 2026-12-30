@@ -3860,6 +3860,7 @@ async fn an_address_that_has_an_account_is_told_only_by_email() {
         .await
         .unwrap();
     members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(h.reload(&anna).await.left_at.is_some());
     let left = told().await;
     assert!(left.contains("Hello Anna,") && left.contains("/login/"));
 }
@@ -3974,13 +3975,60 @@ async fn an_invite_doesnt_bring_back_someone_an_admin_shut_out() {
         assert_eq!(h.reload(&anna).await.status, status);
     }
     let err = auth::redeem(&h.app, &sent, h.now()).await.unwrap_err();
-    assert!(err.to_string().contains("Ask an admin"), "{err}");
+    assert!(err.to_string().contains("Only an admin"), "{err}");
     // Let in again and gone again, she can use the same link.
     set("active").await;
     assert!(auth::redeem(&h.app, &sent, h.now()).await.is_err());
     members::leave(&h.app, &anna, false).await.unwrap();
     assert!(auth::redeem(&h.app, &sent, h.now()).await.unwrap().returned);
-    assert_eq!(h.reload(&anna).await.status, "active");
+    let back = h.reload(&anna).await;
+    assert_eq!((back.status.as_str(), back.left_at), ("active", None));
+}
+
+/// Forums older than the admin log have removals that aren't in it, and
+/// nothing says who left. Only an admin lets those back in.
+#[tokio::test]
+async fn an_invite_doesnt_bring_back_someone_who_was_gone_before_the_upgrade() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bertta = h.join(Some(&admin), "Bertta", "member").await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    // As the upgrade finds her: removed, and not a word in the log.
+    sqlx::query("UPDATE members SET status = 'removed' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM mod_log")
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(logged, 0);
+    // One who leaves after it, beside her.
+    members::leave(&h.app, &bertta, false).await.unwrap();
+    let asks = async |m: &members::Member| {
+        let (_, raw) = auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap();
+        h.mail.take();
+        auth::start_join(&h.app, &raw, &m.email, "Somebody", h.now())
+            .await
+            .unwrap();
+        h.mail.take().pop().unwrap().text
+    };
+    let old = asks(&anna).await;
+    assert!(
+        old.contains("ask an admin") && !old.contains("/login/"),
+        "{old}"
+    );
+    assert!(asks(&bertta).await.contains("/login/"));
+    // Let back in by an admin, she can leave and come back like anyone.
+    members::set_status(&h.app, &admin, anna.id, "active")
+        .await
+        .unwrap();
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(asks(&anna).await.contains("/login/"));
 }
 
 #[tokio::test]

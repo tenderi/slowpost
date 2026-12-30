@@ -312,12 +312,21 @@ async fn language(
     let page = async { work.await.unwrap_or_else(|_| crashed()) };
     let page = crate::i18n::scope(lang, forum, page);
     let mut res = layout::page_scope(theme, behind.map(|m| m.display_name), page).await;
+    // Unless the page itself signs somebody in or out.
     if let Some(cookie) = cookie.and_then(|c| HeaderValue::from_str(&c).ok())
-        && !res.headers().contains_key(header::SET_COOKIE)
+        && !sets_session(res.headers())
     {
-        res.headers_mut().insert(header::SET_COOKIE, cookie);
+        res.headers_mut().append(header::SET_COOKIE, cookie);
     }
     res
+}
+
+/// Whether an answer gives or takes away a session cookie, by either name.
+fn sets_session(headers: &HeaderMap) -> bool {
+    headers.get_all(header::SET_COOKIE).iter().any(|v| {
+        let name = v.as_bytes().split(|b| *b == b'=').next();
+        name == Some(COOKIE.as_bytes()) || name == Some(HOST_COOKIE.as_bytes())
+    })
 }
 
 /// The longest message Amazon SNS sends.

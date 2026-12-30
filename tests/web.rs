@@ -6791,3 +6791,29 @@ async fn an_address_in_pieces_signs_in_from_the_page() {
     assert_eq!(owner(pieces).await, anna.id);
     assert_eq!(owner(whole).await, bob.id);
 }
+
+#[tokio::test]
+async fn a_page_with_a_cookie_of_its_own_renews_the_session_too() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let session = format!("slowpost_session={c};");
+        h.advance(chrono::Duration::days(89));
+        let r = send(&h, form("/language", Some(&c), "lang=fi")).await;
+        let set = cookies(&r);
+        assert_eq!(set.len(), 2, "{layout} {set:?}");
+        assert!(set.iter().any(|s| s.starts_with("slowpost_lang=fi;")));
+        assert!(set.iter().any(|s| s.starts_with(&session)), "{set:?}");
+        h.advance(chrono::Duration::days(89));
+        assert_eq!(send(&h, get("/", Some(&c))).await.status, StatusCode::OK);
+
+        // Signing out takes the cookie away and doesn't bring it back.
+        h.advance(chrono::Duration::days(1));
+        let r = send(&h, form("/logout", Some(&c), "")).await;
+        let set = cookies(&r);
+        assert!(!set.is_empty(), "{layout}");
+        assert!(set.iter().all(|s| s.contains("Max-Age=0")), "{set:?}");
+    }
+}

@@ -159,6 +159,8 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
     let s = auth::redeem(&app, &token, app.now())
         .await
         .map_err(|e| match e {
+            // Not a member yet, so there's nothing to sign in to.
+            AppError::Invalid(m) if m == auth::NAME_GONE => WebError(AppError::Invalid(m)),
             AppError::Forbidden(m) | AppError::Invalid(m) => WebError(AppError::Forbidden(
                 format!("{} {}", i18n::msg(&m), t("(Sign in at /login.)")),
             )),

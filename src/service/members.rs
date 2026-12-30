@@ -149,6 +149,36 @@ pub async fn list(app: &App) -> Result<Vec<Member>> {
     .await?)
 }
 
+/// Whether someone has this name. Those who have left keep theirs, since
+/// their posts are still shown under it; `left` counts them too.
+pub async fn name_in_use(
+    conn: &mut sqlx::SqliteConnection,
+    name: &str,
+    left: bool,
+) -> Result<bool> {
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT display_name FROM members WHERE ? OR status <> 'removed'")
+            .bind(left)
+            .fetch_all(conn)
+            .await?;
+    Ok(names.iter().any(|n| text::same_name(n, name)))
+}
+
+/// Refuses a name that somebody else has. One that two members had before
+/// this was checked stays with both until they change it.
+async fn check_name(conn: &mut sqlx::SqliteConnection, id: i64, name: &str) -> Result<()> {
+    let now: String = sqlx::query_scalar("SELECT display_name FROM members WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !text::same_name(&now, name) && name_in_use(conn, name, true).await? {
+        return invalid(NAME_IN_USE);
+    }
+    Ok(())
+}
+
+pub const NAME_IN_USE: &str = "That name is already in use here. Choose another.";
+
 pub async fn update_profile(
     app: &App,
     me: &Member,
@@ -162,6 +192,7 @@ pub async fn update_profile(
         return invalid("Choose daily, weekly or no digest.");
     }
     let mut tx = crate::db::begin(&app.db).await?;
+    check_name(&mut tx, me.id, &name).await?;
     skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query("UPDATE members SET display_name = ?, bio = ?, digest = ? WHERE id = ?")
         .bind(name)
@@ -248,6 +279,7 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
         _ => return invalid("Choose a text size."),
     };
     let mut tx = crate::db::begin(&app.db).await?;
+    check_name(&mut tx, me.id, &name).await?;
     skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query(
         "UPDATE members SET display_name = ?, bio = ?, signature = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",

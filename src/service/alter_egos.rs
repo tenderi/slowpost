@@ -33,7 +33,7 @@ pub async fn grant(app: &App, admin: &Member, member_id: i64) -> Result<()> {
         return invalid("That member isn't active.");
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let added = sqlx::query(
         "INSERT INTO alter_egos (member_id, admin_id, created_at)
          SELECT m.id, a.id, ?3 FROM members m, members a
@@ -83,7 +83,7 @@ pub async fn revoke(app: &App, admin: &Member, member_id: i64, admin_id: i64) ->
     }
     let ego = members::get(app, admin_id).await?;
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let ended = sqlx::query(
         "UPDATE alter_egos SET ended_at = ? WHERE member_id = ? AND admin_id = ? AND ended_at IS NULL",
     )
@@ -178,7 +178,7 @@ pub async fn act_as(
     // The write is the check. The right could end between a check made before
     // the transaction and the write, and what ended it would have found no
     // admin mode to clear.
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let switched = sqlx::query(
         "UPDATE sessions SET acting_as = ?1, acting_until = ?2
          WHERE id_hash = ?3 AND expires_at > ?4

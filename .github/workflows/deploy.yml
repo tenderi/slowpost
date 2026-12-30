@@ -15,12 +15,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
-
 jobs:
-  deploy:
+  build:
     # Only CI runs for pushes to this repository's main: a fork's pull request
     # from a branch named main must never deploy.
     if: >-
@@ -42,6 +38,34 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build a static binary
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: slowpost
+          path: target/x86_64-unknown-linux-musl/release/slowpost
+          if-no-files-found: error
+          retention-days: 1
+
+  # On its own, because a build runs code from every dependency, and this job
+  # has the key to the server.
+  deploy:
+    needs: build
+    # One at a time, so that a slow older run can't overtake a newer one after
+    # its look at main. All of them wait: by default GitHub keeps only the one
+    # that was queued last and cancels the others. When CI finishes out of
+    # order that is an older commit's, which skips itself.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slowpost
+          path: built
       - name: Send it to the server, unless main has moved on
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -51,5 +75,4 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
-          deploy/send.sh target/x86_64-unknown-linux-musl/release/slowpost \
-            "${{ github.event.workflow_run.head_sha }}"
+          deploy/send.sh built/slowpost "${{ github.event.workflow_run.head_sha }}"

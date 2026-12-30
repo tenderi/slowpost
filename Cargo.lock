@@ -2358,6 +2358,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicase",
+ "unicode-normalization",
  "url",
  "webpki-roots",
  "zip",

@@ -93,13 +93,41 @@ pub async fn get(app: &App, id: i64) -> Result<Member> {
         .ok_or(AppError::NotFound)
 }
 
+/// Whose address this is, as it was typed.
 pub async fn by_email(app: &App, email: &str) -> Result<Option<Member>> {
-    Ok(
-        sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE email = ?"))
-            .bind(email.trim())
-            .fetch_optional(&app.db)
-            .await?,
-    )
+    by_email_in(&mut *app.db.acquire().await?, email).await
+}
+
+/// The same, in the caller's transaction. An "ä" saved as two characters, as
+/// they were until December 2026, is the same letter. If two members have
+/// the address, one in each spelling, it's the one who has it as typed.
+pub async fn by_email_in(conn: &mut sqlx::SqliteConnection, email: &str) -> Result<Option<Member>> {
+    let typed = email.trim().to_lowercase();
+    let whole = text::composed(&typed);
+    let found = sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM members WHERE email IN (?1, ?2) ORDER BY email = ?1 DESC LIMIT 1"
+    ))
+    .bind(&typed)
+    .bind(&whole)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    // SQLite can't put letters together, so the few that aren't plain ASCII
+    // are compared here.
+    let others: Vec<Member> = sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM members WHERE email GLOB '*[^ -~]*' ORDER BY status = 'active' DESC, id"
+    ))
+    .fetch_all(conn)
+    .await?;
+    Ok(others
+        .into_iter()
+        .find(|m| whole.eq_ignore_ascii_case(&text::composed(&m.email))))
 }
 
 /// Everyone, active members first, then by name.

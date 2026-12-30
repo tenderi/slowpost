@@ -312,8 +312,8 @@ pub fn login_url(app: &App, raw: &str) -> String {
 /// Emails a sign-in link to an active member. Says nothing about whether the
 /// address belongs to anyone: the caller shows the same page either way.
 pub async fn request_login(app: &App, email: &str, now: DateTime<Utc>) -> Result<()> {
-    let email = text::email(email).map_err(AppError::Invalid)?;
-    let Some(m) = members::by_email(app, &email)
+    text::email(email).map_err(AppError::Invalid)?;
+    let Some(m) = members::by_email(app, email)
         .await?
         .filter(Member::is_active)
     else {
@@ -443,13 +443,8 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
                 );
             }
             let email = email.unwrap_or_default();
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM members WHERE email = ?")
-                    .bind(&email)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if let Some(status) = status {
-                return taken(&status);
+            if let Some(m) = members::by_email_in(&mut tx, &email).await? {
+                return taken(&m.status);
             }
             let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
                 .fetch_one(&mut *tx)
@@ -651,7 +646,7 @@ pub async fn request_email_change(
     now: DateTime<Utc>,
 ) -> Result<()> {
     let email = text::email(new_email).map_err(AppError::Invalid)?;
-    if email.eq_ignore_ascii_case(&me.email) {
+    if email.eq_ignore_ascii_case(&text::composed(&me.email)) {
         return invalid("That's already your address.");
     }
     if members::by_email(app, &email).await?.is_some() {
@@ -750,11 +745,8 @@ pub async fn confirm_email_change(app: &App, raw: &str, now: DateTime<Utc>) -> R
             "That link has expired or was used already. Change your address again from your profile.",
         );
     }
-    let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE email = ?")
-        .bind(&email)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if taken.is_some() {
+    let taken = members::by_email_in(&mut tx, &email).await?;
+    if taken.is_some_and(|m| m.id != id) {
         return invalid("That address belongs to another member now.");
     }
     // Every open link of theirs goes too: whoever can read the old mailbox

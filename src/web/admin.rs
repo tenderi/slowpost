@@ -1,10 +1,11 @@
 //! Admin pages: community settings, boards, members.
 
 use super::layout;
-use super::{Admin, Ctx, Flash, TEXT_LIMIT, WebResult, allow_body, go, go_error};
+use super::{
+    Admin, Ctx, Flash, Owner, Path, Query, TEXT_LIMIT, WebResult, allow_body, go, go_error,
+};
 use crate::db::parse_ts;
 use crate::domain::health::State as Health;
-use crate::domain::schedule;
 use crate::i18n::{Lang, t, tf};
 use crate::service::settings::{self, Settings};
 use crate::service::{
@@ -12,7 +13,7 @@ use crate::service::{
     undeliverable, uploads,
 };
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, State};
 use axum::routing::{get, post};
 use maud::{Html, html};
 use serde::Deserialize;
@@ -84,55 +85,66 @@ fn mb(bytes: i64) -> String {
     format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
 }
 
-fn settings_form(s: &Settings, boards: &[boards::Board], used: i64) -> Html {
-    let num = |name: &str, label: &str, hint: &str, v: i64| {
+/// The settings form, with what was typed in it if it's being given back.
+fn settings_form(
+    s: &Settings,
+    sent: Option<&HashMap<String, String>>,
+    boards: &[boards::Board],
+    used: i64,
+) -> Html {
+    let mut values: HashMap<&str, String> = s.to_pairs().into_iter().collect();
+    for (k, v) in sent.into_iter().flatten() {
+        values.insert(k, v.clone());
+    }
+    let v = |name: &str| values.get(name).map(String::as_str).unwrap_or_default();
+    let num = |name: &str, label: &str, hint: &str| {
         html! {
-            label { (label) " " span.hint { (hint) } input type="number" name=(name) value=(v) min="0"; }
+            label { (label) " " span.hint { (hint) } input type="number" name=(name) value=(v(name)) min="0"; }
         }
     };
     html! {
-        form.stack method="post" action="/admin/settings" {
-            label { (t("Forum name")) input type="text" name="instance_name" value=(s.instance_name) maxlength="60"; }
+        form.stack data-guard data-unsaved[sent.is_some()] method="post" action="/admin/settings" {
+            label { (t("Forum name")) input type="text" name="instance_name" value=(v("instance_name")) maxlength="60"; }
             label { (t("Language")) " " span.hint { (t("members can choose their own on their profile")) }
                 select name="language" {
-                    @for l in Lang::ALL { option value=(l.code()) selected[s.language == l] { (l.name()) } }
+                    @for l in Lang::ALL { option value=(l.code()) selected[v("language") == l.code()] { (l.name()) } }
                 }
             }
             p.small.muted { (t("The About page: Markdown; the community's norms, shown to every member. If one language is left empty, its readers see the other.")) }
             div.row.top {
-                label.grow { "Suomeksi" textarea name="about_fi" rows="10" lang="fi" { (s.about_fi) } }
-                label.grow { "In English" textarea name="about_en" rows="10" lang="en" { (s.about_en) } }
+                label.grow { "Suomeksi" textarea name="about_fi" rows="10" lang="fi" { (v("about_fi")) } }
+                label.grow { "In English" textarea name="about_en" rows="10" lang="en" { (v("about_en")) } }
             }
             h2 { (t("Pace")) }
             fieldset {
                 legend { (t("Delivery")) }
-                label.check { input type="radio" name="delivery" value="instant" checked[!s.batched];
+                label.check { input type="radio" name="delivery" value="instant" checked[v("delivery") == "instant"];
                     " " (t("Instantly: a post appears as soon as it's sent")) }
-                label.check { input type="radio" name="delivery" value="batches" checked[s.batched];
+                label.check { input type="radio" name="delivery" value="batches" checked[v("delivery") == "batches"];
                     " " (t("In batches at set times: calmer when there is a lot to read")) }
                 div.batch-settings {
                     label { (t("Delivery times")) " " span.hint { (t("1–4 a day, like 07:00, 18:00; used only in batches")) }
-                        input type="text" name="delivery_slots" value=(schedule::format_slots(&s.slots)); }
-                    (num("hold_minutes", t("Minimum hold, minutes"), t("a post sent closer than this to a delivery time waits for the next one"), s.hold_minutes))
+                        input type="text" name="delivery_slots" value=(v("delivery_slots")); }
+                    (num("hold_minutes", t("Minimum hold, minutes"), t("a post sent closer than this to a delivery time waits for the next one")))
                 }
                 p.small.muted { (t("Switching to instant delivers every waiting post within a minute.")) }
             }
             label { (t("Digest time")) " " span.hint { (t("when the daily (and Monday's weekly) digest goes out")) }
-                input type="text" name="digest_time" value=(s.digest_time.format("%H:%M")); }
-            (num("posts_per_thread_per_day", t("Posts per thread per day"), t("per member; 0 means no limit"), s.posts_per_thread_per_day))
+                input type="text" name="digest_time" value=(v("digest_time")); }
+            (num("posts_per_thread_per_day", t("Posts per thread per day"), t("per member; 0 means no limit")))
             h2 { (t("Images")) }
-            (num("max_upload_mb", t("Upload limit, MB"), t("per image"), s.max_upload_mb))
-            (num("max_full_quality_mb", t("Full-quality upload limit, MB"), t("per image kept at full quality"), s.max_full_quality_mb))
-            (num("storage_quota_mb", t("Storage quota per member, MB"), t("0 means no quota"), s.storage_quota_mb))
+            (num("max_upload_mb", t("Upload limit, MB"), t("per image")))
+            (num("max_full_quality_mb", t("Full-quality upload limit, MB"), t("per image kept at full quality")))
+            (num("storage_quota_mb", t("Storage quota per member, MB"), t("0 means no quota")))
             p.small.muted { (tf("Images take {} in all.", &[&mb(used)])) }
             h2 { (t("Invites")) }
             label { (t("Introductions board")) " " span.hint { (t("new members are invited to say hello there, on their first page and in their first email")) }
                 select name="intro_board" {
-                    option value="" selected[s.intro_board.is_none()] { (t("None")) }
-                    @for b in boards { option value=(b.id) selected[s.intro_board == Some(b.id)] { (b.name) } }
+                    option value="" selected[v("intro_board").is_empty()] { (t("None")) }
+                    @for b in boards { option value=(b.id) selected[v("intro_board") == b.id.to_string()] { (b.name) } }
                 }
             }
-            (num("invite_quota", t("Open invites per member"), t("0 means no limit; admins are never limited"), s.invite_quota))
+            (num("invite_quota", t("Open invites per member"), t("0 means no limit; admins are never limited")))
             div { button.primary type="submit" { (t("Save settings")) } }
         }
     }
@@ -145,7 +157,7 @@ async fn settings_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let used = uploads::storage_used(&app, None).await?;
-    let body = html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, &cx.boards, used)) };
+    let body = html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, None, &cx.boards, used)) };
     Ok(cx.page(t("Settings"), "admin", &flash, body))
 }
 
@@ -155,21 +167,16 @@ async fn settings_save(
     Form(form): Form<HashMap<String, String>>,
 ) -> WebResult {
     match Settings::from_map(&form) {
-        Ok(s) => {
+        Ok(mut s) => {
+            // The page may be older than the board's deletion, and SQLite may
+            // give the number to the next new board.
+            s.intro_board = settings::intro_board(&app, &s).await?.map(|b| b.id);
             settings::save(&app, &s).await?;
             Ok(go("/admin/settings", Some("Settings saved.")))
         }
         Err(msg) => {
             let cx = Ctx::new(&app, me).await?;
             let used = uploads::storage_used(&app, None).await?;
-            // Show the form as submitted, so nothing typed is lost.
-            let mut shown = cx.settings.clone();
-            if let Some(a) = form.get("about_fi") {
-                shown.about_fi = a.clone();
-            }
-            if let Some(a) = form.get("about_en") {
-                shown.about_en = a.clone();
-            }
             let flash = Flash {
                 notice: None,
                 error: Some(msg),
@@ -178,7 +185,7 @@ async fn settings_save(
                 t("Settings"),
                 "admin",
                 &flash,
-                html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&shown, &cx.boards, used)) },
+                html! { h1 { (t("Admin")) } (tabs("settings")) (settings_form(&cx.settings, Some(&form), &cx.boards, used)) },
             );
             *r.status_mut() = axum::http::StatusCode::BAD_REQUEST;
             Ok(r)
@@ -191,15 +198,36 @@ async fn boards_page(
     Admin(me): Admin,
     Query(flash): Query<Flash>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
-    let all = boards::list(&app).await?;
+    render_boards(&app, me, flash, None).await
+}
+
+/// The boards page; `sent` is a form that is given back, and its board (None
+/// for a new one).
+async fn render_boards(
+    app: &App,
+    me: members::Member,
+    flash: Flash,
+    sent: Option<(Option<i64>, &BoardForm)>,
+) -> WebResult {
+    let cx = Ctx::new(app, me).await?;
+    let mut all = boards::list(app).await?;
+    for b in &mut all {
+        if let Some((Some(id), f)) = sent
+            && id == b.id
+        {
+            b.name = f.name.clone();
+            b.description = f.description.clone();
+            b.template = f.template.clone();
+        }
+    }
+    let new = sent.filter(|(id, _)| id.is_none()).map(|(_, f)| f);
     let body = html! {
         h1 { (t("Admin")) }
         (tabs("boards"))
         p.muted { (t("Keep boards few. A board's address stays the same when it's renamed; only an empty board can be deleted.")) }
         @for (i, b) in all.iter().enumerate() {
             div.card {
-                form.stack method="post" action={"/admin/boards/" (b.id)} {
+                form.stack data-guard data-unsaved[sent.is_some_and(|(id, _)| id == Some(b.id))] method="post" action={"/admin/boards/" (b.id)} {
                     div.row {
                         label.grow { (t("Name")) input type="text" name="name" value=(b.name) maxlength="60" required; }
                         span.small.muted { "/b/" (b.slug) }
@@ -217,9 +245,9 @@ async fn boards_page(
             }
         }
         h2 { (t("New board")) }
-        form.stack method="post" action="/admin/boards" {
-            label { (t("Name")) input type="text" name="name" maxlength="60" required placeholder=(t("General")); }
-            label { (t("Description")) input type="text" name="description" maxlength="200"; }
+        form.stack data-guard data-unsaved[new.is_some()] method="post" action="/admin/boards" {
+            label { (t("Name")) input type="text" name="name" value=[new.map(|f| &f.name)] maxlength="60" required placeholder=(t("General")); }
+            label { (t("Description")) input type="text" name="description" value=[new.map(|f| &f.description)] maxlength="200"; }
             div { button.primary type="submit" { (t("Create board")) } }
         }
     };
@@ -236,10 +264,26 @@ struct BoardForm {
     template: String,
 }
 
-fn back(r: Result<(), AppError>, ok: &str) -> WebResult {
-    match r {
+/// Back to the boards page. A refused form comes back as it was sent, `id`
+/// being its board.
+async fn answer(
+    app: &App,
+    me: members::Member,
+    (id, f): (Option<i64>, &BoardForm),
+    result: Result<(), AppError>,
+    ok: &str,
+) -> WebResult {
+    match result {
         Ok(()) => Ok(go("/admin/boards", Some(ok))),
-        Err(AppError::Invalid(m)) => Ok(go_error("/admin/boards", &m)),
+        Err(AppError::Invalid(m)) => {
+            let flash = Flash {
+                notice: None,
+                error: Some(m),
+            };
+            let mut r = render_boards(app, me, flash, Some((id, f))).await?;
+            *r.status_mut() = axum::http::StatusCode::BAD_REQUEST;
+            Ok(r)
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -249,12 +293,9 @@ async fn board_create(
     Admin(me): Admin,
     Form(f): Form<BoardForm>,
 ) -> WebResult {
-    back(
-        boards::create(&app, &me, &f.name, &f.description)
-            .await
-            .map(|_| ()),
-        t("Board created."),
-    )
+    let r = boards::create(&app, &me, &f.name, &f.description).await;
+    let ok = t("Board created.");
+    answer(&app, me, (None, &f), r.map(|_| ()), ok).await
 }
 
 async fn board_update(
@@ -263,22 +304,45 @@ async fn board_update(
     Path(id): Path<i64>,
     Form(f): Form<BoardForm>,
 ) -> WebResult {
-    back(
-        boards::update(&app, &me, id, &f.name, &f.description, &f.template).await,
-        t("Board saved."),
-    )
+    let r = boards::update(&app, &me, id, &f.name, &f.description, &f.template).await;
+    answer(&app, me, (Some(id), &f), r, t("Board saved.")).await
 }
 
-async fn board_up(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::shift(&app, &me, id, true).await, t("Moved."))
+/// The buttons are in the board's form, so what was typed there is saved too.
+async fn move_board(app: App, me: members::Member, id: i64, f: BoardForm, up: bool) -> WebResult {
+    let mut r = boards::update(&app, &me, id, &f.name, &f.description, &f.template).await;
+    if r.is_ok() {
+        r = boards::shift(&app, &me, id, up).await;
+    }
+    answer(&app, me, (Some(id), &f), r, t("Moved.")).await
 }
 
-async fn board_down(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::shift(&app, &me, id, false).await, t("Moved."))
+async fn board_up(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Path(id): Path<i64>,
+    Form(f): Form<BoardForm>,
+) -> WebResult {
+    move_board(app, me, id, f, true).await
 }
 
-async fn board_delete(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
-    back(boards::delete(&app, &me, id).await, t("Board deleted."))
+async fn board_down(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Path(id): Path<i64>,
+    Form(f): Form<BoardForm>,
+) -> WebResult {
+    move_board(app, me, id, f, false).await
+}
+
+async fn board_delete(
+    State(app): State<App>,
+    Admin(me): Admin,
+    Path(id): Path<i64>,
+    Form(f): Form<BoardForm>,
+) -> WebResult {
+    let r = boards::delete(&app, &me, id).await;
+    answer(&app, me, (Some(id), &f), r, t("Board deleted.")).await
 }
 
 async fn members_page(
@@ -311,7 +375,7 @@ async fn members_page(
                 a href=(url) target="_blank" rel="noopener noreferrer" { (t("Allow it")) }
             }
         }
-        p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).")) }
+        p.muted { (t("Members listed under the person who invited them. Suspending or removing someone signs them out at once, cancels their open invites and turns posts still waiting for delivery back into drafts; delivered posts stay unless you delete them (for example, when they ask).")) }
         ul.tree {
             @for (m, path) in &tree {
                 li class={"depth" (path.len().min(6))} {
@@ -343,7 +407,7 @@ async fn members_page(
                                             button type="submit" { (tf("Stop them acting as {}", &[&ego.display_name])) }
                                         }
                                     }
-                                    @if m.is_active() && !links.contains(&(m.id, cx.me.id)) {
+                                    @if m.is_active() && !links.contains(&(m.id, cx.me.id)) && layout::behind().is_none() {
                                         form method="post" action=(layout::as_me(&format!("/admin/members/{}/alter-ego", m.id), &cx.me)) {
                                             button type="submit" { (tf("Let them act as {} (this account)", &[&cx.me.display_name])) }
                                         }
@@ -436,7 +500,7 @@ async fn member_mail(State(app): State<App>, Admin(_me): Admin, Path(id): Path<i
 }
 
 /// Lets the member act as the account the admin is using.
-async fn ego_grant(State(app): State<App>, Admin(me): Admin, Path(id): Path<i64>) -> WebResult {
+async fn ego_grant(State(app): State<App>, Owner(me): Owner, Path(id): Path<i64>) -> WebResult {
     back_members(
         alter_egos::grant(&app, &me, id)
             .await
@@ -496,14 +560,14 @@ async fn data_page(
         p { a.button href="/admin/export" download { (t("Download the whole forum")) } }
         p.small.muted { (t("Drafts and waiting posts are private to their authors and are not included. For a full backup, use the backups described in the deployment guide.")) }
         h2 { (t("Tidy up images")) }
-        p { (t("Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post.")) }
+        p { (t("Images that their post doesn't show are deleted once a day. This does it now. Those added in the last 24 hours are left alone, since someone may still be writing the text around them.")) }
         form method="post" action="/admin/data/prune" { button type="submit" { (t("Delete unused images")) } }
     };
     Ok(cx.page(t("Admin: data"), "admin", &flash, body))
 }
 
 async fn data_prune(State(app): State<App>, Admin(_me): Admin) -> WebResult {
-    let n = crate::service::uploads::prune(&app, None).await?;
+    let n = crate::service::uploads::prune(&app).await?;
     let msg = match n {
         0 => t("No unused images.").to_string(),
         1 => t("Deleted 1 unused image.").to_string(),
@@ -676,6 +740,7 @@ async fn log_page(
         a::EGO_GRANT => t("Let a member act as an admin account"),
         a::EGO_REVOKE => t("Ended a member's use of an admin account"),
         a::EGO_USE => t("Admin mode started by"),
+        a::INVITE_ADMIN => t("Made an invite for a new admin"),
         _ => t("Other"),
     };
     let detail = |e: &moderation::Entry| -> String {

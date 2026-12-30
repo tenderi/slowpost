@@ -9,6 +9,10 @@ Group=slowpost
 ExecStart=/usr/local/bin/slowpost --config /var/lib/slowpost/config.toml serve
 Restart=always
 RestartSec=5
+# The app gives requests on their way 10 seconds to finish.
+TimeoutStopSec=20
+# Each connection takes a file or two; the usual 1024 can run out.
+LimitNOFILE=8192
 # Optional: SLOWPOST_SMTP_PASSWORD=... and RUST_LOG=info
 EnvironmentFile=-/etc/slowpost/env
 

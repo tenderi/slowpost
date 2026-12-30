@@ -5,7 +5,6 @@
 pub static TABLE: &[(&str, &str)] = &[
     ("Boards", "Keskustelualueet"),
     ("Saved.", "Tallennettu."),
-    ("{} {}", "{} {}"),
     (
         "0 means no limit; admins are never limited",
         "0 = ei rajaa; ylläpitäjiä ei koskaan rajoiteta",
@@ -184,7 +183,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Export", "Vienti"),
     ("Follow", "Seuraa"),
     ("following", "seuraat"),
-    ("for keyboard shortcuts.", "näyttää pikanäppäimet."),
+    ("for keyboard shortcuts.", "nähdäksesi pikanäppäimet."),
     (
         "For practical announcements only",
         "Vain käytännön ilmoituksille",
@@ -201,7 +200,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("General", "Yleinen"),
     ("Give the passkey a name.", "Anna pääsyavaimelle nimi."),
     ("Goodbye", "Näkemiin"),
-    ("Go to Boards", "Siirry alueisiin"),
+    ("Go to Boards", "Siirry alueille"),
     ("Go to Home", "Siirry etusivulle"),
     ("Go to the forum", "Siirry foorumille"),
     ("Go to Yours", "Siirry omiin"),
@@ -213,8 +212,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Images", "Kuvat"),
     ("Images take {} in all.", "Kuvat vievät yhteensä {}."),
     (
-        "Images taken out of a post's text are deleted when the post is sent or saved. This also checks every older post.",
-        "Viestin tekstistä poistetut kuvat poistetaan, kun viesti lähetetään tai tallennetaan. Tämä tarkistaa myös kaikki vanhemmat viestit.",
+        "Images that their post doesn't show are deleted once a day. This does it now. Those added in the last 24 hours are left alone, since someone may still be writing the text around them.",
+        "Kuvat, joita niiden viesti ei näytä, poistetaan kerran päivässä. Tämä tekee sen heti. Viimeisen vuorokauden aikana lisätyt jätetään rauhaan, koska joku voi vielä kirjoittaa tekstiä niiden ympärille.",
     ),
     ("in {}", "alueella {}"),
     ("in 1 thread", "1 ketjussa"),
@@ -282,8 +281,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "jäsenet voivat valita oman kielensä profiilissaan",
     ),
     (
-        "Members listed under the person who invited them. Suspending or removing someone signs them out at once and cancels their open invites; their posts stay unless you delete them (for example, when they ask).",
-        "Jäsenet näkyvät kutsujansa alla. Jäsenen jäädyttäminen tai poistaminen kirjaa hänet heti ulos ja peruu hänen avoimet kutsunsa; viestit jäävät, ellet poista niitä (esimerkiksi hänen pyynnöstään).",
+        "Members listed under the person who invited them. Suspending or removing someone signs them out at once, cancels their open invites and turns posts still waiting for delivery back into drafts; delivered posts stay unless you delete them (for example, when they ask).",
+        "Jäsenet näkyvät kutsujansa alla. Jäsenen jäädyttäminen tai poistaminen kirjaa hänet heti ulos, peruu hänen avoimet kutsunsa ja palauttaa julkaisua odottavat viestit luonnoksiksi; julkaistut viestit jäävät, ellet poista niitä (esimerkiksi hänen pyynnöstään).",
     ),
     ("Minimum hold, minutes", "Vähimmäisodotus, minuuttia"),
     ("More →", "Lisää →"),
@@ -317,8 +316,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("No drafts.", "Ei luonnoksia."),
     ("No email", "Ei sähköpostia"),
     (
-        "No more emails from {}. Change your mind any time in your profile.",
-        "Ei enää sähköposteja foorumilta {}. Voit muuttaa mielesi milloin tahansa profiilissasi.",
+        "No more digests or follow emails from {}. Change your mind any time in your profile.",
+        "Foorumi {} ei enää lähetä sinulle koosteita eikä seurattujen ketjujen sähköposteja. Voit muuttaa mielesi milloin tahansa profiilissasi.",
     ),
     ("None.", "Ei yhtään."),
     ("No posts match.", "Ei osuvia viestejä."),
@@ -510,10 +509,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Osoite kuuluu jo täkäläiselle jäsenelle. Kirjaudu sisään.",
     ),
     (
-        "That address belongs to another member.",
-        "Osoite kuuluu toiselle jäsenelle.",
-    ),
-    (
         "That address belongs to another member now.",
         "Osoite kuuluu nyt toiselle jäsenelle.",
     ),
@@ -562,7 +557,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "That thread can't take replies yet.",
         "Ketjuun ei voi vielä vastata.",
     ),
-    ("That thread isn't there.", "Ketjua ei ole."),
     ("That thread no longer exists.", "Ketjua ei enää ole."),
     (
         "That would take you over your {} MB of image storage. Delete an old image post, or ask an admin.",
@@ -657,7 +651,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Unknown language.", "Tuntematon kieli."),
     ("Unknown role.", "Tuntematon rooli."),
     ("Unknown status.", "Tuntematon tila."),
-    ("{} unread thread(s)", "{} lukematonta ketjua"),
+    ("{} unread threads", "{} lukematonta ketjua"),
     ("Unsubscribe", "Peru tilaus"),
     (
         "Until it's delivered, you can edit or withdraw what you sent.",
@@ -723,8 +717,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Sinulla on {} viestiä odottamassa jakoa.",
     ),
     (
-        "You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.",
-        "Sinut kirjataan ulos, etkä voi enää kirjautua. Palataksesi tarvitset uuden kutsun.",
+        "You'll be signed out and won't be able to sign in again. To come back, ask an admin to let you in.",
+        "Sinut kirjataan ulos, etkä voi enää kirjautua sisään. Jos haluat palata, pyydä ylläpitäjää päästämään sinut takaisin.",
     ),
     (
         "Your address on {} was changed",
@@ -809,8 +803,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Hei {},\n\navaa tämä linkki ottaaksesi tämän osoitteen käyttöön foorumilla {}:\n\n{}\n\nLinkki toimii kerran, 24 tunnin ajan. Jos et pyytänyt tätä, jätä viesti huomiotta, niin mikään ei muutu.\n",
     ),
     (
-        "Hello {},\n\nYour address on {} is now {}. If you didn't do this, tell an admin.\n",
-        "Hei {},\n\nosoitteesi foorumilla {} on nyt {}. Jos et tehnyt tätä itse, kerro ylläpitäjälle.\n",
+        "Hello {},\n\nYour account on {} now has a new email address, and this one can't sign in to it any more. If you didn't do this, tell an admin.\n",
+        "Hei {},\n\ntililläsi foorumilla {} on nyt uusi sähköpostiosoite, eikä tällä osoitteella voi enää kirjautua sille. Jos et tehnyt tätä itse, kerro ylläpitäjälle.\n",
     ),
     (
         "Your post in \"{}\" on {} arrived. It will be delivered {}.\nUntil then you can edit or withdraw it: {}\n",
@@ -1112,7 +1106,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     (
         "Sent. Others will see it at {}; until then you can edit or withdraw it.",
-        "Lähetetty. Muut näkevät sen klo {}; siihen asti voit muokata tai perua sen.",
+        "Lähetetty. Muut näkevät sen {}; siihen asti voit muokata tai perua sen.",
     ),
     ("Post now", "Julkaise heti"),
     ("Hold my posts", "Pidätä viestejäni"),
@@ -1142,10 +1136,6 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("New posts have arrived.", "Uusia viestejä on saapunut."),
     ("Show new posts", "Näytä uudet viestit"),
-    (
-        "You're away until {}. No emails are sent to you meanwhile.",
-        "Olet poissa {} asti. Sillä välin sinulle ei lähetetä sähköpostia.",
-    ),
     ("I'm back", "Olen palannut"),
     ("While you were away", "Sillä aikaa kun olit poissa"),
     ("Nothing new since {}.", "Ei mitään uutta {} jälkeen."),
@@ -1612,8 +1602,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Show the post", "Näytä viesti"),
     (
-        "Only the admins see the report and who sent it. {} isn't told.",
-        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. {} ei saa tietää siitä.",
+        "Only the admins see the report and who sent it. If the writer is also one of them, they can see it too, but nobody emails them about it.",
+        "Vain ylläpitäjät näkevät ilmoituksen ja sen lähettäjän. Jos kirjoittaja on itsekin ylläpitäjä, hänkin voi nähdä sen, mutta hänelle ei lähetetä siitä sähköpostia.",
     ),
     ("What is wrong?", "Mikä on vialla?"),
     ("a sentence or two is enough", "lause tai kaksi riittää"),
@@ -1657,5 +1647,170 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "then press Send; until then you can edit or withdraw it",
         "paina sitten Lähetä; siihen asti voit muokata tai perua viestin",
+    ),
+    (
+        "A new address was asked for on {}",
+        "Foorumilla {} pyydettiin osoitteenvaihtoa",
+    ),
+    (
+        "Hello {},\n\nSomeone signed in to your account on {} asked to change its email address. Nothing changes until the link we sent to the new address is opened.\n\nIf it wasn't you, choose \"Sign out everywhere\" in your profile at once. That cancels the change. Then tell an admin:\n{}\n",
+        "Hei {},\n\ntilillesi foorumilla {} kirjautunut henkilö pyysi vaihtamaan sen sähköpostiosoitteen. Mikään ei muutu, ennen kuin uuteen osoitteeseen lähettämämme linkki avataan.\n\nJos se et ollut sinä, valitse heti profiilistasi ”Kirjaudu ulos kaikkialta”. Se peruu vaihdon. Kerro sitten ylläpitäjälle:\n{}\n",
+    ),
+    (
+        "You can't do that in admin mode. Sign in to the admin account itself first.",
+        "Tätä ei voi tehdä ylläpitotilassa. Kirjaudu ensin itse ylläpitotilille.",
+    ),
+    (
+        "To change this account's address, add a passkey to it or leave the forum with it, sign in to the account itself. Admin mode can't do that.",
+        "Jos haluat vaihtaa tämän tilin osoitteen, lisätä sille pääsyavaimen tai poistua sillä foorumilta, kirjaudu itse tilille. Ylläpitotilassa se ei onnistu.",
+    ),
+    (
+        "Not saved: this draft was changed on another page. Press Save draft to see both.",
+        "Ei tallennettu: tätä luonnosta on muutettu toisella sivulla. Paina Tallenna luonnos, niin näet molemmat.",
+    ),
+    ("Adding the image", "Lisätään kuvaa"),
+    ("The image couldn't be added.", "Kuvaa ei voitu lisätä."),
+    (
+        "The post was sent while the image was being added, so the image was left out.",
+        "Viesti lähetettiin, kun kuvaa vasta lisättiin, joten kuva jäi pois.",
+    ),
+    (
+        "The draft on this page was sent or discarded after you opened it, so nothing was saved. If you still want the text below, send or save it again.",
+        "Tämän sivun luonnos lähetettiin tai hylättiin sen jälkeen, kun avasit sivun, joten mitään ei tallennettu. Jos haluat yhä käyttää alla olevaa tekstiä, lähetä tai tallenna se uudelleen.",
+    ),
+    (
+        "This was sent or changed after you opened this page, so nothing was saved. Both versions are below. Saving yours replaces the other.",
+        "Tämä lähetettiin tai sitä muutettiin sen jälkeen, kun avasit sivun, joten mitään ei tallennettu. Molemmat versiot ovat alla. Jos tallennat omasi, se korvaa toisen.",
+    ),
+    (
+        "This draft was changed on another page after you opened this one, so nothing was saved. Both versions are below. Saving or sending yours replaces the other.",
+        "Luonnosta muutettiin toisella sivulla sen jälkeen, kun avasit tämän, joten mitään ei tallennettu. Molemmat versiot ovat alla. Jos tallennat tai lähetät omasi, se korvaa toisen.",
+    ),
+    ("The version that is saved now", "Tallennettu versio"),
+    (
+        "That image has too many pixels. The most is 65 megapixels.",
+        "Kuvassa on liikaa pikseleitä. Enintään 65 megapikseliä käy.",
+    ),
+    (
+        "That image is too large to process. Make it smaller, or save it as a JPEG, and try again.",
+        "Kuva on liian suuri käsiteltäväksi. Pienennä sitä tai tallenna se JPEG-muodossa ja yritä uudelleen.",
+    ),
+    (
+        "That image file couldn't be read. It may be damaged.",
+        "Kuvatiedostoa ei voitu lukea. Se voi olla vioittunut.",
+    ),
+    ("Choose a display name.", "Valitse näyttönimi."),
+    (
+        "Keep the name under {} characters.",
+        "Nimessä saa olla enintään {} merkkiä.",
+    ),
+    ("The thread needs a title.", "Ketju tarvitsee otsikon."),
+    (
+        "Keep the title under {} characters.",
+        "Otsikossa saa olla enintään {} merkkiä.",
+    ),
+    (
+        "Keep the bio under {} characters.",
+        "Esittelyssä saa olla enintään {} merkkiä.",
+    ),
+    (
+        "Write something before sending.",
+        "Kirjoita jotain ennen lähettämistä.",
+    ),
+    (
+        "That post is too long for one message. Split it in two?",
+        "Viesti on liian pitkä. Jakaisitko sen kahtia?",
+    ),
+    (
+        "That doesn't look like an email address.",
+        "Tuo ei näytä sähköpostiosoitteelta.",
+    ),
+    (
+        "Give at least one delivery time, like 07:00.",
+        "Anna vähintään yksi jakoaika, esim. 07:00.",
+    ),
+    (
+        "At most {} delivery times a day.",
+        "Enintään {} jakoaikaa päivässä.",
+    ),
+    (
+        "'{}' is not a time like 07:00.",
+        "”{}” ei ole kellonaika muodossa 07:00.",
+    ),
+    (
+        "{} must be a whole number from {} to {}.",
+        "{}: anna kokonaisluku väliltä {}–{}.",
+    ),
+    ("The minimum hold", "Vähimmäisodotus"),
+    ("The upload limit", "Latausraja"),
+    ("The full-quality limit", "Täyslaatuisen kuvan raja"),
+    ("The storage quota", "Tallennuskiintiö"),
+    ("The posts-per-day limit", "Viestejä ketjuun päivässä"),
+    ("The invite quota", "Avoimia kutsuja jäsentä kohden"),
+    ("Unknown board.", "Tuntematon alue."),
+    (
+        "HEIC photos can't be read here. On an iPhone, pick the photo from the photo library (it is converted to JPEG on the way), or set Camera → Formats → Most Compatible.",
+        "HEIC-kuvia ei voi käyttää täällä. Valitse kuva iPhonessa kuvakirjastosta (se muuntuu samalla JPEG-muotoon) tai valitse asetuksista Kamera → Muodot → Yhteensopivin.",
+    ),
+    (
+        "Only JPEG, PNG and WebP images can be uploaded.",
+        "Vain JPEG-, PNG- ja WebP-kuvia voi lisätä.",
+    ),
+    ("{} Your draft is saved.", "{} Luonnoksesi on tallessa."),
+    ("To the newest threads", "Uusimpiin ketjuihin"),
+    (
+        "This is a small, private forum for slow conversation. There are no likes or feeds.",
+        "Tämä on pieni, yksityinen foorumi verkkaiselle keskustelulle. Tykkäyksiä tai syötteitä ei ole.",
+    ),
+    (
+        "That address belonged to someone who has left. Ask an admin to let them back in.",
+        "Osoite kuului jäsenelle, joka on lähtenyt. Pyydä ylläpitäjää päästämään hänet takaisin.",
+    ),
+    (
+        "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+        "Täällä otetaan rauhallisesti: {} viesti(ä) ketjuun päivässä. Luonnoksesi on tallessa; valitse sille toinen päivä.",
+    ),
+    (
+        "This forum takes it slow: {} post(s) per thread per day. This one goes out on the day you chose.",
+        "Täällä otetaan rauhallisesti: {} viesti(ä) ketjuun päivässä. Tämä lähtee valitsemanasi päivänä.",
+    ),
+    (
+        "This draft was changed on another page just as you sent it. Check the text and send it again.",
+        "Luonnosta muutettiin toisella sivulla juuri, kun lähetit sen. Tarkista teksti ja lähetä uudelleen.",
+    ),
+    (
+        "That post was withdrawn just now. Its text is in your drafts.",
+        "Viesti peruttiin juuri. Sen teksti on luonnoksissasi.",
+    ),
+    ("Sign in as {}", "Kirjaudu nimellä {}"),
+    ("Your address on {}", "Osoitteesi foorumilla {}"),
+    (
+        "Hello {},\n\nSomeone with an account on {} asked to use this address for it. It's the address of your account there already, and an address can have only one, so nothing changed.\n\nIf it was you, choose another address. If it wasn't, you don't need to do anything.\n",
+        "Hei {},\n\nJoku, jolla on tunnus foorumilla {}, pyysi saada käyttää tätä osoitetta. Se on jo sinun tunnuksesi osoite, ja osoite voi kuulua vain yhdelle tunnukselle, joten mikään ei muuttunut.\n\nJos se olit sinä, valitse toinen osoite. Jos et ollut, sinun ei tarvitse tehdä mitään.\n",
+    ),
+    (
+        "Made an invite for a new admin",
+        "Loi kutsun uudelle ylläpitäjälle",
+    ),
+    (
+        "Other open invites that make admins",
+        "Muiden avoimet kutsut, joilla tulee ylläpitäjäksi",
+    ),
+    ("Made on the server", "Luotu palvelimella"),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka käyttäjä on lähtenyt foorumilta, eikä kutsu palauta sellaista tiliä.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
+    ),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Olet jo sen jäsen, joten mikään ei muuttunut.\n\nJos se olit sinä, kirjaudu sisään täällä:\n{}\n\nJos et, voit jättää tämän viestin huomiotta.\n",
+    ),
+    ("image", "kuva"),
+    ("1 unread thread", "1 lukematon ketju"),
+    ("1 new", "1 uusi"),
+    ("And 1 more thread below.", "Ja 1 ketju lisää alla."),
+    (
+        "This board looks empty, but someone has started a thread on it that isn't out yet, so it can't be deleted.",
+        "Alue näyttää tyhjältä, mutta joku on aloittanut sille ketjun, jota ei ole vielä julkaistu, joten sitä ei voi poistaa.",
     ),
 ];

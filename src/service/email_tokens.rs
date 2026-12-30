@@ -28,23 +28,28 @@ pub async fn get_or_create(app: &App, m: &Member, kind: Kind) -> Result<String> 
         Kind::New(b) => ("new", None, Some(b)),
         Kind::Unsub => ("unsub", None, None),
     };
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT token FROM email_tokens WHERE member_id = ? AND kind = ?
-         AND COALESCE(thread_id, 0) = COALESCE(?, 0) AND COALESCE(board_id, 0) = COALESCE(?, 0)",
-    )
-    .bind(m.id)
-    .bind(k)
-    .bind(thread)
-    .bind(board)
-    .fetch_optional(&app.db)
-    .await?;
-    if let Some(t) = existing {
+    let existing = async || -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT token FROM email_tokens WHERE member_id = ? AND kind = ?
+             AND COALESCE(thread_id, 0) = COALESCE(?, 0) AND COALESCE(board_id, 0) = COALESCE(?, 0)",
+        )
+        .bind(m.id)
+        .bind(k)
+        .bind(thread)
+        .bind(board)
+        .fetch_optional(&app.db)
+        .await?)
+    };
+    if let Some(t) = existing().await? {
         return Ok(t);
     }
     // 20 hex chars (80 bits): short enough for an address, long enough to guess never.
     let token = super::random_token()[..20].to_string();
+    // A page and a digest may both make the first one. Everyone gets the one
+    // that was stored.
     sqlx::query(
-        "INSERT INTO email_tokens (token, member_id, kind, thread_id, board_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email_tokens (token, member_id, kind, thread_id, board_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
     )
     .bind(&token)
     .bind(m.id)
@@ -54,7 +59,7 @@ pub async fn get_or_create(app: &App, m: &Member, kind: Kind) -> Result<String> 
     .bind(ts(app.now()))
     .execute(&app.db)
     .await?;
-    Ok(token)
+    existing().await?.ok_or(super::AppError::NotFound)
 }
 
 pub async fn find(app: &App, token: &str) -> Result<Option<Token>> {

@@ -77,7 +77,8 @@ impl Settings {
         Duration::minutes(self.hold_minutes)
     }
 
-    fn to_pairs(&self) -> Vec<(&'static str, String)> {
+    /// Every setting as text, under the names the admin form uses.
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         vec![
             ("instance_name", self.instance_name.clone()),
             ("about_fi", self.about_fi.clone()),
@@ -216,7 +217,7 @@ pub async fn load(app: &App) -> Result<Settings> {
 }
 
 pub async fn save(app: &App, s: &Settings) -> Result<()> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     for (k, v) in s.to_pairs() {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

@@ -4,11 +4,11 @@
 //! (a POST) spends the link. Mail scanners that fetch every link in a message
 //! would otherwise use up sign-in links before their owner could.
 
-use super::{COOKIE, WebError, WebResult, cookie_value, layout};
+use super::{Path, Query, SIGNED_OUT, WebError, WebResult, layout, session_id, signed_out};
 use crate::i18n::{self, t, tf};
 use crate::service::{App, AppError, auth, members, settings};
 use axum::Router;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -33,7 +33,8 @@ async fn site(app: &App) -> String {
 pub fn session_cookie(app: &App, raw_id: &str) -> String {
     let secure = if app.cfg.https() { "; Secure" } else { "" };
     format!(
-        "{COOKIE}={raw_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        "{}={raw_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        super::session_cookie_name(app),
         auth::SESSION_TTL.num_seconds()
     )
 }
@@ -53,8 +54,18 @@ fn login_form(email: &str, error: Option<&str>, passkeys: bool) -> maud::Html {
     }
 }
 
-async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
-    if let Some(raw) = cookie_value(&headers, COOKIE)
+#[derive(Deserialize)]
+struct LoginQuery {
+    #[serde(rename = "signed-out")]
+    signed_out: Option<String>,
+}
+
+async fn login_page(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(q): Query<LoginQuery>,
+) -> WebResult {
+    if let Some(raw) = session_id(&app, &headers)
         && auth::session(&app, &raw, app.now()).await?.is_some()
     {
         return Ok(Redirect::to("/").into_response());
@@ -67,6 +78,7 @@ async fn login_page(State(app): State<App>, headers: HeaderMap) -> WebResult {
             main.narrow {
                 h1 { (site) }
                 p { (t("A private forum. Members sign in with a link sent to their email, or with a passkey; there are no passwords.")) }
+                @if q.signed_out.is_some() { (layout::forget_pages()) }
                 (login_form("", None, app.cfg.passkeys_possible()))
                 p.muted.small { (t("New here? You need an invite link from a member.")) }
             }
@@ -83,10 +95,13 @@ struct EmailForm {
 async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebResult {
     let site = site(&app).await;
     match crate::domain::text::email(&f.email) {
-        Ok(email) => {
+        Ok(_) => {
             // In the background: sending takes a while and can fail, and
             // either would tell a stranger that the address is a member's.
+            let email = f.email.clone();
+            let busy = app.outbox.enter();
             tokio::spawn(async move {
+                let _busy = busy;
                 if let Err(e) = auth::request_login(&app, &email, app.now()).await {
                     tracing::error!("sending a sign-in link failed: {e:#}");
                 }
@@ -118,14 +133,21 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
 
 async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
     let site = site(&app).await;
+    // The link may have come from someone else, for an account of theirs.
+    let label = match auth::link_is_for(&app, &token, app.now()).await? {
+        Some(name) => tf("Sign in as {}", &[&name]),
+        None => t("Sign in").to_string(),
+    };
     Ok(layout::bare_site(
         t("Sign in"),
         &site,
         html! {
             main.narrow {
                 h1 { (site) }
-                form method="post" action={"/login/" (token)} {
-                    button.primary.big type="submit" autofocus { (t("Sign in")) }
+                // No `action`: the form goes back to this page's own address,
+                // so nothing in the link can choose another one.
+                form method="post" {
+                    button.primary.big type="submit" autofocus { (label) }
                 }
             }
         },
@@ -148,11 +170,10 @@ async fn confirm(State(app): State<App>, Path(token): Path<String>) -> WebResult
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
-    if let Some(raw) = cookie_value(&headers, COOKIE) {
+    if let Some(raw) = session_id(&app, &headers) {
         let _ = auth::logout(&app, &raw).await;
     }
-    let cookie = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
+    (signed_out(&app), Redirect::to(SIGNED_OUT)).into_response()
 }
 
 fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud::Html {
@@ -170,6 +191,7 @@ fn join_form(token: &str, name: &str, email: &str, error: Option<&str>) -> maud:
 async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
     let inv = auth::check_invite(&app, &token, app.now()).await?;
     let site = site(&app).await;
+    let batched = crate::service::settings::load(&app).await?.batched;
     let inviter = match inv.created_by {
         Some(id) => Some(members::get(&app, id).await?.display_name),
         None => None,
@@ -182,7 +204,8 @@ async fn invite_page(State(app): State<App>, Path(token): Path<String>) -> WebRe
                 h1 { (tf("You're invited to {}", &[&site])) }
                 p {
                     @if let Some(n) = &inviter { (tf("{} invited you.", &[n])) " " }
-                    (t("This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds."))
+                    @if batched { (t("This is a small, private forum for slow conversation: posts are delivered a few times a day, and there are no likes or feeds.")) }
+                    @else { (t("This is a small, private forum for slow conversation. There are no likes or feeds.")) }
                 }
                 (join_form(&token, "", "", None))
             }

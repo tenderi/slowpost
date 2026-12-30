@@ -3,7 +3,7 @@
 //! It's about the machine, not about what members do.
 
 use super::{App, Result, settings};
-use crate::db::{parse_ts, ts};
+use crate::db::{parse_ts, returned, ts};
 use crate::domain::health::{self, Backups, State};
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
@@ -44,6 +44,8 @@ impl Job {
 #[derive(Debug, Default)]
 pub struct Jobs {
     pub background: Job,
+    /// Delivering posts, which also goes on while the emails take long.
+    pub deliveries: Job,
     /// Reading the mailbox for emailed posts.
     pub inbox: Job,
 }
@@ -104,8 +106,9 @@ pub async fn sent(app: &App, result: &anyhow::Result<()>) -> Result<()> {
         sqlx::query_scalar("INSERT INTO mail_failures (at, error) VALUES (?, ?) RETURNING id")
             .bind(now)
             .bind(health::without_addresses(&format!("{e:#}")))
-            .fetch_one(&app.db)
-            .await?;
+            .fetch_all(&app.db)
+            .await
+            .and_then(returned)?;
     sqlx::query("DELETE FROM mail_failures WHERE id <= ?")
         .bind(id - KEEP)
         .execute(&app.db)
@@ -173,8 +176,14 @@ pub async fn report(app: &App, now: DateTime<Utc>) -> Result<Report> {
         at,
         error: None,
     };
+    let deliveries = app.jobs.deliveries.check(app.started, now);
+    let background = if deliveries.state == State::Check {
+        deliveries
+    } else {
+        app.jobs.background.check(app.started, now)
+    };
     Ok(Report {
-        background: app.jobs.background.check(app.started, now),
+        background,
         mail,
         inbox: reads_mail.then(|| app.jobs.inbox.check(app.started, now)),
         disk: disk(app),

@@ -3955,3 +3955,101 @@ async fn moving_an_old_thread_isnt_logged_as_a_rename() {
     let actions: Vec<_> = log.iter().map(|e| e.action.as_str()).collect();
     assert_eq!(actions, ["move"]);
 }
+
+/// Anna's replies to a thread, each meant for a day of its own, on a forum
+/// that allows one a day.
+async fn one_for_each_day(h: &H, days: std::ops::RangeInclusive<u32>) -> (Member, i64, Vec<i64>) {
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for day in days {
+        let d = posts::save_reply(&h.app, &anna, t.id, &format!("day {day}"), h.now())
+            .await
+            .unwrap();
+        let at = Some(hel(2026, 12, day, 9, 0));
+        posts::send_at(&h.app, &anna, d.id, at, h.now())
+            .await
+            .unwrap();
+        ids.push(d.id);
+    }
+    (anna, t.id, ids)
+}
+
+#[tokio::test]
+async fn posts_sent_at_once_share_the_daily_cap() {
+    // Three posted early, all at the same moment.
+    let h = h_instant().await;
+    let (anna, _, ids) = one_for_each_day(&h, 21..=23).await;
+    let now = h.now();
+    let (a, b, c) = tokio::join!(
+        posts::deliver_now(&h.app, &anna, ids[0], now),
+        posts::deliver_now(&h.app, &anna, ids[1], now),
+        posts::deliver_now(&h.app, &anna, ids[2], now),
+    );
+    let went = [a.is_ok(), b.is_ok(), c.is_ok()];
+    assert_eq!(went.iter().filter(|w| **w).count(), 1, "{went:?}");
+    for ((id, went), day) in ids.iter().zip(went).zip(21..) {
+        let p = posts::get_post(&h.app, *id).await.unwrap();
+        if went {
+            assert_eq!(p.status, "delivered");
+        } else {
+            let meant = Some(hel(2026, 12, day, 9, 0));
+            assert_eq!((p.status.as_str(), p.not_before()), ("waiting", meant));
+        }
+    }
+
+    // One posted early while another is sent.
+    let h = h_instant().await;
+    let (anna, t, ids) = one_for_each_day(&h, 21..=21).await;
+    let d = posts::save_reply(&h.app, &anna, t, "today", h.now())
+        .await
+        .unwrap();
+    let now = h.now();
+    let (early, sent) = tokio::join!(
+        posts::deliver_now(&h.app, &anna, ids[0], now),
+        posts::send(&h.app, &anna, d.id, now),
+    );
+    assert!(early.is_ok() != sent.is_ok(), "{early:?} {sent:?}");
+
+    // Replies without a draft (by email).
+    let h = h_instant().await;
+    let (anna, t, _) = one_for_each_day(&h, 21..=21).await;
+    let now = h.now();
+    let (a, b) = tokio::join!(
+        posts::reply_now(&h.app, &anna, t, "one", now),
+        posts::reply_now(&h.app, &anna, t, "two", now),
+    );
+    assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+}
+
+#[tokio::test]
+async fn a_post_that_couldnt_go_out_early_keeps_its_day() {
+    let h = h_instant().await;
+    let (anna, _, ids) = one_for_each_day(&h, 21..=21).await;
+    sqlx::query(
+        "CREATE TEMP TRIGGER stuck BEFORE UPDATE OF status ON posts WHEN NEW.status = 'delivered'
+         BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+    )
+    .execute(&h.app.db)
+    .await
+    .unwrap();
+    assert!(
+        posts::deliver_now(&h.app, &anna, ids[0], h.now())
+            .await
+            .is_err()
+    );
+    sqlx::query("DROP TRIGGER stuck")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(h.deliver().await, 0, "it isn't its day yet");
+    let p = posts::get_post(&h.app, ids[0]).await.unwrap();
+    assert_eq!(p.not_before(), Some(hel(2026, 12, 21, 9, 0)));
+    h.set(hel(2026, 12, 21, 9, 0));
+    assert_eq!(h.deliver().await, 1);
+}

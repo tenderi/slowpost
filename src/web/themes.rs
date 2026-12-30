@@ -1,13 +1,15 @@
 //! Theme pages: choosing a theme, writing one, and the theme stylesheets.
 
 use super::layout;
-use super::{Admin, COOKIE, Ctx, Flash, Viewer, WebError, WebResult, cookie_value, go, go_error};
+use super::{
+    Admin, Ctx, Flash, Path, Query, Viewer, WebError, WebResult, go, go_error, session_id,
+};
 use crate::domain::theme::{self, LowContrast, Problem};
 use crate::i18n::{t, tf};
 use crate::service::themes::{self, Pick, ThemeRow};
 use crate::service::{App, AppError, auth};
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -237,6 +239,8 @@ struct Editor<'a> {
     name: &'a str,
     source: &'a str,
     shared: bool,
+    /// A stored theme's colours, unchanged: they can be saved.
+    kept: bool,
     error: Option<String>,
 }
 
@@ -268,7 +272,7 @@ fn editor(mut cx: Ctx, e: Editor<'_>, preview: bool) -> Response {
         @if !low.is_empty() {
             div.errors role="alert" {
                 ul { @for c in &low { li { (contrast_text(c)) } } }
-                @if low.iter().any(|c| c.blocking) {
+                @if !e.kept && low.iter().any(|c| c.blocking) {
                     p.small { (t("A theme with text this hard to read can be previewed but not saved.")) }
                 }
             }
@@ -339,6 +343,7 @@ async fn new_page(
             name: &name,
             source: &source,
             shared: false,
+            kept: false,
             error: None,
         },
         false,
@@ -386,6 +391,7 @@ async fn new_save(
             name: &f.name,
             source: &source,
             shared,
+            kept: false,
             error,
         },
         f.action == "preview",
@@ -403,6 +409,7 @@ async fn edit_page(State(app): State<App>, Viewer(me): Viewer, Path(id): Path<i6
             name: &r.name,
             source: &r.source,
             shared: r.shared,
+            kept: themes::kept(&r.source, &r.source),
             error: None,
         },
         false,
@@ -415,7 +422,7 @@ async fn edit_save(
     Path(id): Path<i64>,
     Form(f): Form<EditorForm>,
 ) -> WebResult {
-    themes::own(&app, &me, id).await?;
+    let stored = themes::own(&app, &me, id).await?;
     let source = f.source();
     let shared = f.shared.is_some();
     let mut error = None;
@@ -435,6 +442,7 @@ async fn edit_save(
             name: &f.name,
             source: &source,
             shared,
+            kept: themes::kept(&stored.source, &source),
             error,
         },
         f.action == "preview",
@@ -466,7 +474,7 @@ async fn stylesheet(
     let Some((key, hash)) = file.strip_suffix(".css").and_then(|s| s.rsplit_once('-')) else {
         return Err(WebError(AppError::NotFound));
     };
-    let session = match cookie_value(&headers, COOKIE) {
+    let session = match session_id(&app, &headers) {
         Some(raw) => auth::session_state(&app, &raw, app.now()).await?,
         None => None,
     };

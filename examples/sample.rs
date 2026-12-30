@@ -125,7 +125,10 @@ async fn main() -> anyhow::Result<()> {
     println!("  {}", login_link(&mail)?);
     println!("Stop with Ctrl-C. Start again for a fresh forum.");
     let listener = tokio::net::TcpListener::bind(&app.cfg.listen).await?;
-    tokio::spawn(slowpost::scheduler::run(app.clone()));
+    tokio::spawn(slowpost::scheduler::run(
+        app.clone(),
+        slowpost::scheduler::TICK,
+    ));
     let router = slowpost::web::router(app);
     axum::serve(listener, router)
         .with_graceful_shutdown(async {

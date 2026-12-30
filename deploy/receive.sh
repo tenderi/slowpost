@@ -7,13 +7,17 @@
 # and pin the deploy key to it in /root/.ssh/authorized_keys:
 #   restrict,command="/usr/local/lib/slowpost/receive" ssh-ed25519 AAAA... slowpost-deploy
 # A leaked key can then hand the server a Slowpost binary and do nothing else.
-# The binary arrives on stdin.
+# The binary arrives on stdin, and its SHA-256 as the command that ssh was
+# given, so that half an upload is never installed.
+#
+# The sender can go away at any moment (a cancelled workflow, a lost
+# connection). What has begun is finished all the same, rollback included.
 #
 # This script never runs what it receives: it runs as root, and nothing about
 # the upload proves where it came from. Only the service runs the binary, as
 # its own unprivileged user.
 #
-# Steps: check the upload (static x86-64 ELF, plausible size); snapshot the
+# Steps: check the upload (checksum, static x86-64 ELF, size); snapshot the
 # database (migrations run on start, so the old binary may refuse a migrated
 # database); keep the current binary as slowpost.prev; move the new one in;
 # restart. The service must stay active on one PID for 30 s and answer
@@ -36,7 +40,15 @@ HEALTH=${SLOWPOST_HEALTH_URL:-http://127.0.0.1:8080/healthz}
 WAIT=${SLOWPOST_STABLE_WAIT:-5}
 UNIT=slowpost
 
-log() { echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*" | tee -a "$LOG"; }
+# The log file first. Writing to a sender who has gone fails, and must not
+# end the script.
+trap '' PIPE
+log() {
+    local line
+    line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*"
+    echo "$line" >> "$LOG"
+    echo "$line" 2>/dev/null || true
+}
 
 exec 9>"$LOCK"
 flock -w 600 9 || { log "another deploy is still running"; exit 1; }
@@ -66,8 +78,15 @@ fi
 if ! file -b "$NEW" | grep -q "ELF 64-bit LSB.*x86-64.*static"; then
     log "REFUSED: not a static x86-64 ELF ($(file -b "$NEW" | cut -c1-80))"; exit 1
 fi
-chmod 0755 "$NEW"
 new_sum=$(sha256sum "$NEW" | cut -d' ' -f1)
+want_sum=${SSH_ORIGINAL_COMMAND:-}
+if ! [[ "$want_sum" =~ ^[0-9a-f]{64}$ ]]; then
+    log "REFUSED: no SHA-256 came with the upload (deploy/send.sh sends it)"; exit 1
+fi
+if [ "$new_sum" != "$want_sum" ]; then
+    log "REFUSED: $size bytes arrived, not the binary that was sent (${new_sum:0:12}, not ${want_sum:0:12})"; exit 1
+fi
+chmod 0755 "$NEW"
 cur_sum=$(sha256sum "$BIN" 2>/dev/null | cut -d' ' -f1 || echo none)
 if [ "$new_sum" = "$cur_sum" ]; then
     if [ "$(systemctl is-active "$UNIT")" = active ] && healthy; then
@@ -83,6 +102,8 @@ fi
 # A consistent copy of the live database, WAL included.
 install -d -m 700 "$SNAP_DIR"
 snap=
+# The service owns the folder, and root would follow its link anywhere.
+if [ -L "$DB" ]; then log "$DB is a symbolic link; not deploying"; exit 1; fi
 if [ -e "$DB" ]; then
     snap=$SNAP_DIR/forum-$(date -u +%Y%m%dT%H%M%SZ)-${cur_sum:0:12}.db
     sqlite3 "$DB" ".backup '$snap'" || { log "database snapshot FAILED; not deploying"; exit 1; }
@@ -109,7 +130,7 @@ systemctl stop "$UNIT" || true
 if [ -n "$snap" ]; then
     rm -f "$DB-wal" "$DB-shm"
     install -m 640 "$snap" "$DB"
-    chown "$DB_OWNER" "$DB"
+    chown -h "$DB_OWNER" "$DB"
     log "database restored from $snap"
 fi
 cp -p "$BIN.prev" "$BIN"

@@ -1822,4 +1822,12 @@ pub static TABLE: &[(&str, &str)] = &[
         "Tervetuloa takaisin. Koosteita ei lähetetä, ennen kuin otat ne tästä käyttöön.",
     ),
     ("left", "lähtenyt"),
+    (
+        "That name is already in use here. Choose another.",
+        "Nimi on jo käytössä täällä. Valitse toinen.",
+    ),
+    (
+        "That name is already in use here. Open your invite again and choose another.",
+        "Nimi on jo käytössä täällä. Avaa kutsusi uudelleen ja valitse toinen.",
+    ),
 ];

@@ -285,6 +285,12 @@ pub async fn start_join(
     let inv = check_invite(app, raw_invite, now).await?;
     let email = text::email(email).map_err(AppError::Invalid)?;
     let name = text::display_name(display_name).map_err(AppError::Invalid)?;
+    // The answer depends on the name alone, never on whose the address is. So
+    // the name of someone who has left is let through here, or they would be
+    // told apart from everyone else when they come back; `redeem` checks it.
+    if members::name_in_use(&mut *app.db.acquire().await?, &name, false).await? {
+        return invalid(members::NAME_IN_USE);
+    }
     // Not said to the one who asks: one invite could try out any number of
     // addresses. The email says it, to whoever has the address.
     let owner = members::by_email(app, &email).await?;
@@ -326,6 +332,10 @@ pub async fn start_join(
         .await
         .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
 }
+
+/// For a confirmed address whose chosen name can't be had.
+pub const NAME_GONE: &str =
+    "That name is already in use here. Open your invite again and choose another.";
 
 /// The link that brings back someone who left on their own.
 fn come_back(s: &settings::Settings, owner: &Member, url: &str) -> Email {
@@ -566,6 +576,11 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
                 returned = true;
                 m.id
             } else {
+                let name = name.unwrap_or_default();
+                if members::name_in_use(&mut tx, &name, true).await? {
+                    // Nothing is saved, so the invite still works.
+                    return invalid(NAME_GONE);
+                }
                 let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
                     .fetch_one(&mut *tx)
                     .await?;
@@ -574,7 +589,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
                      VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 )
                 .bind(&email)
-                .bind(name.unwrap_or_default())
+                .bind(&name)
                 .bind(&inv.role)
                 .bind(inv.created_by)
                 .bind(max_seq)

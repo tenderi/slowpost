@@ -96,6 +96,17 @@ pub fn display_name(s: &str) -> Result<String, String> {
     Ok(s)
 }
 
+/// Whether two names look the same: capitals, unseen characters and other
+/// ways of writing the same letters make no difference.
+pub fn same_name(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let looks = |s: &str| {
+        let s: String = one_line(s).chars().filter(|c| !joins(*c)).collect();
+        s.nfkc().collect::<String>().to_lowercase()
+    };
+    looks(a) == looks(b)
+}
+
 pub fn title(s: &str) -> Result<String, String> {
     let s = one_line(s);
     if !visible(&s) {
@@ -235,6 +246,16 @@ mod tests {
         assert_eq!(display_name("  Anna   Virtanen ").unwrap(), "Anna Virtanen");
         assert!(display_name(" ").is_err());
         assert!(display_name(&"x".repeat(41)).is_err());
+        for (other, same) in [
+            ("väinö  SALO", true),
+            ("Va\u{308}ino\u{308} Salo", true),
+            ("Vä\u{200D}inö Sa\u{200B}lo", true),
+            ("Ｖäinö Salo", true),
+            ("Vaino Salo", false),
+            ("Väinö S", false),
+        ] {
+            assert_eq!(same_name("Väinö Salo", other), same, "{other:?}");
+        }
         assert_eq!(title("A\n title").unwrap(), "A title");
         assert!(title("").is_err());
         assert!(title(&"ä".repeat(151)).is_err());

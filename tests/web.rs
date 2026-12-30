@@ -7120,3 +7120,38 @@ async fn admins_see_who_left_and_can_still_remove_them() {
         assert_eq!(h.reload(&anna).await.left_at, None);
     }
 }
+
+#[tokio::test]
+async fn a_name_in_use_is_refused_and_the_form_comes_back() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let body = "display_name=admin&bio=About+me&digest=off";
+        let r = send(&h, form("/profile", Some(&c), body)).await;
+        assert!(r.body.contains("That name is already in use"), "{layout}");
+        assert!(r.body.contains("value=\"admin\"") && r.body.contains("About me"));
+
+        let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap();
+        let invite = format!("/invite/{raw}");
+        let join = |name: &str| format!("display_name={name}&email=new%40example.org");
+        let r = send(&h, form(&invite, None, &join("ANNA"))).await;
+        assert!(r.body.contains("That name is already in use"), "{layout}");
+        assert!(r.body.contains("value=\"ANNA\"") && r.body.contains("new@example.org"));
+
+        // Taken while the email was on its way.
+        send(&h, form(&invite, None, &join("Bertta"))).await;
+        let link = format!("/login/{}", h.last_link_token());
+        slowpost::service::members::update_profile(&h.app, &anna, "Bertta", "", "off")
+            .await
+            .unwrap();
+        let r = send(&h, form(&link, None, "")).await;
+        assert!(r.body.contains("Open your invite again"), "{layout}");
+        assert!(!r.body.contains("Sign in at"), "{layout}");
+        assert!(send(&h, get(&invite, None)).await.body.contains("Join"));
+    }
+}

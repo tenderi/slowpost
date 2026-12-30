@@ -3953,7 +3953,7 @@ async fn an_invite_doesnt_bring_back_someone_an_admin_shut_out() {
             .await
             .unwrap();
         h.mail.take();
-        auth::start_join(&h.app, &raw, &anna.email, "Anna", h.now())
+        auth::start_join(&h.app, &raw, &anna.email, "Eve", h.now())
             .await
             .unwrap();
         let text = h.mail.take().pop().unwrap().text;
@@ -4095,6 +4095,92 @@ async fn an_invite_doesnt_bring_back_someone_who_was_gone_before_the_upgrade() {
         .unwrap();
     members::leave(&h.app, &anna, false).await.unwrap();
     assert!(asks(&anna).await.contains("/login/"));
+}
+
+#[tokio::test]
+async fn no_two_members_have_the_same_name() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let left = h.join(Some(&admin), "Väinö", "member").await;
+    members::leave(&h.app, &left, false).await.unwrap();
+    let invite = async || {
+        auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap()
+            .1
+    };
+    let join = async |raw: &str, email: &str, name: &str| {
+        auth::start_join(&h.app, raw, email, name, h.now()).await
+    };
+    // A member's name is refused at once, whoever has the address.
+    let raw = invite().await;
+    let mut answers = Vec::new();
+    for email in ["new@example.org", &anna.email, &left.email] {
+        let err = join(&raw, email, "anna").await.unwrap_err();
+        answers.push(format!("{err:?}"));
+    }
+    assert!(answers[0].contains("already in use"), "{answers:?}");
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+
+    // The name of someone who has left is theirs too, but the page mustn't
+    // tell a stranger which address is theirs. The link says it.
+    h.mail.take();
+    join(&raw, "new@example.org", "väinö").await.unwrap();
+    let err = auth::redeem(&h.app, &h.last_link_token(), h.now()).await;
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("Open your invite again"), "{err}");
+    // So it does if two are choosing the same name.
+    let other = invite().await;
+    join(&raw, "new@example.org", "Pekka").await.unwrap();
+    let first = h.last_link_token();
+    join(&other, "other@example.org", "PEKKA").await.unwrap();
+    let second = h.last_link_token();
+    let pekka = auth::redeem(&h.app, &first, h.now()).await.unwrap();
+    assert!(auth::redeem(&h.app, &second, h.now()).await.is_err());
+    join(&other, "other@example.org", "Pekka K").await.unwrap();
+    let link = h.last_link_token();
+    assert!(auth::redeem(&h.app, &link, h.now()).await.unwrap().joined);
+
+    // Nor can a member change to one.
+    let pekka = members::get(&h.app, pekka.member_id).await.unwrap();
+    for name in ["Anna", "ANNA", "Väinö", "Va\u{308}ino\u{308}"] {
+        let err = members::update_profile(&h.app, &pekka, name, "New bio", "off").await;
+        assert!(err.unwrap_err().to_string().contains("already in use"));
+        assert_eq!(h.reload(&pekka).await.bio, "", "nothing is saved");
+    }
+    let pekka = members::update_profile(&h.app, &pekka, "PEKKA", "", "off")
+        .await
+        .unwrap();
+    assert_eq!(pekka.display_name, "PEKKA", "one's own, written otherwise");
+
+    // Whoever left has it when they come back.
+    let raw = invite().await;
+    join(&raw, &left.email, "Väinö").await.unwrap();
+    let s = auth::redeem(&h.app, &h.last_link_token(), h.now()).await;
+    assert!(s.unwrap().returned);
+    assert_eq!(h.reload(&left).await.display_name, "Väinö");
+}
+
+/// Two members may have had one name before that was refused.
+#[tokio::test]
+async fn an_old_double_name_can_be_kept_but_not_taken_again() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    h.join(Some(&admin), "Bertta", "member").await;
+    sqlx::query("UPDATE members SET display_name = 'Anna'")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let set = async |name: &str| {
+        members::update_profile(&h.app, &anna, name, "Hello", "daily")
+            .await
+            .map(|m| (m.display_name, m.bio))
+    };
+    assert_eq!(set("Anna").await.unwrap(), ("Anna".into(), "Hello".into()));
+    set("Anna K").await.unwrap();
+    assert!(set("Anna").await.is_err());
 }
 
 #[tokio::test]

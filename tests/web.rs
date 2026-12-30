@@ -7017,3 +7017,106 @@ async fn an_older_theme_can_be_unshared_in_the_editor() {
         assert_eq!((&*name, shared), ("Mine", false));
     }
 }
+
+#[tokio::test]
+async fn someone_who_left_comes_back_with_an_invite() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let profile = send(&h, get("/profile", Some(&c))).await.body;
+        assert!(profile.contains("ask a member for an invite"), "{layout}");
+        let body = format!("as={}&sure=on", anna.id);
+        let r = send(&h, form("/profile/leave", Some(&c), &body)).await;
+        assert!(r.body.contains("Goodbye"), "{layout}");
+
+        let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap();
+        let body = "display_name=Anna&email=anna%40example.org";
+        let r = send(&h, form(&format!("/invite/{raw}"), None, body)).await;
+        assert!(r.body.contains("One more step"), "{layout}");
+        let link = format!("/login/{}", h.last_link_token());
+        let page = send(&h, get(&link, None)).await.body;
+        assert!(page.contains("Sign in as Anna"), "{layout}");
+        let r = send(&h, form(&link, None, "")).await;
+        assert!(r.location().starts_with("/profile?notice=Welcome+back"));
+        let c = cookies(&r)[0].split(['=', ';']).nth(1).unwrap();
+        let page = send(&h, get(r.location(), Some(c))).await.body;
+        assert!(page.contains("Digests are off until"), "{layout}");
+        assert!(!page.contains("id=\"welcome\""), "{layout}: isn't new");
+    }
+}
+
+#[tokio::test]
+async fn everyone_sees_that_a_member_is_suspended() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let pekka = h.join(Some(&admin), "Pekka", "member").await;
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let badges = async || {
+            let page = send(&h, get("/members", Some(&c))).await.body;
+            let at = page.find(&format!("id=\"member-{}\"", pekka.id))?;
+            Some(page[at..].split("</li>").next()?.contains(">suspended<"))
+        };
+        for (status, badge) in [
+            ("active", Some(false)),
+            ("suspended", Some(true)),
+            ("removed", None),
+        ] {
+            slowpost::service::members::set_status(&h.app, &admin, pekka.id, status)
+                .await
+                .unwrap();
+            assert_eq!(badges().await, badge, "{layout} {status}");
+        }
+    }
+}
+
+/// Both are gone, but an invite brings back only the one who left, unless an
+/// admin removes them too.
+#[tokio::test]
+async fn admins_see_who_left_and_can_still_remove_them() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let status = format!("/admin/members/{}/status", anna.id);
+        // The badge, and the changes on offer.
+        let shown = async || {
+            let page = send(&h, get("/admin/members", Some(&c))).await.body;
+            let row = &page[page.find("anna@example.org").unwrap()..];
+            let row = row.split("/role\"").next().unwrap();
+            let before = &page[..page.find("anna@example.org").unwrap()];
+            let name = &before[before.rfind("<b>Anna</b>").unwrap()..];
+            let badge = ["left", "removed", "suspended"]
+                .into_iter()
+                .find(|b| name.contains(&format!(">{b}<")));
+            let offers: Vec<&str> = ["active", "suspended", "removed"]
+                .into_iter()
+                .filter(|s| row.contains(&format!("value=\"{s}\"")))
+                .collect();
+            (badge, offers)
+        };
+        assert_eq!(shown().await, (None, vec!["suspended", "removed"]));
+        slowpost::service::members::leave(&h.app, &anna, false)
+            .await
+            .unwrap();
+        let all = vec!["active", "suspended", "removed"];
+        assert_eq!(shown().await, (Some("left"), all), "{layout}");
+        let r = send(&h, form(&status, Some(&c), "value=removed")).await;
+        assert!(r.status.is_redirection(), "{layout}");
+        assert_eq!(
+            shown().await,
+            (Some("removed"), vec!["active", "suspended"]),
+            "{layout}"
+        );
+        assert_eq!(h.reload(&anna).await.left_at, None);
+    }
+}

@@ -3819,28 +3819,22 @@ async fn putting_letters_together_isnt_an_edit() {
 }
 
 #[tokio::test]
-async fn an_invite_doesnt_bring_back_someone_who_left() {
+async fn an_address_that_has_an_account_is_told_only_by_email() {
     let h = h().await;
     let admin = h.admin().await;
     let anna = h.join(Some(&admin), "Anna", "member").await;
     let kalle = h.join(Some(&admin), "Kalle", "member").await;
-    let invite = async || {
-        auth::create_invite(&h.app, Some(&kalle), "member", h.now())
-            .await
-            .unwrap()
-            .1
-    };
-    let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Anna", h.now()).await;
+    let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Eve", h.now()).await;
     // The page says the same whoever has the address, also when no email
     // goes out; what it is is said in the email.
-    let told = async |member: bool| {
-        let raw = invite().await;
+    let told = async || {
+        let (_, raw) = auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap();
         h.mail.take();
         join(&raw).await.unwrap();
         let mail = h.mail.take().pop().unwrap();
         assert_eq!(mail.to, anna.email);
-        assert!(!mail.text.contains("/login/"), "no link that signs in");
-        assert_eq!(mail.text.contains("/login\n"), member);
         *h.mail.fail.lock().unwrap() = true;
         let taken = join(&raw).await.unwrap_err();
         let free = auth::start_join(&h.app, &raw, "nobody@example.org", "N", h.now()).await;
@@ -3854,27 +3848,253 @@ async fn an_invite_doesnt_bring_back_someone_who_left() {
         assert!(join(&raw).await.is_err());
         mail.text
     };
-    assert!(told(true).await.contains("a member there already"));
-
-    // She confirms an address elsewhere and leaves before using the link.
+    let member = told().await;
+    assert!(member.contains("a member there already") && member.contains("/login\n"));
+    assert!(!member.contains("/login/"), "no link that signs in");
+    members::set_status(&h.app, &admin, anna.id, "removed")
+        .await
+        .unwrap();
+    let removed = told().await;
+    assert!(removed.contains("ask an admin") && !removed.contains("/login"));
+    members::set_status(&h.app, &admin, anna.id, "active")
+        .await
+        .unwrap();
     members::leave(&h.app, &anna, false).await.unwrap();
-    assert!(told(false).await.contains("ask an admin"));
-    sqlx::query("UPDATE members SET email = 'other@example.org' WHERE id = ?")
+    assert!(h.reload(&anna).await.left_at.is_some());
+    let left = told().await;
+    assert!(left.contains("Hello Anna,") && left.contains("/login/"));
+}
+
+#[tokio::test]
+async fn an_invite_brings_back_someone_who_left() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    let b = h.board(&admin, "General").await;
+    // An admin who left comes back as what the invite makes them.
+    for (name, was, invited_as) in [
+        ("Anna", "member", "member"),
+        ("Bertta", "admin", "member"),
+        ("Cecilia", "member", "admin"),
+    ] {
+        let m = h.join(Some(&admin), name, was).await;
+        let (t, _) = posts::new_thread(&h.app, &m, b.id, name, "Hello", true, h.now())
+            .await
+            .unwrap();
+        members::leave(&h.app, &m, false).await.unwrap();
+        posts::new_thread(&h.app, &admin, b.id, "Meanwhile", "News", true, h.now())
+            .await
+            .unwrap();
+
+        let by = if invited_as == "admin" {
+            &admin
+        } else {
+            &kalle
+        };
+        let (inv, raw) = auth::create_invite(&h.app, Some(by), invited_as, h.now())
+            .await
+            .unwrap();
+        // The address decides whose account it is, not the name.
+        auth::start_join(&h.app, &raw, &m.email, "Somebody", h.now())
+            .await
+            .unwrap();
+        let link = h.last_link_token();
+        let shown = auth::link_is_for(&h.app, &link, h.now()).await.unwrap();
+        assert_eq!(shown.as_deref(), Some(name));
+        assert_eq!(h.reload(&m).await.status, "removed", "not before the link");
+        let s = auth::redeem(&h.app, &link, h.now()).await.unwrap();
+        assert_eq!((s.member_id, s.joined, s.returned), (m.id, false, true));
+
+        let back = auth::session(&h.app, &s.raw_id, h.now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (back.display_name.as_str(), back.role.as_str()),
+            (name, invited_as)
+        );
+        assert_eq!(back.invited_by, Some(admin.id), "the tree stays as it was");
+        assert_eq!(back.digest, "off");
+        let newest: i64 = sqlx::query_scalar("SELECT MAX(seq) FROM posts")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(back.last_digest_seq, newest, "no backlog by email");
+        assert_eq!(
+            posts::get_thread(&h.app, t.id).await.unwrap().created_by,
+            m.id
+        );
+        // The invite and the link are spent.
+        assert!(auth::check_invite(&h.app, &raw, h.now()).await.is_err());
+        assert!(auth::redeem(&h.app, &link, h.now()).await.is_err());
+        let used: Option<i64> = sqlx::query_scalar("SELECT used_by FROM invites WHERE id = ?")
+            .bind(inv.id)
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(used, Some(m.id));
+    }
+}
+
+/// Any member can make an invite, so one mustn't undo what an admin did.
+#[tokio::test]
+async fn an_invite_doesnt_bring_back_someone_an_admin_shut_out() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    let set = async |status: &str| {
+        members::set_status(&h.app, &admin, anna.id, status)
+            .await
+            .unwrap()
+    };
+    let link = async || {
+        let (_, raw) = auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap();
+        h.mail.take();
+        auth::start_join(&h.app, &raw, &anna.email, "Anna", h.now())
+            .await
+            .unwrap();
+        let text = h.mail.take().pop().unwrap().text;
+        let rest = text.split("/login/").nth(1)?;
+        Some(rest.split_whitespace().next().unwrap().to_string())
+    };
+    for status in ["suspended", "removed"] {
+        set(status).await;
+        assert!(link().await.is_none(), "{status}");
+        set("active").await;
+    }
+    // Let back in, she leaves on her own. An admin may still change their
+    // mind while the link is on its way.
+    members::leave(&h.app, &anna, false).await.unwrap();
+    let sent = link().await.expect("a link that brings her back");
+    for status in ["suspended", "removed"] {
+        set(status).await;
+        assert!(auth::redeem(&h.app, &sent, h.now()).await.is_err());
+        assert_eq!(h.reload(&anna).await.status, status);
+    }
+    let err = auth::redeem(&h.app, &sent, h.now()).await.unwrap_err();
+    assert!(err.to_string().contains("Only an admin"), "{err}");
+    // Let in again and gone again, she can use the same link.
+    set("active").await;
+    assert!(auth::redeem(&h.app, &sent, h.now()).await.is_err());
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(auth::redeem(&h.app, &sent, h.now()).await.unwrap().returned);
+    let back = h.reload(&anna).await;
+    assert_eq!((back.status.as_str(), back.left_at), ("active", None));
+}
+
+/// "Remove" from a page opened before she left is still an admin's decision.
+#[tokio::test]
+async fn removing_someone_who_left_shuts_them_out() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    members::leave(&h.app, &anna, false).await.unwrap();
+    auth::start_join(&h.app, &raw, &anna.email, "Anna", h.now())
+        .await
+        .unwrap();
+    let link = h.last_link_token();
+    let logged = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM mod_log WHERE member_id = ? AND detail = 'removed'",
+        )
+        .bind(anna.id)
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(logged().await, 0);
+    // The second time changes nothing, so it isn't logged.
+    for _ in 0..2 {
+        members::set_status(&h.app, &admin, anna.id, "removed")
+            .await
+            .unwrap();
+        assert_eq!(logged().await, 1);
+    }
+    assert!(auth::redeem(&h.app, &link, h.now()).await.is_err());
+    let anna = h.reload(&anna).await;
+    assert_eq!((anna.status.as_str(), anna.left_at), ("removed", None));
+}
+
+/// Her request to leave was on its way when the admin acted.
+#[tokio::test]
+async fn leaving_doesnt_replace_what_an_admin_decided() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &anna, b.id, "Hello", "Text", true, h.now())
+        .await
+        .unwrap();
+    for status in ["suspended", "removed"] {
+        members::set_status(&h.app, &admin, anna.id, status)
+            .await
+            .unwrap();
+        for erase in [false, true] {
+            assert!(members::leave(&h.app, &anna, erase).await.is_err());
+            let now = h.reload(&anna).await;
+            assert_eq!((now.status.as_str(), now.left_at), (status, None));
+            assert_eq!(now.digest, anna.digest);
+        }
+    }
+    let kept: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM posts WHERE thread_id = ? AND body_md = 'Text'")
+            .bind(t.id)
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+    assert_eq!(kept, 1, "nothing was erased");
+}
+
+/// Forums older than the admin log have removals that aren't in it, and
+/// nothing says who left. Only an admin lets those back in.
+#[tokio::test]
+async fn an_invite_doesnt_bring_back_someone_who_was_gone_before_the_upgrade() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bertta = h.join(Some(&admin), "Bertta", "member").await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    // As the upgrade finds her: removed, and not a word in the log.
+    sqlx::query("UPDATE members SET status = 'removed' WHERE id = ?")
         .bind(anna.id)
         .execute(&h.app.db)
         .await
         .unwrap();
-    join(&invite().await).await.unwrap();
-    let token = h.last_link_token();
-    sqlx::query("UPDATE members SET email = ? WHERE id = ?")
-        .bind(&anna.email)
-        .bind(anna.id)
-        .execute(&h.app.db)
+    let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM mod_log")
+        .fetch_one(&h.app.db)
         .await
         .unwrap();
-    let err = auth::redeem(&h.app, &token, h.now()).await.unwrap_err();
-    assert!(err.to_string().contains("Ask an admin"), "{err}");
-    assert_eq!(h.reload(&anna).await.status, "removed");
+    assert_eq!(logged, 0);
+    // One who leaves after it, beside her.
+    members::leave(&h.app, &bertta, false).await.unwrap();
+    let asks = async |m: &members::Member| {
+        let (_, raw) = auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap();
+        h.mail.take();
+        auth::start_join(&h.app, &raw, &m.email, "Somebody", h.now())
+            .await
+            .unwrap();
+        h.mail.take().pop().unwrap().text
+    };
+    let old = asks(&anna).await;
+    assert!(
+        old.contains("ask an admin") && !old.contains("/login/"),
+        "{old}"
+    );
+    assert!(asks(&bertta).await.contains("/login/"));
+    // Let back in by an admin, she can leave and come back like anyone.
+    members::set_status(&h.app, &admin, anna.id, "active")
+        .await
+        .unwrap();
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(asks(&anna).await.contains("/login/"));
 }
 
 #[tokio::test]

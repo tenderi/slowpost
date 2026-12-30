@@ -717,8 +717,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Sinulla on {} viestiä odottamassa jakoa.",
     ),
     (
-        "You'll be signed out and won't be able to sign in again. To come back, ask an admin to let you in.",
-        "Sinut kirjataan ulos, etkä voi enää kirjautua sisään. Jos haluat palata, pyydä ylläpitäjää päästämään sinut takaisin.",
+        "You'll be signed out and won't be able to sign in again. To come back, ask a member for an invite and use it with this same address.",
+        "Sinut kirjataan ulos, etkä voi enää kirjautua sisään. Jos haluat palata, pyydä joltakin jäseneltä kutsu ja käytä sitä tällä samalla osoitteella.",
     ),
     (
         "Your address on {} was changed",
@@ -1763,8 +1763,8 @@ pub static TABLE: &[(&str, &str)] = &[
         "Tämä on pieni, yksityinen foorumi verkkaiselle keskustelulle. Tykkäyksiä tai syötteitä ei ole.",
     ),
     (
-        "That address belonged to someone who has left. Ask an admin to let them back in.",
-        "Osoite kuului jäsenelle, joka on lähtenyt. Pyydä ylläpitäjää päästämään hänet takaisin.",
+        "Only an admin can let the account with that address back in. Ask one.",
+        "Vain ylläpitäjä voi päästää takaisin tilin, jolla on tämä osoite. Pyydä sitä ylläpitäjältä.",
     ),
     (
         "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
@@ -1798,8 +1798,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     ("Made on the server", "Luotu palvelimella"),
     (
-        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
-        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka käyttäjä on lähtenyt foorumilta, eikä kutsu palauta sellaista tiliä.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
+        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that only an admin can let back in.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka vain ylläpitäjä voi päästää takaisin.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
     ),
     (
         "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
@@ -1813,4 +1813,13 @@ pub static TABLE: &[(&str, &str)] = &[
         "This board looks empty, but someone has started a thread on it that isn't out yet, so it can't be deleted.",
         "Alue näyttää tyhjältä, mutta joku on aloittanut sille ketjun, jota ei ole vielä julkaistu, joten sitä ei voi poistaa.",
     ),
+    (
+        "Hello {},\n\nOpen this link to come back to {}:\n\n{}\n\nYou get back the account you left, under the same name. The link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
+        "Hei {},\n\navaa tämä linkki palataksesi foorumille {}:\n\n{}\n\nSaat takaisin entisen tilisi samalla nimellä. Linkki toimii kerran, 24 tunnin ajan. Jos et odottanut tätä, voit jättää viestin huomiotta.\n",
+    ),
+    (
+        "Welcome back. Digests are off until you turn them on here.",
+        "Tervetuloa takaisin. Koosteita ei lähetetä, ennen kuin otat ne tästä käyttöön.",
+    ),
+    ("left", "lähtenyt"),
 ];

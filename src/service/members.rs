@@ -41,6 +41,9 @@ pub struct Member {
     pub layout: String,
     /// "normal", "large" or "larger": the size of the reading text.
     pub text_size: String,
+    /// When they left on their own. `None` if they're here, or if an admin
+    /// shut them out.
+    pub left_at: Option<String>,
 }
 
 impl Member {
@@ -81,14 +84,19 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size"
+        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size, left_at"
     };
 }
 
 pub async fn get(app: &App, id: i64) -> Result<Member> {
+    get_in(&mut *app.db.acquire().await?, id).await
+}
+
+/// The same, in the caller's transaction.
+async fn get_in(conn: &mut sqlx::SqliteConnection, id: i64) -> Result<Member> {
     sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE id = ?"))
         .bind(id)
-        .fetch_optional(&app.db)
+        .fetch_optional(conn)
         .await?
         .ok_or(AppError::NotFound)
 }
@@ -328,12 +336,14 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
     if target_id == admin.id {
         return invalid("You can't change your own status.");
     }
-    let target = get(app, target_id).await?;
-    if target.status == status {
-        return Ok(());
-    }
     let now = app.now();
     let mut tx = crate::db::begin(&app.db).await?;
+    let target = get_in(&mut tx, target_id).await?;
+    // Removing someone who left is a change too: an invite no longer brings
+    // them back.
+    if target.status == status && target.left_at.is_none() {
+        return Ok(());
+    }
     apply_status(&mut tx, now, target_id, status).await?;
     keep_an_admin(&mut tx).await?;
     if status != "active" {
@@ -364,8 +374,19 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         }
     }
     // One transaction: whoever may not leave after all keeps everything.
+    let now = app.now();
     let mut tx = crate::db::begin(&app.db).await?;
-    apply_status(&mut tx, app.now(), me.id, "removed").await?;
+    // An admin may have shut them out since the request came in. Leaving
+    // mustn't replace that with something an invite undoes.
+    if !get_in(&mut tx, me.id).await?.is_active() {
+        return forbidden("This account isn't active.");
+    }
+    apply_status(&mut tx, now, me.id, "removed").await?;
+    sqlx::query("UPDATE members SET left_at = ? WHERE id = ?")
+        .bind(crate::db::ts(now))
+        .bind(me.id)
+        .execute(&mut *tx)
+        .await?;
     keep_an_admin(&mut tx).await?;
     if erase {
         super::posts::erase_rows_of(&mut tx, me.id, &ups).await?;
@@ -392,13 +413,39 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether an invite can bring them back: they left on their own, and no
+/// admin shut them out.
+pub fn may_come_back(m: &Member) -> bool {
+    m.status == "removed" && m.left_at.is_some()
+}
+
+/// Someone who left uses an invite. Their account is as they left it, in its
+/// old place in the invite tree, but they have the role the invite gives: an
+/// admin who left doesn't become one again through a member's invite.
+pub(super) async fn come_back(
+    conn: &mut sqlx::SqliteConnection,
+    now: chrono::DateTime<chrono::Utc>,
+    id: i64,
+    role: &str,
+) -> Result<()> {
+    apply_status(&mut *conn, now, id, "active").await?;
+    sqlx::query("UPDATE members SET role = ? WHERE id = ?")
+        .bind(role)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Every change of status goes through here, so `left_at` never outlives the
+/// departure it's about.
 async fn apply_status(
     conn: &mut sqlx::SqliteConnection,
     now: chrono::DateTime<chrono::Utc>,
     target_id: i64,
     status: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE members SET status = ? WHERE id = ?")
+    sqlx::query("UPDATE members SET status = ?, left_at = NULL WHERE id = ?")
         .bind(status)
         .bind(target_id)
         .execute(&mut *conn)

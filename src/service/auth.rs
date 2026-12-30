@@ -264,14 +264,11 @@ pub async fn check_invite(app: &App, raw: &str, now: DateTime<Utc>) -> Result<In
     }
 }
 
-/// Refuses a new account for an address that has one. A member's invite
-/// doesn't bring back someone who left: an admin may have removed them, and
-/// the two look the same.
+/// Refuses a new account for an address that has one, unless its owner left
+/// on their own: an invite brings them back (`members::may_come_back`).
 fn taken<T>(status: &str) -> Result<T> {
     if status == "removed" {
-        return invalid(
-            "That address belonged to someone who has left. Ask an admin to let them back in.",
-        );
+        return invalid("Only an admin can let the account with that address back in. Ask one.");
     }
     invalid("That address already belongs to a member here. Sign in instead.")
 }
@@ -291,6 +288,12 @@ pub async fn start_join(
     // Not said to the one who asks: one invite could try out any number of
     // addresses. The email says it, to whoever has the address.
     let owner = members::by_email(app, &email).await?;
+    let returning = owner.as_ref().is_some_and(members::may_come_back);
+    // They get their account back, and its name with it.
+    let name = match &owner {
+        Some(o) if returning => o.display_name.clone(),
+        _ => name,
+    };
     let raw = random_token();
     // The address is the visitor's to choose, so an invite must not become a
     // way to mail strangers. Counting and inserting is one statement, so two
@@ -315,6 +318,7 @@ pub async fn start_join(
     }
     let s = settings::load(app).await?;
     let mail = match owner {
+        Some(owner) if returning => come_back(&s, &owner, &login_url(app, &raw)),
         Some(owner) => already_here(app, &s, &owner),
         None => confirm_and_join(app, &s, email, &name, &login_url(app, &raw)).await?,
     };
@@ -323,13 +327,28 @@ pub async fn start_join(
         .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
 }
 
+/// The link that brings back someone who left on their own.
+fn come_back(s: &settings::Settings, owner: &Member, url: &str) -> Email {
+    let lang = owner.lang(s.language);
+    Email {
+        to: owner.email.clone(),
+        subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
+        text: trf(
+            lang,
+            "Hello {},\n\nOpen this link to come back to {}:\n\n{}\n\nYou get back the account you left, under the same name. The link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
+            &[&owner.display_name, &s.instance_name, &url],
+        ),
+        ..Default::default()
+    }
+}
+
 /// For someone who uses an invite with an address that has an account.
 fn already_here(app: &App, s: &settings::Settings, owner: &Member) -> Email {
     let lang = owner.lang(s.language);
     let text = if owner.status == "removed" {
         trf(
             lang,
-            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that only an admin can let back in.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
             &[&owner.display_name, &s.instance_name],
         )
     } else {
@@ -451,6 +470,8 @@ pub struct NewSession {
     pub raw_id: String,
     pub member_id: i64,
     pub joined: bool,
+    /// Back in the account they once left.
+    pub returned: bool,
 }
 
 /// Whose account a sign-in link opens, without spending it. None if it's no
@@ -498,6 +519,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
         .execute(&mut *tx)
         .await?;
 
+    let mut returned = false;
     let (member_id, joined) = match (member_id, invite_id) {
         (Some(id), _) => {
             let status: Option<String> =
@@ -536,31 +558,37 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
                 );
             }
             let email = email.unwrap_or_default();
-            if let Some(m) = members::by_email_in(&mut tx, &email).await? {
-                return taken(&m.status);
-            }
-            let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+            let id = if let Some(m) = members::by_email_in(&mut tx, &email).await? {
+                if !members::may_come_back(&m) {
+                    return taken(&m.status);
+                }
+                members::come_back(&mut tx, now, m.id, &inv.role).await?;
+                returned = true;
+                m.id
+            } else {
+                let max_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
+                    .fetch_one(&mut *tx)
+                    .await?;
+                sqlx::query_scalar(
+                    "INSERT INTO members (email, display_name, role, invited_by, last_digest_seq, joined_seq, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                )
+                .bind(&email)
+                .bind(name.unwrap_or_default())
+                .bind(&inv.role)
+                .bind(inv.created_by)
+                .bind(max_seq)
+                .bind(max_seq)
+                .bind(ts(now))
                 .fetch_one(&mut *tx)
-                .await?;
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO members (email, display_name, role, invited_by, last_digest_seq, joined_seq, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            )
-            .bind(&email)
-            .bind(name.unwrap_or_default())
-            .bind(&inv.role)
-            .bind(inv.created_by)
-            .bind(max_seq)
-            .bind(max_seq)
-            .bind(ts(now))
-            .fetch_one(&mut *tx)
-            .await?;
+                .await?
+            };
             sqlx::query("UPDATE invites SET used_by = ? WHERE id = ?")
                 .bind(id)
                 .bind(invite_id)
                 .execute(&mut *tx)
                 .await?;
-            (id, true)
+            (id, !returned)
         }
         (None, None) => return Err(AppError::NotFound),
     };
@@ -581,6 +609,7 @@ pub async fn redeem(app: &App, raw: &str, now: DateTime<Utc>) -> Result<NewSessi
         raw_id,
         member_id,
         joined,
+        returned,
     })
 }
 
@@ -963,5 +992,6 @@ pub async fn start_session(app: &App, member_id: i64, now: DateTime<Utc>) -> Res
         raw_id,
         member_id,
         joined: false,
+        returned: false,
     })
 }

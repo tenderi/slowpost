@@ -89,9 +89,14 @@ macro_rules! cols {
 }
 
 pub async fn get(app: &App, id: i64) -> Result<Member> {
+    get_in(&mut *app.db.acquire().await?, id).await
+}
+
+/// The same, in the caller's transaction.
+async fn get_in(conn: &mut sqlx::SqliteConnection, id: i64) -> Result<Member> {
     sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE id = ?"))
         .bind(id)
-        .fetch_optional(&app.db)
+        .fetch_optional(conn)
         .await?
         .ok_or(AppError::NotFound)
 }
@@ -331,12 +336,14 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
     if target_id == admin.id {
         return invalid("You can't change your own status.");
     }
-    let target = get(app, target_id).await?;
-    if target.status == status {
-        return Ok(());
-    }
     let now = app.now();
     let mut tx = crate::db::begin(&app.db).await?;
+    let target = get_in(&mut tx, target_id).await?;
+    // Removing someone who left is a change too: an invite no longer brings
+    // them back.
+    if target.status == status && target.left_at.is_none() {
+        return Ok(());
+    }
     apply_status(&mut tx, now, target_id, status).await?;
     keep_an_admin(&mut tx).await?;
     if status != "active" {
@@ -369,6 +376,11 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
     // One transaction: whoever may not leave after all keeps everything.
     let now = app.now();
     let mut tx = crate::db::begin(&app.db).await?;
+    // An admin may have shut them out since the request came in. Leaving
+    // mustn't replace that with something an invite undoes.
+    if !get_in(&mut tx, me.id).await?.is_active() {
+        return forbidden("This account isn't active.");
+    }
     apply_status(&mut tx, now, me.id, "removed").await?;
     sqlx::query("UPDATE members SET left_at = ? WHERE id = ?")
         .bind(crate::db::ts(now))

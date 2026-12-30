@@ -3985,6 +3985,72 @@ async fn an_invite_doesnt_bring_back_someone_an_admin_shut_out() {
     assert_eq!((back.status.as_str(), back.left_at), ("active", None));
 }
 
+/// "Remove" from a page opened before she left is still an admin's decision.
+#[tokio::test]
+async fn removing_someone_who_left_shuts_them_out() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    members::leave(&h.app, &anna, false).await.unwrap();
+    auth::start_join(&h.app, &raw, &anna.email, "Anna", h.now())
+        .await
+        .unwrap();
+    let link = h.last_link_token();
+    let logged = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM mod_log WHERE member_id = ? AND detail = 'removed'",
+        )
+        .bind(anna.id)
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(logged().await, 0);
+    // The second time changes nothing, so it isn't logged.
+    for _ in 0..2 {
+        members::set_status(&h.app, &admin, anna.id, "removed")
+            .await
+            .unwrap();
+        assert_eq!(logged().await, 1);
+    }
+    assert!(auth::redeem(&h.app, &link, h.now()).await.is_err());
+    let anna = h.reload(&anna).await;
+    assert_eq!((anna.status.as_str(), anna.left_at), ("removed", None));
+}
+
+/// Her request to leave was on its way when the admin acted.
+#[tokio::test]
+async fn leaving_doesnt_replace_what_an_admin_decided() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &anna, b.id, "Hello", "Text", true, h.now())
+        .await
+        .unwrap();
+    for status in ["suspended", "removed"] {
+        members::set_status(&h.app, &admin, anna.id, status)
+            .await
+            .unwrap();
+        for erase in [false, true] {
+            assert!(members::leave(&h.app, &anna, erase).await.is_err());
+            let now = h.reload(&anna).await;
+            assert_eq!((now.status.as_str(), now.left_at), (status, None));
+            assert_eq!(now.digest, anna.digest);
+        }
+    }
+    let kept: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM posts WHERE thread_id = ? AND body_md = 'Text'")
+            .bind(t.id)
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+    assert_eq!(kept, 1, "nothing was erased");
+}
+
 /// Forums older than the admin log have removals that aren't in it, and
 /// nothing says who left. Only an admin lets those back in.
 #[tokio::test]

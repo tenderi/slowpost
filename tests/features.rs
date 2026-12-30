@@ -346,10 +346,35 @@ async fn changing_your_address_needs_the_new_one_confirmed() {
     let admin = h.admin().await;
     let anna = h.join(Some(&admin), "Anna", "member").await;
     h.mail.take();
-    let err = auth::request_email_change(&h.app, &anna, &admin.email, h.now())
+    // Whose an address is isn't told to whoever asks, but to its owner.
+    auth::request_email_change(&h.app, &anna, &admin.email, h.now())
         .await
-        .unwrap_err();
-    assert!(matches!(err, AppError::Invalid(_)));
+        .unwrap();
+    let mail = h.mail.take();
+    assert_eq!((mail[0].to.as_str(), mail.len()), ("anna@example.org", 2));
+    assert_eq!(mail[1].to, admin.email);
+    assert!(mail[1].text.contains("nothing changed"));
+    assert!(!mail[1].text.contains("/email/") && !mail[1].text.contains("Anna"));
+    // The address of someone who has left can't be used either, and only the
+    // email says so.
+    let left = h.join(Some(&admin), "Left", "member").await;
+    members::leave(&h.app, &left, false).await.unwrap();
+    h.mail.take();
+    auth::request_email_change(&h.app, &anna, &left.email, h.now())
+        .await
+        .unwrap();
+    assert_eq!(h.mail.take()[1].to, left.email);
+    // Nor does a mail server that is down tell one address from another.
+    h.advance(Duration::minutes(61));
+    *h.mail.fail.lock().unwrap() = true;
+    let mut answers = Vec::new();
+    for to in [&admin.email, &left.email, "nobody@example.org"] {
+        let asked = auth::request_email_change(&h.app, &anna, to, h.now()).await;
+        answers.push(format!("{:?}", asked.unwrap_err()));
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    *h.mail.fail.lock().unwrap() = false;
+    h.advance(Duration::minutes(61));
     auth::request_email_change(&h.app, &anna, "anna.new@example.org", h.now())
         .await
         .unwrap();
@@ -3806,12 +3831,34 @@ async fn an_invite_doesnt_bring_back_someone_who_left() {
             .1
     };
     let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Anna", h.now()).await;
-    let told = |r: Result<(), AppError>| r.unwrap_err().to_string();
-    assert!(told(join(&invite().await).await).contains("Sign in instead"));
+    // The page says the same whoever has the address, also when no email
+    // goes out; what it is is said in the email.
+    let told = async |member: bool| {
+        let raw = invite().await;
+        h.mail.take();
+        join(&raw).await.unwrap();
+        let mail = h.mail.take().pop().unwrap();
+        assert_eq!(mail.to, anna.email);
+        assert!(!mail.text.contains("/login/"), "no link that signs in");
+        assert_eq!(mail.text.contains("/login\n"), member);
+        *h.mail.fail.lock().unwrap() = true;
+        let taken = join(&raw).await.unwrap_err();
+        let free = auth::start_join(&h.app, &raw, "nobody@example.org", "N", h.now()).await;
+        assert_eq!(format!("{taken:?}"), format!("{:?}", free.unwrap_err()));
+        *h.mail.fail.lock().unwrap() = false;
+        // It counts like any other, so one invite can't mail the owner on
+        // and on.
+        for _ in 3..auth::LOGIN_RATE_MAX {
+            join(&raw).await.unwrap();
+        }
+        assert!(join(&raw).await.is_err());
+        mail.text
+    };
+    assert!(told(true).await.contains("a member there already"));
 
     // She confirms an address elsewhere and leaves before using the link.
     members::leave(&h.app, &anna, false).await.unwrap();
-    assert!(told(join(&invite().await).await).contains("Ask an admin"));
+    assert!(told(false).await.contains("ask an admin"));
     sqlx::query("UPDATE members SET email = 'other@example.org' WHERE id = ?")
         .bind(anna.id)
         .execute(&h.app.db)

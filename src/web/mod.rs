@@ -275,6 +275,7 @@ async fn language(
             .flatten(),
         None => None,
     };
+    let renewed = session.as_ref().is_some_and(|s| s.renewed);
     let (member, behind) = match session {
         Some(s) => (Some(s.me), s.behind),
         None => (None, None),
@@ -285,7 +286,10 @@ async fn language(
     // Stylesheets and scripts don't link a theme; pages do.
     let path = req.uri().path();
     let part = path.starts_with("/static/") || path.starts_with("/theme/");
-    let moved = plain_session_id(&app, req.headers())
+    // The cookie lasts as long as the session, so it is sent again when that
+    // was made longer, and when it still has its old name.
+    let cookie = plain_session_id(&app, req.headers())
+        .or_else(|| session_id(&app, req.headers()).filter(|_| renewed))
         .filter(|_| member.is_some() && !part)
         .map(|id| auth::session_cookie(&app, &id));
     let theme = if part {
@@ -308,12 +312,21 @@ async fn language(
     let page = async { work.await.unwrap_or_else(|_| crashed()) };
     let page = crate::i18n::scope(lang, forum, page);
     let mut res = layout::page_scope(theme, behind.map(|m| m.display_name), page).await;
-    if let Some(cookie) = moved.and_then(|c| HeaderValue::from_str(&c).ok())
-        && !res.headers().contains_key(header::SET_COOKIE)
+    // Unless the page itself signs somebody in or out.
+    if let Some(cookie) = cookie.and_then(|c| HeaderValue::from_str(&c).ok())
+        && !sets_session(res.headers())
     {
-        res.headers_mut().insert(header::SET_COOKIE, cookie);
+        res.headers_mut().append(header::SET_COOKIE, cookie);
     }
     res
+}
+
+/// Whether an answer gives or takes away a session cookie, by either name.
+fn sets_session(headers: &HeaderMap) -> bool {
+    headers.get_all(header::SET_COOKIE).iter().any(|v| {
+        let name = v.as_bytes().split(|b| *b == b'=').next();
+        name == Some(COOKIE.as_bytes()) || name == Some(HOST_COOKIE.as_bytes())
+    })
 }
 
 /// The longest message Amazon SNS sends.

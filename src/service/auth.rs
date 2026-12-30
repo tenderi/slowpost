@@ -5,7 +5,7 @@
 use super::alter_egos;
 use super::members::{self, Member};
 use super::{App, AppError, Email, Result, forbidden, invalid, random_token, settings, sha256_hex};
-use crate::db::{parse_ts, returned, ts};
+use crate::db::{parse_ts, ts};
 use crate::domain::text;
 use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
@@ -72,6 +72,7 @@ pub async fn create_invite(
         }
     }
     let raw = random_token();
+    let mut tx = crate::db::begin(&app.db).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO invites (token_hash, created_by, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
     )
@@ -80,9 +81,15 @@ pub async fn create_invite(
     .bind(role)
     .bind(ts(now))
     .bind(ts(now + INVITE_TTL))
-    .fetch_all(&app.db)
-    .await
-    .and_then(returned)?;
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(m) = by
+        && role == "admin"
+    {
+        let what = super::moderation::action::INVITE_ADMIN;
+        super::moderation::record(&mut tx, now, m, what, Default::default(), "").await?;
+    }
+    tx.commit().await?;
     let inv = sqlx::query_as(concat!(
         "SELECT ",
         invite_cols!(),
@@ -100,6 +107,36 @@ pub async fn open_invites(app: &App, m: &Member, now: DateTime<Utc>) -> Result<V
     .fetch_all(&app.db)
     .await?;
     Ok(all.into_iter().filter(|i| i.is_open(now)).collect())
+}
+
+/// Open invites that make admins and somebody else made, with the maker's
+/// name, for admins to see. None for one made on the command line.
+pub async fn others_admin_invites(
+    app: &App,
+    admin: &Member,
+    now: DateTime<Utc>,
+) -> Result<Vec<(Invite, Option<String>)>> {
+    if !admin.is_admin() {
+        return forbidden("Only admins can do that.");
+    }
+    let all: Vec<Invite> = sqlx::query_as(concat!(
+        "SELECT ",
+        invite_cols!(),
+        " FROM invites WHERE role = 'admin' AND created_by IS NOT ?",
+        " AND used_by IS NULL AND revoked_at IS NULL ORDER BY id DESC"
+    ))
+    .bind(admin.id)
+    .fetch_all(&app.db)
+    .await?;
+    let mut out = Vec::new();
+    for i in all.into_iter().filter(|i| i.is_open(now)) {
+        let by = match i.created_by {
+            Some(id) => Some(members::get(app, id).await?.display_name),
+            None => None,
+        };
+        out.push((i, by));
+    }
+    Ok(out)
 }
 
 pub async fn revoke_invite(app: &App, me: &Member, id: i64, now: DateTime<Utc>) -> Result<()> {
@@ -251,9 +288,9 @@ pub async fn start_join(
     let inv = check_invite(app, raw_invite, now).await?;
     let email = text::email(email).map_err(AppError::Invalid)?;
     let name = text::display_name(display_name).map_err(AppError::Invalid)?;
-    if let Some(m) = members::by_email(app, &email).await? {
-        return taken(&m.status);
-    }
+    // Not said to the one who asks: one invite could try out any number of
+    // addresses. The email says it, to whoever has the address.
+    let owner = members::by_email(app, &email).await?;
     let raw = random_token();
     // The address is the visitor's to choose, so an invite must not become a
     // way to mail strangers. Counting and inserting is one statement, so two
@@ -277,14 +314,58 @@ pub async fn start_join(
         return invalid("Too many confirmation emails. Try again in an hour.");
     }
     let s = settings::load(app).await?;
+    let mail = match owner {
+        Some(owner) => already_here(app, &s, &owner),
+        None => confirm_and_join(app, &s, email, &name, &login_url(app, &raw)).await?,
+    };
+    app.send_mail(mail)
+        .await
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
+}
+
+/// For someone who uses an invite with an address that has an account.
+fn already_here(app: &App, s: &settings::Settings, owner: &Member) -> Email {
+    let lang = owner.lang(s.language);
+    let text = if owner.status == "removed" {
+        trf(
+            lang,
+            "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+            &[&owner.display_name, &s.instance_name],
+        )
+    } else {
+        trf(
+            lang,
+            "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
+            &[
+                &owner.display_name,
+                &s.instance_name,
+                &app.cfg.url("/login"),
+            ],
+        )
+    };
+    Email {
+        to: owner.email.clone(),
+        subject: trf(lang, "Your address on {}", &[&s.instance_name]),
+        text,
+        ..Default::default()
+    }
+}
+
+/// The link that confirms an address and creates the account.
+async fn confirm_and_join(
+    app: &App,
+    s: &settings::Settings,
+    email: String,
+    name: &str,
+    url: &str,
+) -> Result<Email> {
     let lang = s.language;
-    let url = login_url(app, &raw);
     let mut text = trf(
         lang,
         "Hello {},\n\nOpen this link to confirm your address and join {}:\n\n{}\n\nThe link works once, within 24 hours. If you weren't expecting this, you can ignore it.\n",
         &[&name, &s.instance_name, &url],
     );
-    if let Some(b) = settings::intro_board(app, &s).await? {
+    if let Some(b) = settings::intro_board(app, s).await? {
         text.push('\n');
         text.push_str(&trf(
             lang,
@@ -292,15 +373,12 @@ pub async fn start_join(
             &[&b.name, &app.cfg.url(&format!("/b/{}/new", b.slug))],
         ));
     }
-    app.send_mail(Email {
+    Ok(Email {
         to: email,
         subject: trf(lang, "Confirm your address to join {}", &[&s.instance_name]),
         text,
         ..Default::default()
     })
-    .await
-    .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------- sign-in
@@ -373,6 +451,21 @@ pub struct NewSession {
     pub raw_id: String,
     pub member_id: i64,
     pub joined: bool,
+}
+
+/// Whose account a sign-in link opens, without spending it. None if it's no
+/// good (any more).
+pub async fn link_is_for(app: &App, raw: &str, now: DateTime<Utc>) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(m.display_name, l.display_name) FROM login_tokens l
+         LEFT JOIN members m ON m.id = l.member_id
+         WHERE l.token_hash = ? AND l.purpose IN ('login', 'join')
+           AND l.used_at IS NULL AND l.expires_at > ?",
+    )
+    .bind(sha256_hex(raw))
+    .bind(ts(now))
+    .fetch_optional(&app.db)
+    .await?)
 }
 
 /// Spends a sign-in link: opens a session, creating the member first if the
@@ -497,6 +590,9 @@ pub struct SessionState {
     pub me: Member,
     /// The member behind an admin account in use (see `alter_egos`).
     pub behind: Option<Member>,
+    /// Whether it was given another SESSION_TTL just now, so that the browser
+    /// has to keep its cookie for longer too.
+    pub renewed: bool,
 }
 
 impl SessionState {
@@ -543,7 +639,8 @@ pub async fn session_state(
         return Ok(None);
     }
     // At most one write an hour per session.
-    if now - parse_ts(&seen) >= Duration::hours(1) {
+    let renewed = now - parse_ts(&seen) >= Duration::hours(1);
+    if renewed {
         sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?")
             .bind(ts(now))
             .bind(ts(now + SESSION_TTL))
@@ -555,6 +652,7 @@ pub async fn session_state(
         return Ok(Some(SessionState {
             me: m,
             behind: None,
+            renewed,
         }));
     };
     let until = acting_until.as_deref().map(parse_ts).unwrap_or(now);
@@ -564,6 +662,7 @@ pub async fn session_state(
         return Ok(Some(SessionState {
             me: m,
             behind: None,
+            renewed,
         }));
     }
     // At most one write every five minutes.
@@ -578,6 +677,7 @@ pub async fn session_state(
     Ok(Some(SessionState {
         me: ego,
         behind: Some(m),
+        renewed,
     }))
 }
 
@@ -649,9 +749,8 @@ pub async fn request_email_change(
     if email.eq_ignore_ascii_case(&text::composed(&me.email)) {
         return invalid("That's already your address.");
     }
-    if members::by_email(app, &email).await?.is_some() {
-        return invalid("That address belongs to another member.");
-    }
+    // Not said to the one who asks: who has which address is for admins only.
+    let taken = members::by_email(app, &email).await?;
     let raw = random_token();
     let added = sqlx::query(
         "INSERT INTO login_tokens (token_hash, purpose, member_id, email, created_at, expires_at)
@@ -691,8 +790,22 @@ pub async fn request_email_change(
     if let Err(e) = app.send_mail(notice).await {
         tracing::warn!("couldn't tell a member about an address change: {e:#}");
     }
-    let url = app.cfg.url(&format!("/email/{raw}"));
-    app.send_mail(Email {
+    let mail = if let Some(owner) = taken {
+        // Also one who has left: whoever asked may be the same person.
+        let lang = owner.lang(s.language);
+        Email {
+            to: owner.email.clone(),
+            subject: trf(lang, "Your address on {}", &[&s.instance_name]),
+            text: trf(
+                lang,
+                "Hello {},\n\nSomeone with an account on {} asked to use this address for it. It's the address of your account there already, and an address can have only one, so nothing changed.\n\nIf it was you, choose another address. If it wasn't, you don't need to do anything.\n",
+                &[&owner.display_name, &s.instance_name],
+            ),
+            ..Default::default()
+        }
+    } else {
+        let url = app.cfg.url(&format!("/email/{raw}"));
+        Email {
             to: email,
             subject: trf(lang, "Confirm your new address for {}", &[&s.instance_name]),
             text: trf(
@@ -701,10 +814,12 @@ pub async fn request_email_change(
                 &[&me.display_name, &s.instance_name, &url],
             ),
             ..Default::default()
-        })
+        }
+    };
+    // One way to fail for both: a difference would tell which it was.
+    app.send_mail(mail)
         .await
-        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))?;
-    Ok(())
+        .map_err(|e| AppError::Other(e.context("sending the confirmation email")))
 }
 
 /// The new address an email-change link would set, if the link is good.

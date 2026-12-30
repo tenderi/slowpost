@@ -131,8 +131,13 @@ async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebR
     }
 }
 
-async fn confirm_page(State(app): State<App>) -> WebResult {
+async fn confirm_page(State(app): State<App>, Path(token): Path<String>) -> WebResult {
     let site = site(&app).await;
+    // The link may have come from someone else, for an account of theirs.
+    let label = match auth::link_is_for(&app, &token, app.now()).await? {
+        Some(name) => tf("Sign in as {}", &[&name]),
+        None => t("Sign in").to_string(),
+    };
     Ok(layout::bare_site(
         t("Sign in"),
         &site,
@@ -142,7 +147,7 @@ async fn confirm_page(State(app): State<App>) -> WebResult {
                 // No `action`: the form goes back to this page's own address,
                 // so nothing in the link can choose another one.
                 form method="post" {
-                    button.primary.big type="submit" autofocus { (t("Sign in")) }
+                    button.primary.big type="submit" autofocus { (label) }
                 }
             }
         },

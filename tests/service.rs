@@ -113,10 +113,12 @@ async fn invite_rules() {
     let (_, raw) = auth::create_invite(&h.app, Some(&anna), "member", h.now())
         .await
         .unwrap();
-    let err = auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
+    auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
         .await
-        .unwrap_err();
-    assert!(err.to_string().contains("already"));
+        .unwrap();
+    let mail = h.mail.take().pop().unwrap();
+    assert_eq!(mail.to, "anna@example.org");
+    assert!(mail.text.contains("a member there already") && mail.text.contains("/login\n"));
     // A quota limits open invites for members, not admins.
     let s = Settings {
         invite_quota: 1,
@@ -1294,4 +1296,52 @@ async fn an_address_asked_for_twice_at_once_is_one_address() {
     let ask = || get_or_create(&h.app, &admin, Kind::New(board.id));
     let (a, b) = tokio::join!(ask(), ask());
     assert_eq!(a.unwrap(), b.unwrap());
+}
+
+#[tokio::test]
+async fn a_post_nobody_has_seen_isnt_there_for_others() {
+    use slowpost::service::moderation;
+    use slowpost::service::prefs::{self, Mode};
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (t, draft) = posts::new_thread(&h.app, &anna, board.id, "T", "x", false, h.now())
+        .await
+        .unwrap();
+    for other in [&pekka, &admin] {
+        for id in [draft.id, 999] {
+            let app = &h.app;
+            for r in [
+                posts::withdraw(app, other, id).await.map(|_| ()),
+                posts::discard_draft(app, other, id).await.map(|_| ()),
+                posts::delete(app, other, id).await,
+                posts::send(app, other, id, h.now()).await.map(|_| ()),
+                posts::edit(app, other, id, None, "y", h.now())
+                    .await
+                    .map(|_| ()),
+            ] {
+                assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+            }
+        }
+        for id in [draft.id, 999] {
+            let r = posts::deliver_now(&h.app, other, id, h.now()).await;
+            assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+        }
+        for id in [t.id, 999].into_iter().filter(|_| other.is_admin()) {
+            for r in [
+                moderation::set_locked(&h.app, other, id, true).await,
+                posts::admin_update_thread(&h.app, other, id, "T", board.id).await,
+            ] {
+                assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+            }
+        }
+        for id in [t.id, 999] {
+            let r = prefs::set(&h.app, other, id, Mode::Followed).await;
+            assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+        }
+    }
+    let err = posts::delete(&h.app, &anna, draft.id).await.unwrap_err();
+    assert!(err.to_string().contains("discard it instead"));
 }

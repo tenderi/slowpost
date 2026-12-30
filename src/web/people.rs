@@ -476,7 +476,22 @@ async fn render_invites(
 ) -> WebResult {
     let cx = Ctx::new(app, me).await?;
     let open = auth::open_invites(app, &cx.me, cx.now).await?;
+    let others = if cx.me.is_admin() {
+        auth::others_admin_invites(app, &cx.me, cx.now).await?
+    } else {
+        Vec::new()
+    };
     let quota = cx.settings.invite_quota;
+    let dates = |i: &auth::Invite| {
+        let when = |at: &str| layout::when(parse_ts(at), cx.now, cx.tz());
+        tf(
+            "Created {}, expires {}",
+            &[&when(&i.created_at), &when(&i.expires_at)],
+        )
+    };
+    let revoke = |i: &auth::Invite| {
+        html! { form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { (t("Revoke")) } } }
+    };
     let body = html! {
         h1 { (t("Invite someone")) }
         p { (t("Everyone here was invited by someone who knows them, and the forum remembers who invited whom. Invite people you know.")) }
@@ -499,10 +514,20 @@ async fn render_invites(
         ul {
             @for i in &open {
                 li {
-                    (tf("Created {}, expires {}", &[&layout::when(parse_ts(&i.created_at), cx.now, cx.tz()), &layout::when(parse_ts(&i.expires_at), cx.now, cx.tz())]))
+                    (dates(i))
                     @if i.role == "admin" { " " span.badge { (t("admin")) } }
-                    " "
-                    form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { (t("Revoke")) } }
+                    " " (revoke(i))
+                }
+            }
+        }
+        @if !others.is_empty() {
+            h2 { (t("Other open invites that make admins")) }
+            ul {
+                @for (i, by) in &others {
+                    li {
+                        b { @match by { Some(name) => { (name) } None => { (t("Made on the server")) } } }
+                        " · " (dates(i)) " " (revoke(i))
+                    }
                 }
             }
         }

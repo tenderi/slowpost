@@ -2,7 +2,7 @@
 //! threads and members.
 
 use super::members::Member;
-use super::{App, Result, forbidden, invalid};
+use super::{App, Result, forbidden};
 use crate::db::ts;
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
@@ -23,6 +23,8 @@ pub mod action {
     pub const EGO_GRANT: &str = "ego_grant";
     pub const EGO_REVOKE: &str = "ego_revoke";
     pub const EGO_USE: &str = "ego_use";
+    /// Making an invite whose user becomes an admin.
+    pub const INVITE_ADMIN: &str = "invite_admin";
 }
 
 /// Who and what an entry is about. Leave out what doesn't apply.
@@ -106,7 +108,7 @@ pub async fn set_locked(app: &App, admin: &Member, thread_id: i64, locked: bool)
     }
     let t = super::posts::get_thread(app, thread_id).await?;
     if !t.is_delivered() {
-        return invalid("That thread isn't there.");
+        return Err(super::AppError::NotFound);
     }
     if t.is_locked() == locked {
         return Ok(());

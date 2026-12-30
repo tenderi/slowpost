@@ -509,10 +509,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "Osoite kuuluu jo täkäläiselle jäsenelle. Kirjaudu sisään.",
     ),
     (
-        "That address belongs to another member.",
-        "Osoite kuuluu toiselle jäsenelle.",
-    ),
-    (
         "That address belongs to another member now.",
         "Osoite kuuluu nyt toiselle jäsenelle.",
     ),
@@ -561,7 +557,6 @@ pub static TABLE: &[(&str, &str)] = &[
         "That thread can't take replies yet.",
         "Ketjuun ei voi vielä vastata.",
     ),
-    ("That thread isn't there.", "Ketjua ei ole."),
     ("That thread no longer exists.", "Ketjua ei enää ole."),
     (
         "That would take you over your {} MB of image storage. Delete an old image post, or ask an admin.",
@@ -1786,5 +1781,28 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "That post was withdrawn just now. Its text is in your drafts.",
         "Viesti peruttiin juuri. Sen teksti on luonnoksissasi.",
+    ),
+    ("Sign in as {}", "Kirjaudu nimellä {}"),
+    ("Your address on {}", "Osoitteesi foorumilla {}"),
+    (
+        "Hello {},\n\nSomeone with an account on {} asked to use this address for it. It's the address of your account there already, and an address can have only one, so nothing changed.\n\nIf it was you, choose another address. If it wasn't, you don't need to do anything.\n",
+        "Hei {},\n\nJoku, jolla on tunnus foorumilla {}, pyysi saada käyttää tätä osoitetta. Se on jo sinun tunnuksesi osoite, ja osoite voi kuulua vain yhdelle tunnukselle, joten mikään ei muuttunut.\n\nJos se olit sinä, valitse toinen osoite. Jos et ollut, sinun ei tarvitse tehdä mitään.\n",
+    ),
+    (
+        "Made an invite for a new admin",
+        "Loi kutsun uudelle ylläpitäjälle",
+    ),
+    (
+        "Other open invites that make admins",
+        "Muiden avoimet kutsut, joilla tulee ylläpitäjäksi",
+    ),
+    ("Made on the server", "Luotu palvelimella"),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. It's the address of an account that has left, and an invite doesn't bring one back.\n\nIf it was you, ask an admin to let you back in. If it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Osoite kuuluu tilille, jonka käyttäjä on lähtenyt foorumilta, eikä kutsu palauta sellaista tiliä.\n\nJos se olit sinä, pyydä ylläpitäjää päästämään sinut takaisin. Jos et, voit jättää tämän viestin huomiotta.\n",
+    ),
+    (
+        "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
+        "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Olet jo sen jäsen, joten mikään ei muuttunut.\n\nJos se olit sinä, kirjaudu sisään täällä:\n{}\n\nJos et, voit jättää tämän viestin huomiotta.\n",
     ),
 ];

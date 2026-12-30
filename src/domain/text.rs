@@ -13,6 +13,12 @@ pub fn composed(s: &str) -> String {
     s.nfc().collect()
 }
 
+/// Every line's end as `\n`: a script can also send `\r` alone, which
+/// Markdown takes for one and `str::lines` doesn't.
+pub fn lines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn chars(s: &str) -> usize {
     s.chars().count()
 }
@@ -45,7 +51,7 @@ pub fn title(s: &str) -> Result<String, String> {
 }
 
 pub fn bio(s: &str) -> Result<String, String> {
-    let s = composed(&s.trim().replace("\r\n", "\n"));
+    let s = composed(&lines(s.trim()));
     if chars(&s) > MAX_BIO {
         return Err(format!("Keep the bio under {MAX_BIO} characters."));
     }
@@ -56,7 +62,7 @@ pub const MAX_NOTE: usize = 2000;
 
 /// A thread note: Markdown, possibly empty (no note).
 pub fn note(s: &str) -> Result<String, String> {
-    let s = composed(&s.trim().replace("\r\n", "\n"));
+    let s = composed(&lines(s.trim()));
     if chars(&s) > MAX_NOTE {
         return Err(format!("Keep the note under {MAX_NOTE} characters."));
     }
@@ -65,7 +71,7 @@ pub fn note(s: &str) -> Result<String, String> {
 
 /// A signature: short plain text, at most three lines.
 pub fn signature(s: &str) -> Result<String, String> {
-    let s = composed(&s.trim().replace("\r\n", "\n").replace('\r', "\n"));
+    let s = composed(&lines(s.trim()));
     if chars(&s) > MAX_SIGNATURE || s.lines().count() > 3 {
         return Err(format!(
             "Use at most {MAX_SIGNATURE} characters and 3 lines for your signature."
@@ -76,7 +82,7 @@ pub fn signature(s: &str) -> Result<String, String> {
 
 /// A post body; `sending` also requires it to say something.
 pub fn body(s: &str, sending: bool) -> Result<String, String> {
-    let s = composed(s.replace("\r\n", "\n").trim_end());
+    let s = composed(lines(s).trim_end());
     if sending && s.trim().is_empty() {
         return Err("Write something before sending.".into());
     }

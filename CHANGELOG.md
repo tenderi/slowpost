@@ -66,6 +66,9 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 - After five sign-in links in an hour, a member had to wait out the hour even when none of the links worked any longer. A new one now comes as soon as the others have expired or been used.
 - A thread could be published under the title "Untitled draft". It now asks for a title.
 - Many messages were in English on Finnish pages: most of those with a number or a name in them ("That file is over the 10 MB limit."), and the checks on titles, names, image formats and settings.
+- A spoiler is hidden wherever it stands: also in a numbered or nested list, on the same line as a list's dash, and right after a line of HTML. It used to work only near the start of a line.
+- A footnote written inside another one could end the spoiler or quotation around it too early.
+- A quotation holds all of the quoted text, also when its lines end in an unusual way.
 - A footnote in a reply was mixed up with one in the post it quotes when both had the same label, such as `[^1]`. Quoted footnotes now get labels of their own.
 - Copied spreadsheet cells were pasted as a picture of them instead of as text.
 - When the settings, a board or your profile can't be saved, the form comes back as you typed it. Moving a board up or down also saves what was typed in its form.

@@ -6683,25 +6683,28 @@ async fn a_crash_gives_a_page_in_the_readers_language() {
 
 #[tokio::test]
 async fn a_browser_used_daily_stays_signed_in() {
-    let h = h_instant().await;
-    let admin = h.admin().await;
-    let c = sign_in(&h, &admin).await;
-    let kept = async |path: &str| {
-        let r = send(&h, get(path, Some(&c))).await;
-        assert_eq!(r.status, StatusCode::OK);
-        r.headers
-            .get(header::SET_COOKIE)
-            .map(|v| v.to_str().unwrap().to_string())
-    };
-    assert_eq!(kept("/").await, None, "it was given just now");
-    for day in 1..=100 {
-        h.advance(chrono::Duration::days(1));
-        let cookie = kept("/").await.expect("a new time for the cookie");
-        assert!(
-            cookie.contains(&format!("={c};")) && cookie.contains("Max-Age="),
-            "{day}"
-        );
-        assert_eq!(kept("/boards").await, None, "at most once an hour");
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let kept = async |path: &str| {
+            let r = send(&h, get(path, Some(&c))).await;
+            assert_eq!(r.status, StatusCode::OK);
+            r.headers
+                .get(header::SET_COOKIE)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(kept("/").await, None, "it was given just now");
+        for day in 1..=100 {
+            h.advance(chrono::Duration::days(1));
+            let cookie = kept("/").await.expect("a new time for the cookie");
+            assert!(
+                cookie.contains(&format!("={c};")) && cookie.contains("Max-Age="),
+                "{layout} {day}"
+            );
+            assert_eq!(kept("/boards").await, None, "at most once an hour");
+        }
     }
 }
 

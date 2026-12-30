@@ -6806,29 +6806,32 @@ async fn home_names_the_next_delivery_and_what_goes_with_it() {
 
 #[tokio::test]
 async fn enter_in_the_title_saves_and_never_asks_for_an_image() {
-    let h = h_instant().await;
-    let admin = h.admin().await;
-    let b = h.board(&admin, "General").await;
-    let c = sign_in(&h, &admin).await;
-    let first_button = async |path: &str| {
-        let page = send(&h, get(path, Some(&c))).await.body;
-        let form = page.split("<form class=\"compose\"").nth(1).unwrap();
-        let button = form.split("<button").nth(1).unwrap();
-        button.split('>').next().unwrap().to_string()
-    };
-    let new = first_button("/b/general/new").await;
-    assert!(
-        new.contains("value=\"draft\"") && new.contains("hidden"),
-        "{new}"
-    );
-    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
-        .await
-        .unwrap();
-    let edit = first_button(&format!("/p/{}/edit", p.id)).await;
-    assert!(
-        edit.contains("value=\"save\"") && edit.contains("hidden"),
-        "{edit}"
-    );
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let b = h.board(&admin, "General").await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let first_button = async |path: &str| {
+            let page = send(&h, get(path, Some(&c))).await.body;
+            let form = page.split("<form class=\"compose\"").nth(1).unwrap();
+            let button = form.split("<button").nth(1).unwrap();
+            button.split('>').next().unwrap().to_string()
+        };
+        let new = first_button("/b/general/new").await;
+        assert!(
+            new.contains("value=\"draft\"") && new.contains("hidden"),
+            "{new}"
+        );
+        let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+            .await
+            .unwrap();
+        let edit = first_button(&format!("/p/{}/edit", p.id)).await;
+        assert!(
+            edit.contains("value=\"save\"") && edit.contains("hidden"),
+            "{edit}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -6846,38 +6849,41 @@ async fn the_address_of_a_refused_reply_leads_back_to_the_thread() {
 
 #[tokio::test]
 async fn finnish_has_its_singulars_and_its_times() {
-    let h = h_instant().await;
-    let admin = h.admin().await;
-    let anna = h.join(Some(&admin), "Anna", "member").await;
-    let b = h.board(&admin, "General").await;
-    posts::new_thread(
-        &h.app,
-        &admin,
-        b.id,
-        "T",
-        "![](/uploads/1) x",
-        true,
-        h.now(),
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE members SET language = 'fi', hold_minutes = 30")
-        .execute(&h.app.db)
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let b = h.board(&admin, "General").await;
+        posts::new_thread(
+            &h.app,
+            &admin,
+            b.id,
+            "T",
+            "![](/uploads/1) x",
+            true,
+            h.now(),
+        )
         .await
         .unwrap();
-    let c = sign_in(&h, &anna).await;
-    let page = send(&h, get("/", Some(&c))).await.body;
-    assert!(page.contains("1 lukematon ketju\""));
-    assert!(
-        page.contains("[kuva] x") && !page.contains("[image]"),
-        "{page}"
-    );
-    assert!(page.contains("nähdäksesi pikanäppäimet."));
-    let to = "/b/general/new";
-    let fields = [("title", "Oma"), ("body", "x"), ("action", "send")];
-    let r = send(&h, multipart(to, &c, &fields, None)).await;
-    let page = send(&h, get(r.location(), Some(&c))).await.body;
-    assert!(page.contains("Muut näkevät sen tänään klo 12.30"), "{page}");
+        sqlx::query("UPDATE members SET language = 'fi', hold_minutes = 30")
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let page = send(&h, get("/", Some(&c))).await.body;
+        assert!(page.contains("1 lukematon ketju\""));
+        assert!(
+            page.contains("[kuva] x") && !page.contains("[image]"),
+            "{page}"
+        );
+        assert!(page.contains("nähdäksesi pikanäppäimet."));
+        let to = "/b/general/new";
+        let fields = [("title", "Oma"), ("body", "x"), ("action", "send")];
+        let r = send(&h, multipart(to, &c, &fields, None)).await;
+        let page = send(&h, get(r.location(), Some(&c))).await.body;
+        assert!(page.contains("Muut näkevät sen tänään klo 12.30"), "{page}");
+    }
 }
 
 /// The page asks for whoever has the address as it was typed: letters in
@@ -6944,47 +6950,50 @@ async fn a_page_with_a_cookie_of_its_own_renews_the_session_too() {
 
 #[tokio::test]
 async fn an_older_theme_can_be_unshared_in_the_editor() {
-    let h = h().await;
-    let admin = h.admin().await;
-    let c = sign_in(&h, &admin).await;
-    // Saved before links on notes were checked.
-    let source = "accent = #9a5a36\n[dark]\naccent = #e0a37a\n";
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        // Saved before links on notes were checked.
+        let source = "accent = #9a5a36\n[dark]\naccent = #e0a37a\n";
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
          VALUES (?, 'Old', ?, 1, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z') RETURNING id",
-    )
-    .bind(admin.id)
-    .bind(source)
-    .fetch_one(&h.app.db)
-    .await
-    .unwrap();
-    let edit = format!("/themes/{id}/edit");
-    let body = |action: &str, source: &str| {
-        let source: String = url::form_urlencoded::byte_serialize(source.as_bytes()).collect();
-        format!(
-            "name=Mine&do={action}&source={}",
-            source.replace("%0A", "%0D%0A")
         )
-    };
-    let cant = "previewed but not saved";
-    let page = send(&h, get(&edit, Some(&c))).await.body;
-    assert!(
-        page.contains("has a contrast of") && !page.contains(cant),
-        "{page}"
-    );
-    // It can't be changed without mending it.
-    let changed = format!("text = #000000\n{source}");
-    let r = send(&h, form(&edit, Some(&c), &body("save", &changed))).await;
-    assert!(
-        r.body.contains("too hard to read") && r.body.contains(cant),
-        "{}",
-        r.body
-    );
-    let r = send(&h, form(&edit, Some(&c), &body("save", source))).await;
-    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
-    let (name, shared): (String, bool) = sqlx::query_as("SELECT name, shared FROM themes")
+        .bind(admin.id)
+        .bind(source)
         .fetch_one(&h.app.db)
         .await
         .unwrap();
-    assert_eq!((&*name, shared), ("Mine", false));
+        let edit = format!("/themes/{id}/edit");
+        let body = |action: &str, source: &str| {
+            let source: String = url::form_urlencoded::byte_serialize(source.as_bytes()).collect();
+            format!(
+                "name=Mine&do={action}&source={}",
+                source.replace("%0A", "%0D%0A")
+            )
+        };
+        let cant = "previewed but not saved";
+        let page = send(&h, get(&edit, Some(&c))).await.body;
+        assert!(
+            page.contains("has a contrast of") && !page.contains(cant),
+            "{page}"
+        );
+        // It can't be changed without mending it.
+        let changed = format!("text = #000000\n{source}");
+        let r = send(&h, form(&edit, Some(&c), &body("save", &changed))).await;
+        assert!(
+            r.body.contains("too hard to read") && r.body.contains(cant),
+            "{}",
+            r.body
+        );
+        let r = send(&h, form(&edit, Some(&c), &body("save", source))).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+        let (name, shared): (String, bool) = sqlx::query_as("SELECT name, shared FROM themes")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!((&*name, shared), ("Mine", false));
+    }
 }

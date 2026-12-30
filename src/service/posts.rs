@@ -11,9 +11,9 @@
 use super::boards::{self, Board};
 use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
-use crate::db::{parse_ts, ts};
+use crate::db::{parse_ts, returned, ts};
 use crate::domain::{schedule, text};
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Post {
@@ -55,9 +55,13 @@ impl Thread {
         self.locked_at.is_some()
     }
 
-    /// Whether `m` may add a reply: delivered, and open unless `m` is an admin.
+    /// Whether the thread takes replies from `m`: admins can always write.
+    pub fn is_open_to(&self, m: &Member) -> bool {
+        !self.is_locked() || m.is_admin()
+    }
+
     fn check_open_to(&self, m: &Member) -> Result<()> {
-        if self.is_locked() && !m.is_admin() {
+        if !self.is_open_to(m) {
             return invalid("This thread is closed to new replies.");
         }
         Ok(())
@@ -235,11 +239,15 @@ async fn deliver_if_instant(
 /// Edits this soon after delivery fix typos; they aren't marked as edits.
 pub const EDIT_GRACE: Duration = Duration::minutes(5);
 
+/// Someone else's post nobody has seen yet is no post at all to `me`: even
+/// that it exists tells that somebody is writing.
 fn own_post(p: &Post, me: &Member) -> Result<()> {
     if p.author_id == me.id {
         Ok(())
-    } else {
+    } else if matches!(p.status.as_str(), "delivered" | "deleted") {
         forbidden("That's someone else's post.")
+    } else {
+        Err(AppError::NotFound)
     }
 }
 
@@ -258,7 +266,7 @@ pub async fn new_thread(
     boards::get(app, board_id).await?;
     let title = text::title(title).map_err(AppError::Invalid)?;
     let body = text::body(body, send_now).map_err(AppError::Invalid)?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let thread_id: i64 = sqlx::query_scalar(
         "INSERT INTO threads (board_id, title, created_by, created_at) VALUES (?, ?, ?, ?) RETURNING id",
     )
@@ -326,8 +334,9 @@ pub async fn save_reply(
     .bind(me.id)
     .bind(body)
     .bind(ts(now))
-    .fetch_one(&app.db)
-    .await?;
+    .fetch_all(&app.db)
+    .await
+    .and_then(returned)?;
     get_post(app, id).await
 }
 
@@ -361,13 +370,29 @@ pub async fn send_at(
     get_thread(app, p.thread_id).await?.check_open_to(me)?;
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, p.thread_id, &s, now).await?;
-    sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ? WHERE id = ?")
-        .bind(ts(now))
-        .bind(not_before.map(ts))
-        .bind(post_id)
-        .execute(&app.db)
-        .await?;
+    let mut tx = crate::db::begin(&app.db).await?;
+    check_daily_cap(&mut tx, app, me, p.thread_id, &s, not_before, now).await?;
+    // It may have been sent, discarded or changed elsewhere since it was
+    // read. Only the text that was checked goes out.
+    let sent = sqlx::query(
+        "UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ?
+         WHERE id = ? AND status = 'draft' AND body_md = ?",
+    )
+    .bind(ts(now))
+    .bind(not_before.map(ts))
+    .bind(post_id)
+    .bind(&p.body_md)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if sent.rows_affected() == 0 {
+        if get_post(app, post_id).await?.status == "draft" {
+            return invalid(
+                "This draft was changed on another page just as you sent it. Check the text and send it again.",
+            );
+        }
+        return invalid("That post was sent already.");
+    }
     if not_before.is_some() {
         super::prefs::auto_follow(app, me, p.thread_id).await?;
     } else {
@@ -376,39 +401,64 @@ pub async fn send_at(
     Ok(eta_at(app, &s, me.hold_minutes, now, not_before))
 }
 
-/// Refuses a send that would break the posts-per-thread-per-day setting.
+/// Refuses a send that would break the posts-per-thread-per-day setting. A
+/// post counts on the day it's meant for: the day it was sent, or the one
+/// chosen with "send later". Ask in the transaction that sends it: of two
+/// posts at once, the second must count the first.
 async fn check_daily_cap(
+    conn: &mut sqlx::SqliteConnection,
     app: &App,
     me: &Member,
     thread_id: i64,
     s: &settings::Settings,
+    not_before: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if s.posts_per_thread_per_day > 0 {
-        let local_midnight = {
-            let tz = app.cfg.tz;
-            let day = now.with_timezone(&tz).date_naive();
-            tz.from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
-                .earliest()
-                .map(|t| t.with_timezone(&Utc))
-                .unwrap_or(now - Duration::hours(24))
-        };
-        let today: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered') AND sent_at >= ?",
-        )
-        .bind(thread_id)
-        .bind(me.id)
-        .bind(ts(local_midnight))
-        .fetch_one(&app.db)
-        .await?;
-        if today >= s.posts_per_thread_per_day {
-            return invalid(format!(
-                "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
-                s.posts_per_thread_per_day
-            ));
-        }
+    let day = local_day(app, not_before.unwrap_or(now));
+    if !cap_is_full(conn, app, me, thread_id, s, day).await? {
+        return Ok(());
     }
-    Ok(())
+    if day != local_day(app, now) {
+        return invalid(format!(
+            "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+            s.posts_per_thread_per_day
+        ));
+    }
+    invalid(format!(
+        "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
+        s.posts_per_thread_per_day
+    ))
+}
+
+fn local_day(app: &App, t: DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(&app.cfg.tz).date_naive()
+}
+
+/// Whether the member's posts in a thread for one day are as many as the
+/// forum allows.
+async fn cap_is_full(
+    conn: &mut sqlx::SqliteConnection,
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    s: &settings::Settings,
+    day: NaiveDate,
+) -> Result<bool> {
+    if s.posts_per_thread_per_day <= 0 {
+        return Ok(false);
+    }
+    let next = day.succ_opt().unwrap_or(day);
+    let that_day: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered')
+         AND COALESCE(not_before, sent_at) >= ? AND COALESCE(not_before, sent_at) < ?",
+    )
+    .bind(thread_id)
+    .bind(me.id)
+    .bind(ts(schedule::start_of_day(app.cfg.tz, day)))
+    .bind(ts(schedule::start_of_day(app.cfg.tz, next)))
+    .fetch_one(conn)
+    .await?;
+    Ok(that_day >= s.posts_per_thread_per_day)
 }
 
 /// A reply sent straight away, without a draft (reply by email). Returns the
@@ -427,7 +477,8 @@ pub async fn reply_now(
     thread.check_open_to(me)?;
     let body = text::body(body, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, thread_id, &s, now).await?;
+    let mut tx = crate::db::begin(&app.db).await?;
+    check_daily_cap(&mut tx, app, me, thread_id, &s, None, now).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO posts (thread_id, author_id, body_md, status, created_at, sent_at) VALUES (?, ?, ?, 'waiting', ?, ?) RETURNING id",
     )
@@ -436,8 +487,9 @@ pub async fn reply_now(
     .bind(body)
     .bind(ts(now))
     .bind(ts(now))
-    .fetch_one(&app.db)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     deliver_if_instant(app, &s, me, id, thread_id, now).await?;
     Ok((get_post(app, id).await?, eta(app, &s, me.hold_minutes, now)))
 }
@@ -461,7 +513,22 @@ pub async fn edit(
     let thread = get_thread(app, p.thread_id).await?;
     // Ask before the transaction: it holds the only connection.
     let opens_thread = first_post_id(app, thread.id).await? == Some(p.id);
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
+    // Deleted or sent elsewhere since it was read? A deleted post's text must
+    // not come back, nor a draft's older text replace what was sent.
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM posts WHERE id = ?")
+        .bind(p.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match (p.status.as_str(), status.as_deref().unwrap_or("deleted")) {
+        // Withdrawn into the draft that its author has in the thread.
+        ("waiting", "deleted") => {
+            return invalid("That post was withdrawn just now. Its text is in your drafts.");
+        }
+        (_, "deleted") => return invalid("That post was deleted."),
+        ("draft", "waiting" | "delivered") => return invalid("That post was sent already."),
+        _ => {}
+    }
     if let Some(title) = title
         && thread.created_by == me.id
         && opens_thread
@@ -478,7 +545,9 @@ pub async fn edit(
             .delivered_at
             .as_deref()
             .is_some_and(|d| now - crate::db::parse_ts(d) <= EDIT_GRACE);
-        let edited = (p.status == "delivered" && !fresh).then(|| ts(now));
+        // An older post whose letters are only put together reads the same.
+        let same = body == text::composed(&p.body_md);
+        let edited = (p.status == "delivered" && !fresh && !same).then(|| ts(now));
         sqlx::query(
             "UPDATE posts SET body_md = ?, edited_at = COALESCE(?, edited_at) WHERE id = ?",
         )
@@ -492,7 +561,11 @@ pub async fn edit(
     if p.status != "draft" {
         uploads::taken_out(app, post_id, &p.body_md, &body).await?;
     }
-    get_post(app, post_id).await
+    match get_post(app, post_id).await {
+        // Withdrawn into another draft since, with the text saved here.
+        Err(AppError::NotFound) => Ok(Post { body_md: body, ..p }),
+        saved => saved,
+    }
 }
 
 /// Waiting → draft. If the member already has a reply draft in the thread,
@@ -500,7 +573,7 @@ pub async fn edit(
 pub async fn withdraw(app: &App, me: &Member, post_id: i64) -> Result<Post> {
     let p = get_post(app, post_id).await?;
     own_post(&p, me)?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     let Some(draft_id) = to_draft(&mut tx, post_id).await? else {
         return invalid("Only a post that is waiting for delivery can be withdrawn.");
     };
@@ -589,44 +662,57 @@ pub async fn discard_draft(app: &App, me: &Member, post_id: i64) -> Result<Optio
     if p.status != "draft" {
         return invalid("Only a draft can be discarded.");
     }
-    uploads::delete_for_post(app, p.id).await?;
-    sqlx::query("DELETE FROM posts WHERE id = ?")
+    let ups = uploads::only_in(app, p.id).await?;
+    let mut tx = crate::db::begin(&app.db).await?;
+    uploads::delete_rows(&mut tx, &ups).await?;
+    // It may have been sent since it was read; then it stays, images and all.
+    let gone = sqlx::query("DELETE FROM posts WHERE id = ? AND status = 'draft'")
         .bind(p.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    if gone.rows_affected() == 0 {
+        return invalid("Only a draft can be discarded.");
+    }
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM posts WHERE thread_id = ?")
         .bind(p.thread_id)
-        .fetch_one(&app.db)
+        .fetch_one(&mut *tx)
         .await?;
     if left == 0 {
         sqlx::query("DELETE FROM threads WHERE id = ?")
             .bind(p.thread_id)
-            .execute(&app.db)
+            .execute(&mut *tx)
             .await?;
-        return Ok(None);
     }
-    Ok(Some(p.thread_id))
+    tx.commit().await?;
+    uploads::remove_all_files(app, &ups).await;
+    Ok((left > 0).then_some(p.thread_id))
 }
 
 /// Deletes a delivered post (its author, or an admin). A placeholder stays
 /// in the thread; the text and images are gone.
 pub async fn delete(app: &App, me: &Member, post_id: i64) -> Result<()> {
     let p = get_post(app, post_id).await?;
-    if p.author_id != me.id && !me.is_admin() {
-        return forbidden("That's someone else's post.");
+    if !me.is_admin() || matches!(p.status.as_str(), "draft" | "waiting") {
+        own_post(&p, me)?;
     }
     match p.status.as_str() {
         "delivered" => {}
         "deleted" => return Ok(()),
         _ => return invalid("Withdraw or discard it instead; it hasn't been delivered."),
     }
-    let ups = uploads::of_posts(app, &[p.id]).await?;
-    let mut tx = app.db.begin().await?;
+    let ups = uploads::only_in(app, p.id).await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     uploads::delete_rows(&mut tx, &ups).await?;
-    sqlx::query("UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ?")
-        .bind(p.id)
-        .execute(&mut *tx)
-        .await?;
+    let gone = sqlx::query(
+        "UPDATE posts SET status = 'deleted', body_md = '' WHERE id = ? AND status = 'delivered'",
+    )
+    .bind(p.id)
+    .execute(&mut *tx)
+    .await?;
+    if gone.rows_affected() == 0 {
+        // Somebody else was first, and it's in the log if it should be.
+        return Ok(());
+    }
     if p.author_id != me.id {
         let target = moderation::Target {
             member: Some(p.author_id),
@@ -648,7 +734,7 @@ pub async fn delete_all_by(app: &App, admin: &Member, member_id: i64) -> Result<
         return forbidden("Only admins can do that.");
     }
     let (n, ups) = erase_plan(app, member_id).await?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     erase_rows_of(&mut tx, member_id, &ups).await?;
     let target = moderation::Target {
         member: Some(member_id),
@@ -700,10 +786,23 @@ pub(super) async fn erase_rows_of(
 
 // ---------------------------------------------------------------- delivery
 
-async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Result<()> {
-    let mut tx = app.db.begin().await?;
+/// Delivers the posts that are still waiting, and returns how many were.
+async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Result<usize> {
+    let mut tx = crate::db::begin(&app.db).await?;
+    let delivered = deliver_in(&mut tx, ids, now).await?;
+    tx.commit().await?;
+    Ok(delivered)
+}
+
+/// The same, as a part of the caller's transaction.
+async fn deliver_in(
+    conn: &mut sqlx::SqliteConnection,
+    ids: &[(i64, i64)],
+    now: DateTime<Utc>,
+) -> Result<usize> {
+    let mut delivered = 0;
     let mut seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
     for (id, thread_id) in ids {
         seq += 1;
@@ -711,7 +810,7 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
             .bind(ts(now))
             .bind(seq)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         // Delivered already (a second click, or the scheduler first): the
         // thread must not move to a seq no post has.
@@ -719,15 +818,15 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
             seq -= 1;
             continue;
         }
+        delivered += 1;
         sqlx::query("UPDATE threads SET last_delivered_at = ?, last_seq = ? WHERE id = ?")
             .bind(ts(now))
             .bind(seq)
             .bind(thread_id)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(delivered)
 }
 
 /// Delivers every waiting post whose slot has come. Safe to run at any time
@@ -775,15 +874,48 @@ pub async fn deliver_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
 /// Without batches anyone may skip their own hold.
 pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc>) -> Result<()> {
     let s = settings::load(app).await?;
+    let p = get_post(app, post_id).await?;
+    own_post(&p, me)?;
     if s.batched && !me.is_admin() {
         return forbidden("Only admins can deliver a post at once.");
     }
-    let p = get_post(app, post_id).await?;
-    own_post(&p, me)?;
     if p.status != "waiting" {
         return invalid("Send the post first; only a waiting post can be delivered at once.");
     }
-    deliver_ids(app, &[(p.id, p.thread_id)], now).await
+    // One meant for another day now counts on this one, and frees its own.
+    // All in one go: two at once mustn't both take the last place, and one
+    // that can't be delivered after all keeps its day.
+    let today = local_day(app, now);
+    let mut tx = crate::db::begin(&app.db).await?;
+    let not_before: Option<String> =
+        sqlx::query_scalar("SELECT not_before FROM posts WHERE id = ? AND status = 'waiting'")
+            .bind(p.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    if not_before.is_some_and(|nb| local_day(app, parse_ts(&nb)) != today) {
+        if cap_is_full(&mut tx, app, me, p.thread_id, &s, today).await? {
+            return invalid(format!(
+                "This forum takes it slow: {} post(s) per thread per day. This one goes out on the day you chose.",
+                s.posts_per_thread_per_day
+            ));
+        }
+        sqlx::query("UPDATE posts SET not_before = ? WHERE id = ? AND status = 'waiting'")
+            .bind(ts(now))
+            .bind(p.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let delivered = deliver_in(&mut tx, &[(p.id, p.thread_id)], now).await?;
+    tx.commit().await?;
+    if delivered == 0
+        && !get_post(app, p.id)
+            .await
+            .is_ok_and(|p| p.status == "delivered")
+    {
+        return invalid("That post was withdrawn just now. Its text is in your drafts.");
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- reading
@@ -921,7 +1053,11 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
     let read = read_position(app, me, thread_id).await?;
     let first_unread_id = posts
         .iter()
-        .find(|v| v.post.seq.unwrap_or(0) > read && v.post.author_id != me.id)
+        .find(|v| {
+            v.post.status == "delivered"
+                && v.post.seq.unwrap_or(0) > read
+                && v.post.author_id != me.id
+        })
         .map(|v| v.post.id);
     mark_read(app, me, thread_id, thread.last_seq).await?;
     Ok(ThreadPage {
@@ -934,6 +1070,21 @@ pub async fn thread_page(app: &App, me: &Member, thread_id: i64) -> Result<Threa
         waiting,
         first_unread_id,
     })
+}
+
+/// The first post by someone else that `me` hasn't read in a thread.
+pub async fn first_unread(app: &App, me: &Member, thread_id: i64) -> Result<Option<i64>> {
+    let read = read_position(app, me, thread_id).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM posts
+         WHERE thread_id = ? AND status = 'delivered' AND seq > ? AND author_id != ?
+         ORDER BY seq LIMIT 1",
+    )
+    .bind(thread_id)
+    .bind(read)
+    .bind(me.id)
+    .fetch_optional(&app.db)
+    .await?)
 }
 
 async fn read_position(app: &App, me: &Member, thread_id: i64) -> Result<i64> {
@@ -1150,7 +1301,8 @@ pub struct ThreadRow {
     /// When the opening post was delivered; None until it is. Not the
     /// thread's created_at, which is when its first draft was saved.
     pub started_at: Option<String>,
-    pub last_author: Option<String>,
+    /// Who wrote the last post that's still there, and when it came.
+    pub last_post: Option<(String, String)>,
     /// The first post the viewer hasn't read, if any: where their reading
     /// goes on. Their own posts don't count, and a muted thread has none.
     pub first_unread_id: Option<i64>,
@@ -1168,8 +1320,9 @@ impl ThreadRow {
 
 pub const BOARD_PAGE: i64 = 50;
 
-/// A board's threads, most recently active first; the viewer's own
-/// undelivered threads on top.
+/// A board's threads, the one with the newest post first; the viewer's own
+/// undelivered threads on top. By seq and not by time, which all posts of a
+/// batch share.
 pub async fn board_threads(
     app: &App,
     me: &Member,
@@ -1181,7 +1334,7 @@ pub async fn board_threads(
         thread_cols!(),
         " FROM threads
          WHERE board_id = ? AND (last_delivered_at IS NOT NULL OR created_by = ?)
-         ORDER BY last_delivered_at IS NOT NULL, last_delivered_at DESC, id DESC
+         ORDER BY last_delivered_at IS NOT NULL, last_seq DESC, id DESC
          LIMIT ? OFFSET ?"
     ))
     .bind(board_id)
@@ -1206,9 +1359,9 @@ pub async fn board_threads(
         .fetch_optional(&app.db)
         .await?
         .flatten();
-        let last_author: Option<String> = sqlx::query_scalar(
-            "SELECT m.display_name FROM posts p JOIN members m ON m.id = p.author_id
-             WHERE p.thread_id = ? AND p.seq IS NOT NULL ORDER BY p.seq DESC LIMIT 1",
+        let last_post: Option<(String, String)> = sqlx::query_as(
+            "SELECT m.display_name, p.delivered_at FROM posts p JOIN members m ON m.id = p.author_id
+             WHERE p.thread_id = ? AND p.status = 'delivered' ORDER BY p.seq DESC LIMIT 1",
         )
         .bind(t.id)
         .fetch_optional(&app.db)
@@ -1236,7 +1389,7 @@ pub async fn board_threads(
             thread: t,
             started_by,
             started_at,
-            last_author,
+            last_post,
             first_unread_id,
             new_posts,
             pref,
@@ -1283,15 +1436,16 @@ pub async fn my_queue(app: &App, me: &Member) -> Result<Vec<Queued>> {
 
 pub async fn queue_counts(app: &App, me: &Member) -> Result<(i64, i64)> {
     Ok(sqlx::query_as(
-        "SELECT COALESCE(SUM(status = 'draft'), 0), COALESCE(SUM(status = 'waiting'), 0) FROM posts WHERE author_id = ?",
+        "SELECT COALESCE(SUM(status = 'draft'), 0), COALESCE(SUM(status = 'waiting'), 0)
+         FROM posts WHERE author_id = ? AND status IN ('draft', 'waiting')",
     )
     .bind(me.id)
     .fetch_one(&app.db)
     .await?)
 }
 
-/// What the sidebar shows: unread threads per board, and the posts waiting
-/// for the next delivery.
+/// What the sidebar shows: unread threads per board, and how many posts go
+/// out with the next batch (none without batches).
 #[derive(Debug, Clone, Default)]
 pub struct Overview {
     pub unread_by_board: std::collections::HashMap<i64, i64>,
@@ -1300,25 +1454,41 @@ pub struct Overview {
 
 pub async fn overview(app: &App, me: &Member) -> Result<Overview> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT t.board_id, count(DISTINCT t.id)
+        // The thread's newest seq rules most threads out without a look at
+        // their posts, of which there may be very many.
+        "SELECT t.board_id, count(*)
          FROM threads t
          LEFT JOIN read_marks rm ON rm.thread_id = t.id AND rm.member_id = ?
-         JOIN posts p ON p.thread_id = t.id AND p.status = 'delivered'
-                     AND p.seq > COALESCE(rm.last_read_seq, ?) AND p.author_id != ?
-         WHERE NOT EXISTS (SELECT 1 FROM thread_prefs tp
+         WHERE t.last_seq > COALESCE(rm.last_read_seq, ?)
+           AND EXISTS (SELECT 1 FROM posts p
+                       WHERE p.thread_id = t.id AND p.status = 'delivered'
+                         AND p.seq > COALESCE(rm.last_read_seq, ?) AND p.author_id != ?)
+           AND NOT EXISTS (SELECT 1 FROM thread_prefs tp
                            WHERE tp.thread_id = t.id AND tp.member_id = ? AND tp.mode = 'muted')
          GROUP BY t.board_id",
     )
     .bind(me.id)
     .bind(me.joined_seq)
+    .bind(me.joined_seq)
     .bind(me.id)
     .bind(me.id)
     .fetch_all(&app.db)
     .await?;
-    let waiting_total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM posts WHERE status = 'waiting'")
-            .fetch_one(&app.db)
-            .await?;
+    let s = settings::load(app).await?;
+    let waiting_total = if s.batched {
+        // As `deliver_due` will choose them.
+        let slot = schedule::next_slot(app.now(), &s.slots, app.cfg.tz);
+        sqlx::query_scalar(
+            "SELECT count(*) FROM posts WHERE status = 'waiting' AND sent_at <= ?
+             AND (not_before IS NULL OR not_before <= ?)",
+        )
+        .bind(ts(slot - s.hold()))
+        .bind(ts(slot))
+        .fetch_one(&app.db)
+        .await?
+    } else {
+        0
+    };
     Ok(Overview {
         unread_by_board: rows.into_iter().collect(),
         waiting_total,
@@ -1341,12 +1511,12 @@ pub async fn admin_update_thread(
     // An unpublished thread is its author's alone: its title mustn't reach
     // the log, and admins can't see it to rename it anyway.
     if !old.is_delivered() {
-        return invalid("That thread isn't there.");
+        return Err(AppError::NotFound);
     }
     let old_board = super::boards::get(app, old.board_id).await?;
     super::boards::get(app, board_id).await?;
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("UPDATE threads SET title = ?, board_id = ? WHERE id = ?")
         .bind(&title)
         .bind(board_id)
@@ -1358,7 +1528,9 @@ pub async fn admin_update_thread(
         thread: Some(thread_id),
         post: None,
     };
-    if old.title != title {
+    // The form sends the title along; an old one may have letters in two
+    // pieces.
+    if text::composed(&old.title) != title {
         let what = moderation::action::RENAME;
         moderation::record(&mut tx, now, me, what, target, &old.title).await?;
     }

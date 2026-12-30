@@ -15,10 +15,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
-
 jobs:
   build:
     # Only CI runs for pushes to this repository's main: a fork's pull request
@@ -53,6 +49,14 @@ jobs:
   # has the key to the server.
   deploy:
     needs: build
+    # One at a time, so that a slow older run can't overtake a newer one after
+    # its look at main. All of them wait: by default GitHub keeps only the one
+    # that was queued last and cancels the others. When CI finishes out of
+    # order that is an older commit's, which skips itself.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

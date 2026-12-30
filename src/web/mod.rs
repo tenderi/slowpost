@@ -20,10 +20,18 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Pa
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
+use futures::FutureExt;
 use maud::html;
 use std::collections::HashMap;
 
 pub const COOKIE: &str = "slowpost_session";
+/// Its name over HTTPS. Browsers take a cookie with this prefix only from
+/// the host itself, so another site under the same domain can't put its own
+/// in its place.
+pub const HOST_COOKIE: &str = "__Host-slowpost_session";
+/// Until when a session under the plain name is still taken over HTTPS, and
+/// moved to the other. Every such cookie has run out by then.
+const PLAIN_COOKIE_ENDS: &str = "2027-04-01T00:00:00Z";
 /// A visitor's language choice, for pages seen before signing in.
 pub const LANG_COOKIE: &str = "slowpost_lang";
 
@@ -50,6 +58,7 @@ pub fn router(app: App) -> Router {
         .route("/hooks/ses/{secret}", axum::routing::post(ses_report))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
+        .route("/signed-out.css", get(forget_pages))
         .merge(auth::routes())
         .merge(forum::routes())
         .merge(people::routes())
@@ -61,6 +70,8 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(FORM_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), language))
         .layer(middleware::from_fn(arrive_in_time))
+        .layer(middleware::from_fn(own_messages))
+        .layer(middleware::from_fn_with_state(app.clone(), to_the_end))
         .layer(middleware::from_fn(cross_origin))
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -122,6 +133,58 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The name this forum gives its session cookie.
+pub fn session_cookie_name(app: &App) -> &'static str {
+    if app.cfg.https() { HOST_COOKIE } else { COOKIE }
+}
+
+/// The session id the browser sent.
+pub fn session_id(app: &App, headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, session_cookie_name(app)).or_else(|| plain_session_id(app, headers))
+}
+
+/// A session id from before the cookie got its prefix.
+fn plain_session_id(app: &App, headers: &HeaderMap) -> Option<String> {
+    let moves = app.cfg.https()
+        && cookie_value(headers, HOST_COOKIE).is_none()
+        && app.now() < crate::db::parse_ts(PLAIN_COOKIE_ENDS);
+    if moves {
+        cookie_value(headers, COOKIE)
+    } else {
+        None
+    }
+}
+
+/// The headers that take the session cookie away.
+pub fn signed_out(app: &App) -> impl axum::response::IntoResponseParts + use<> {
+    let secure = if app.cfg.https() { "; Secure" } else { "" };
+    let gone = |name: &str| format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}");
+    axum::response::AppendHeaders([
+        (header::SET_COOKIE, gone(COOKIE)),
+        (header::SET_COOKIE, gone(HOST_COOKIE)),
+    ])
+}
+
+/// Where signing out leads. Someone whose session ran out goes to the plain
+/// page: Back is their way to what they wrote.
+pub const SIGNED_OUT: &str = "/login?signed-out=1";
+
+/// An empty stylesheet that makes the browser forget the pages it kept,
+/// which its Back button would show the next person. The pages that signing
+/// out leads to link it (`layout::forget_pages`), because a header on the
+/// page itself comes too early: Chromium keeps the page that was left only
+/// once the next one has arrived.
+async fn forget_pages() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE.as_str(), "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL.as_str(), "no-store"),
+            ("clear-site-data", "\"cache\""),
+        ],
+        "",
+    )
+}
+
 impl FromRequestParts<App> for Viewer {
     type Rejection = Response;
 
@@ -132,7 +195,7 @@ impl FromRequestParts<App> for Viewer {
 
 /// The request's session, or the answer that sends it away.
 async fn signed_in(parts: &Parts, app: &App) -> Result<auth_svc::SessionState, Response> {
-    let session = match cookie_value(&parts.headers, COOKIE) {
+    let session = match session_id(app, &parts.headers) {
         Some(raw) => auth_svc::session_state(app, &raw, app.now())
             .await
             .map_err(|e| WebError(e).into_response())?,
@@ -205,13 +268,14 @@ async fn language(
         .await
         .map(|s| s.language)
         .unwrap_or_default();
-    let session = match cookie_value(req.headers(), COOKIE) {
+    let session = match session_id(&app, req.headers()) {
         Some(raw) => auth_svc::session_state(&app, &raw, app.now())
             .await
             .ok()
             .flatten(),
         None => None,
     };
+    let renewed = session.as_ref().is_some_and(|s| s.renewed);
     let (member, behind) = match session {
         Some(s) => (Some(s.me), s.behind),
         None => (None, None),
@@ -221,7 +285,14 @@ async fn language(
         .and_then(|m| crate::i18n::Lang::parse(&m.language));
     // Stylesheets and scripts don't link a theme; pages do.
     let path = req.uri().path();
-    let theme = if path.starts_with("/static/") || path.starts_with("/theme/") {
+    let part = path.starts_with("/static/") || path.starts_with("/theme/");
+    // The cookie lasts as long as the session, so it is sent again when that
+    // was made longer, and when it still has its old name.
+    let cookie = plain_session_id(&app, req.headers())
+        .or_else(|| session_id(&app, req.headers()).filter(|_| renewed))
+        .filter(|_| member.is_some() && !part)
+        .map(|id| auth::session_cookie(&app, &id));
+    let theme = if part {
         None
     } else if behind.is_some() {
         Some(crate::service::themes::admin_mode_href())
@@ -236,8 +307,26 @@ async fn language(
     let chosen =
         cookie_value(req.headers(), LANG_COOKIE).and_then(|v| crate::i18n::Lang::parse(&v));
     let lang = mine.or(chosen).unwrap_or(forum);
-    let page = crate::i18n::scope(lang, forum, next.run(req));
-    layout::page_scope(theme, behind.map(|m| m.display_name), page).await
+    // A panic is caught here, where its page gets the language and the theme.
+    let work = std::panic::AssertUnwindSafe(next.run(req)).catch_unwind();
+    let page = async { work.await.unwrap_or_else(|_| crashed()) };
+    let page = crate::i18n::scope(lang, forum, page);
+    let mut res = layout::page_scope(theme, behind.map(|m| m.display_name), page).await;
+    // Unless the page itself signs somebody in or out.
+    if let Some(cookie) = cookie.and_then(|c| HeaderValue::from_str(&c).ok())
+        && !sets_session(res.headers())
+    {
+        res.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    res
+}
+
+/// Whether an answer gives or takes away a session cookie, by either name.
+fn sets_session(headers: &HeaderMap) -> bool {
+    headers.get_all(header::SET_COOKIE).iter().any(|v| {
+        let name = v.as_bytes().split(|b| *b == b'=').next();
+        name == Some(COOKIE.as_bytes()) || name == Some(HOST_COOKIE.as_bytes())
+    })
 }
 
 /// The longest message Amazon SNS sends.
@@ -281,7 +370,7 @@ async fn switch_language(
 ) -> Result<Response, WebError> {
     let lang = crate::i18n::Lang::parse(&f.lang)
         .ok_or_else(|| AppError::Invalid("Unknown language.".into()))?;
-    if let Some(raw) = cookie_value(&headers, COOKIE)
+    if let Some(raw) = session_id(&app, &headers)
         && let Some(m) = auth_svc::session(&app, &raw, app.now()).await?
     {
         crate::service::members::set_language(&app, &m, lang.code()).await?;
@@ -312,8 +401,62 @@ fn back_path(headers: &HeaderMap) -> String {
     if path.starts_with("//") || path.starts_with("/\\") || !path.starts_with('/') {
         "/".into()
     } else {
-        path.into()
+        without_messages(path).unwrap_or_else(|| path.into())
     }
+}
+
+/// `path` without `?notice=` and `?error=`, if it has them.
+fn without_messages(path: &str) -> Option<String> {
+    let (base, query) = path.split_once('?')?;
+    let is_message = |pair: &&str| {
+        url::form_urlencoded::parse(pair.as_bytes()).any(|(k, _)| k == "notice" || k == "error")
+    };
+    let rest: Vec<&str> = query.split('&').filter(|p| !is_message(p)).collect();
+    if rest.len() == query.split('&').count() {
+        None
+    } else if rest.is_empty() {
+        Some(base.into())
+    } else {
+        Some(format!("{base}?{}", rest.join("&")))
+    }
+}
+
+/// Shows a message in the address only when the forum itself sent the
+/// browser there. Otherwise any link in an email could speak as the forum.
+async fn own_messages(mut req: Request, next: Next) -> Response {
+    let site = req.headers().get("sec-fetch-site");
+    if site.is_some_and(|s| s != "same-origin")
+        && let Some(rest) = without_messages(&req.uri().to_string())
+        && let Ok(uri) = rest.parse()
+    {
+        *req.uri_mut() = uri;
+    }
+    next.run(req).await
+}
+
+/// Runs a request that may change something on a task of its own, so that it
+/// is finished even if its sender goes away. The server drops a page's work
+/// with its connection, which would leave a post without its images, or
+/// images without a post. A stop waits for it (see `main.rs`).
+async fn to_the_end(
+    axum::extract::State(app): axum::extract::State<App>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let busy = app.changes.enter();
+    let work = async move {
+        let _busy = busy;
+        next.run(req).await
+    };
+    tokio::spawn(work).await.unwrap_or_else(|_| crashed())
+}
+
+/// The page after a panic, whose message is in the log already.
+fn crashed() -> Response {
+    WebError(AppError::Other(anyhow::anyhow!("a request crashed"))).into_response()
 }
 
 /// Refuses state-changing requests that a browser marks as coming from
@@ -481,6 +624,42 @@ impl IntoResponse for WebError {
 
 pub type WebResult<T = Response> = Result<T, WebError>;
 
+/// axum's `Path`, with the forum's own page for an address that can't be
+/// read, such as `/t/abc`.
+pub struct Path<T>(pub T);
+/// And its `Query`, for one like `?page=x`.
+pub struct Query<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for Path<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = WebError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> WebResult<Self> {
+        match axum::extract::Path::from_request_parts(parts, state).await {
+            Ok(axum::extract::Path(v)) => Ok(Path(v)),
+            Err(_) => Err(WebError(AppError::NotFound)),
+        }
+    }
+}
+
+impl<T, S> FromRequestParts<S> for Query<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = WebError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> WebResult<Self> {
+        match axum::extract::Query::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(v)) => Ok(Query(v)),
+            Err(_) => Err(WebError(AppError::NotFound)),
+        }
+    }
+}
+
 /// Redirect after a POST, with an optional notice for the next page.
 pub fn go(to: &str, notice: Option<&str>) -> Response {
     match notice {
@@ -545,7 +724,7 @@ pub struct Flash {
 #[derive(Debug, Default)]
 pub struct MultiForm {
     pub fields: HashMap<String, String>,
-    pub file: Option<Vec<u8>>,
+    pub file: Option<axum::body::Bytes>,
 }
 
 impl MultiForm {
@@ -565,7 +744,7 @@ impl MultiForm {
                 // A named but empty file is a broken upload: keep it, so it
                 // fails validation instead of vanishing.
                 if !bytes.is_empty() || !file_name.is_empty() {
-                    f.file = Some(bytes.to_vec());
+                    f.file = Some(bytes);
                 }
             } else {
                 let text = field.text().await.map_err(bad)?;
@@ -645,17 +824,7 @@ impl Ctx {
                 queue: self.queue,
                 boards: &self.boards,
                 overview: &self.overview,
-                next_delivery: (self.settings.batched && !self.shows_delivery).then(|| {
-                    layout::slot_label(
-                        crate::domain::schedule::next_slot(
-                            self.now,
-                            &self.settings.slots,
-                            self.tz(),
-                        ),
-                        self.now,
-                        self.tz(),
-                    )
-                }),
+                next_delivery: self.next_delivery_label().filter(|_| !self.shows_delivery),
                 board_id: self.board_id,
                 search: &self.search,
                 theme: self.theme.as_deref(),
@@ -677,6 +846,7 @@ impl Ctx {
             batched: self.settings.batched,
             round: self.round,
             bookmark: None,
+            may_reply: false,
         }
     }
 
@@ -693,7 +863,13 @@ impl Ctx {
                 )
             });
         }
-        self.next_delivery_label()
+        let at = crate::domain::schedule::delivery_time(
+            self.now,
+            self.settings.hold(),
+            &self.settings.slots,
+            self.tz(),
+        );
+        Some(layout::slot_label(at, self.now, self.tz()))
     }
 
     /// The forum's next batch, if it delivers in batches: nothing anyone
@@ -702,13 +878,8 @@ impl Ctx {
         if !self.settings.batched {
             return None;
         }
-        let eta = crate::domain::schedule::delivery_time(
-            self.now,
-            self.settings.hold(),
-            &self.settings.slots,
-            self.tz(),
-        );
-        Some(layout::slot_label(eta, self.now, self.tz()))
+        let at = crate::domain::schedule::next_slot(self.now, &self.settings.slots, self.tz());
+        Some(layout::slot_label(at, self.now, self.tz()))
     }
 
     /// The notice after sending: when it will be delivered, or that it's up.

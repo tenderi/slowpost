@@ -15,6 +15,7 @@ pub mod mail;
 pub mod members;
 pub mod moderation;
 pub mod notes;
+pub mod outbox;
 pub mod passkeys;
 pub mod posts;
 pub mod prefs;
@@ -51,6 +52,12 @@ pub struct App {
     /// When this run of the program began, and how its jobs are doing.
     started: DateTime<Utc>,
     pub jobs: Arc<health::Jobs>,
+    /// Emails on their way, and how far the follow emails and digests are.
+    pub outbox: outbox::Outbox,
+    /// Requests on their way that may change something.
+    pub changes: outbox::Outbox,
+    pub follows: Arc<outbox::Run>,
+    pub digests: Arc<outbox::Run>,
 }
 
 impl App {
@@ -68,6 +75,10 @@ impl App {
             started: clock(),
             clock,
             jobs: Arc::default(),
+            outbox: Default::default(),
+            changes: Default::default(),
+            follows: Arc::default(),
+            digests: Arc::default(),
         }
     }
 
@@ -81,6 +92,7 @@ impl App {
 
     /// Sends an email, and remembers whether that worked for the health page.
     pub async fn send_mail(&self, email: Email) -> anyhow::Result<()> {
+        let _busy = self.outbox.enter();
         let result = self.mailer.send(email).await;
         if let Err(e) = health::sent(self, &result).await {
             tracing::error!("couldn't record how an email went: {e:#}");

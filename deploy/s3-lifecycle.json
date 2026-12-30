@@ -4,7 +4,7 @@
       "ID": "expire-old-versions",
       "Status": "Enabled",
       "Filter": {},
-      "NoncurrentVersionExpiration": { "NoncurrentDays": 30 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 90 },
       "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
     }
   ]

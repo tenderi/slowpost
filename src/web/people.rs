@@ -2,7 +2,8 @@
 
 use super::layout;
 use super::{
-    Ctx, Flash, MultiForm, Owner, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go, go_error,
+    Ctx, Flash, MultiForm, Owner, Path, Query, UPLOAD_LIMIT, Viewer, WebResult, allow_body, go,
+    go_error,
 };
 use crate::db::parse_ts;
 use crate::i18n::{self, Lang, t, tf};
@@ -11,8 +12,8 @@ use crate::service::{
     App, AppError, alter_egos, auth, away, digest, export, members, settings, undeliverable,
 };
 use axum::Router;
-use axum::extract::{Form, Multipart, Path, Query, State};
-use axum::http::header;
+use axum::extract::{Form, Multipart, State};
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use maud::html;
@@ -64,14 +65,12 @@ async fn members_page(
 ) -> WebResult {
     let cx = Ctx::new(&app, me).await?;
     let all = members::list(&app).await?;
-    // Who invited whom would give an alter ego away, so between linked
-    // accounts it is left out, for everyone. Admins have the invite tree.
-    let secret = alter_egos::secret_pairs(&app).await?;
+    // Who invited whom would give an alter ego away. Leaving it out only
+    // between linked accounts would single them out, so once there is a link
+    // nobody has it. Admins have the invite tree.
+    let shown = alter_egos::secret_pairs(&app).await?.is_empty();
     let inviter = |m: &members::Member| {
-        let by = m.invited_by?;
-        if secret.contains(&(m.id, by)) || secret.contains(&(by, m.id)) {
-            return None;
-        }
+        let by = m.invited_by.filter(|_| shown)?;
         all.iter()
             .find(|x| x.id == by)
             .map(|x| x.display_name.clone())
@@ -112,21 +111,47 @@ async fn profile_page(
     Query(flash): Query<Flash>,
     Query(welcome): Query<Welcome>,
 ) -> WebResult {
-    let cx = Ctx::new(&app, me).await?;
+    render_profile(&app, me, flash, welcome.welcome.is_some(), None).await
+}
+
+/// The profile page. `sent` is a refused form, given back as it was sent.
+async fn render_profile(
+    app: &App,
+    me: members::Member,
+    flash: Flash,
+    welcome: bool,
+    sent: Option<ProfileForm>,
+) -> WebResult {
+    let cx = Ctx::new(app, me).await?;
     // Only the page a new member lands on after joining says hello.
-    let intro = match welcome.welcome {
-        Some(_) => Some(settings::intro_board(&app, &cx.settings).await?),
-        None => None,
+    let intro = if welcome {
+        Some(settings::intro_board(app, &cx.settings).await?)
+    } else {
+        None
     };
-    let sessions = auth::session_count(&app, &cx.me, cx.now).await?;
-    let keys = crate::service::passkeys::list(&app, &cx.me).await?;
-    let egos = alter_egos::available(&app, &cx.me).await?;
+    let sessions = auth::session_count(app, &cx.me, cx.now).await?;
+    let keys = crate::service::passkeys::list(app, &cx.me).await?;
+    let egos = alter_egos::available(app, &cx.me).await?;
     let m = &cx.me;
+    let unsaved = sent.is_some();
+    // What the form shows.
+    let mut shown = cx.me.clone();
+    if let Some(f) = sent {
+        shown.display_name = f.display_name;
+        shown.bio = f.bio;
+        shown.signature = f.signature;
+        shown.digest = f.digest;
+        shown.language = f.language;
+        shown.hold_minutes = f.hold_minutes;
+        shown.auto_follow = f.auto_follow;
+        shown.layout = f.layout;
+        shown.text_size = f.text_size;
+    }
     let owner = layout::behind().is_none();
     let today = cx.now.with_timezone(&cx.tz()).date_naive();
     let digest_opt = |v: &str, label: &str| {
         html! {
-            label.check { input type="radio" name="digest" value=(v) checked[m.digest == v]; " " (label) }
+            label.check { input type="radio" name="digest" value=(v) checked[shown.digest == v]; " " (label) }
         }
     };
     let body = html! {
@@ -157,12 +182,12 @@ async fn profile_page(
                 }
             }
         }
-        form.stack data-guard method="post" action=(layout::as_me("/profile", m)) {
-            label { (t("Display name")) input type="text" name="display_name" value=(m.display_name) maxlength="40" required; }
+        form.stack data-guard data-unsaved[unsaved] method="post" action=(layout::as_me("/profile", m)) {
+            label { (t("Display name")) input type="text" name="display_name" value=(shown.display_name) maxlength="40" required; }
             label { (t("A few words about you")) " " span.hint { (t("optional, shown on the members page")) }
-                textarea name="bio" rows="3" maxlength="500" { (m.bio) } }
+                textarea name="bio" rows="3" maxlength="500" { (shown.bio) } }
             label { (t("Signature")) " " span.hint { (t("Optional plain text below all your posts, including earlier ones. Up to 200 characters on 3 lines.")) }
-                textarea name="signature" lang=(i18n::content().code()) rows="3" maxlength=(crate::domain::text::MAX_SIGNATURE) { (m.signature) } }
+                textarea name="signature" lang=(i18n::content().code()) rows="3" maxlength=(crate::domain::text::MAX_SIGNATURE) { (shown.signature) } }
             fieldset {
                 legend { (t("Digest email")) }
                 p.small.muted { (tf("The digest brings the posts you haven't read yet, in full, at {}. Threads you follow are emailed after each delivery instead; muted threads are left out.", &[&i18n::clock(i18n::current(), cx.settings.digest_time)])) }
@@ -174,7 +199,7 @@ async fn profile_page(
                 legend { (t("Follow automatically")) }
                 p.small.muted { (t("Followed threads are emailed to you after each delivery. You can stop following any thread from its page, and it stays that way.")) }
                 @for (v, label) in [("off", t("Only the threads I choose")), ("started", t("Threads I start")), ("joined", t("Threads I start or reply in"))] {
-                    label.check { input type="radio" name="auto_follow" value=(v) checked[m.auto_follow == v]; " " (label) }
+                    label.check { input type="radio" name="auto_follow" value=(v) checked[shown.auto_follow == v]; " " (label) }
                 }
             }
             fieldset {
@@ -185,7 +210,7 @@ async fn profile_page(
                 }
                 select name="hold_minutes" aria-label=(t("Hold my posts")) {
                     @for h in members::HOLDS {
-                        option value=(h) selected[m.hold_minutes == h] {
+                        option value=(h) selected[shown.hold_minutes == h] {
                             @if h == 0 { (t("No, post at once")) } @else { (tf("{} minutes", &[&h])) }
                         }
                     }
@@ -193,21 +218,21 @@ async fn profile_page(
             }
             fieldset {
                 legend { (t("Layout")) }
-                label.check { input type="radio" name="layout" value="cards" checked[!m.classic()]; " " (t("Cards, with the boards in a sidebar")) }
-                label.check { input type="radio" name="layout" value="classic" checked[m.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
+                label.check { input type="radio" name="layout" value="cards" checked[!shown.classic()]; " " (t("Cards, with the boards in a sidebar")) }
+                label.check { input type="radio" name="layout" value="classic" checked[shown.classic()]; " " (t("Classic: rows and tables, the boards on the front page")) }
             }
             fieldset {
                 legend { (t("Text size")) }
                 p.small.muted { (t("For posts and the writing box. The columns keep their width, unlike the browser's zoom.")) }
                 @for (value, label) in [("normal", t("Normal")), ("large", t("Large")), ("larger", t("Larger"))] {
-                    label.check { input type="radio" name="text_size" value=(value) checked[m.text_size == value]; " " (label) }
+                    label.check { input type="radio" name="text_size" value=(value) checked[shown.text_size == value]; " " (label) }
                 }
             }
             label { (t("Language"))
                 select name="language" {
-                    option value="" selected[m.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
+                    option value="" selected[shown.language.is_empty()] { (tf("The forum's ({})", &[&cx.settings.language.name()])) }
                     @for l in Lang::ALL {
-                        option value=(l.code()) selected[m.language == l.code()] { (l.name()) }
+                        option value=(l.code()) selected[shown.language == l.code()] { (l.name()) }
                     }
                 }
             }
@@ -269,8 +294,8 @@ async fn profile_page(
         h2 #away { (t("Away")) }
         @if m.is_away(cx.now) {
             @let until = m.away_until.as_deref().map(|u| crate::db::parse_ts(u).with_timezone(&cx.tz()).date_naive());
-            p {
-                (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) " "
+            div.row {
+                span { (tf("You're away until {}. No digests or follow emails are sent to you meanwhile.", &[&until.map(|d| i18n::day(i18n::current(), d, today)).unwrap_or_default()])) }
                 form.inline method="post" action="/away/back" {
                     input type="hidden" name="since" value=(m.away_since.as_deref().unwrap_or_default());
                     button type="submit" { (t("I'm back")) }
@@ -299,7 +324,7 @@ async fn profile_page(
             details.confirm {
                 summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
                 form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
-                    p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
+                    p { (t("You'll be signed out and won't be able to sign in again. To come back, ask an admin to let you in.")) }
                     label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture, my bio and my signature")) }
                     label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
                     div { button.danger type="submit" { (t("Leave the forum")) } }
@@ -400,7 +425,15 @@ async fn profile_save(
     };
     match members::save_profile(&app, &me, &form).await {
         Ok(_) => Ok(go("/profile", Some("Saved."))),
-        Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
+        Err(AppError::Invalid(m)) => {
+            let flash = Flash {
+                notice: None,
+                error: Some(m),
+            };
+            let mut r = render_profile(&app, me, flash, false, Some(f)).await?;
+            *r.status_mut() = StatusCode::BAD_REQUEST;
+            Ok(r)
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -443,7 +476,22 @@ async fn render_invites(
 ) -> WebResult {
     let cx = Ctx::new(app, me).await?;
     let open = auth::open_invites(app, &cx.me, cx.now).await?;
+    let others = if cx.me.is_admin() {
+        auth::others_admin_invites(app, &cx.me, cx.now).await?
+    } else {
+        Vec::new()
+    };
     let quota = cx.settings.invite_quota;
+    let dates = |i: &auth::Invite| {
+        let when = |at: &str| layout::when(parse_ts(at), cx.now, cx.tz());
+        tf(
+            "Created {}, expires {}",
+            &[&when(&i.created_at), &when(&i.expires_at)],
+        )
+    };
+    let revoke = |i: &auth::Invite| {
+        html! { form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { (t("Revoke")) } } }
+    };
     let body = html! {
         h1 { (t("Invite someone")) }
         p { (t("Everyone here was invited by someone who knows them, and the forum remembers who invited whom. Invite people you know.")) }
@@ -466,10 +514,20 @@ async fn render_invites(
         ul {
             @for i in &open {
                 li {
-                    (tf("Created {}, expires {}", &[&layout::when(parse_ts(&i.created_at), cx.now, cx.tz()), &layout::when(parse_ts(&i.expires_at), cx.now, cx.tz())]))
+                    (dates(i))
                     @if i.role == "admin" { " " span.badge { (t("admin")) } }
-                    " "
-                    form.inline method="post" action={"/invites/" (i.id) "/revoke"} { button.link type="submit" { (t("Revoke")) } }
+                    " " (revoke(i))
+                }
+            }
+        }
+        @if !others.is_empty() {
+            h2 { (t("Other open invites that make admins")) }
+            ul {
+                @for (i, by) in &others {
+                    li {
+                        b { @match by { Some(name) => { (name) } None => { (t("Made on the server")) } } }
+                        " · " (dates(i)) " " (revoke(i))
+                    }
                 }
             }
         }
@@ -604,13 +662,9 @@ async fn email_confirm(State(app): State<App>, Path(token): Path<String>) -> Web
 
 async fn sign_out_everywhere(State(app): State<App>, Viewer(me): Viewer) -> WebResult {
     auth::logout_everywhere(&app, &me).await?;
-    let cookie = format!(
-        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-        super::COOKIE
-    );
     Ok((
-        [(header::SET_COOKIE, cookie)],
-        axum::response::Redirect::to("/login"),
+        super::signed_out(&app),
+        axum::response::Redirect::to(super::SIGNED_OUT),
     )
         .into_response())
 }
@@ -631,16 +685,12 @@ async fn leave(State(app): State<App>, Owner(me): Owner, Form(f): Form<LeaveForm
     match members::leave(&app, &me, f.erase.is_some()).await {
         Ok(()) => {
             let s = crate::service::settings::load(&app).await?;
-            let cookie = format!(
-                "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-                super::COOKIE
-            );
             let page = layout::bare_site(
                 t("Goodbye"),
                 &s.instance_name,
-                html! { main.narrow { h1 { (t("Goodbye")) } p { (tf("You've left {}. Thank you for the conversations.", &[&s.instance_name])) } } },
+                html! { (layout::forget_pages()) main.narrow { h1 { (t("Goodbye")) } p { (tf("You've left {}. Thank you for the conversations.", &[&s.instance_name])) } } },
             );
-            Ok(([(header::SET_COOKIE, cookie)], page).into_response())
+            Ok((super::signed_out(&app), page).into_response())
         }
         Err(AppError::Invalid(m)) => Ok(go_error("/profile", &m)),
         Err(e) => Err(e.into()),
@@ -722,7 +772,7 @@ async fn unsubscribe(State(app): State<App>, Path(token): Path<String>) -> WebRe
         Some(_) => html! {
             main.narrow {
                 h1 { (t("Done")) }
-                p { (tf("No more emails from {}. Change your mind any time in your profile.", &[&s.instance_name])) " " a href="/profile" { (t("Open your profile")) } }
+                p { (tf("No more digests or follow emails from {}. Change your mind any time in your profile.", &[&s.instance_name])) " " a href="/profile" { (t("Open your profile")) } }
             }
         },
         None => {

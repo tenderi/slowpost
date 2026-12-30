@@ -2,7 +2,9 @@
 //! Only admins see reports and who sent them; the post's author isn't told.
 
 use super::members::{self, Member};
-use super::{App, AppError, Email, Result, forbidden, invalid, posts, settings, undeliverable};
+use super::{
+    App, AppError, Email, Result, alter_egos, forbidden, invalid, posts, settings, undeliverable,
+};
 use crate::db::ts;
 use crate::i18n::trf;
 use chrono::{DateTime, Duration, Utc};
@@ -89,6 +91,8 @@ async fn tell_admins(app: &App, reporter: &Member, post: &posts::Post, reason: &
     let author = members::get(app, post.author_id).await?;
     let post_url = app.cfg.url(&format!("/t/{}#p-{}", post.thread_id, post.id));
     let all_url = app.cfg.url("/admin/reports");
+    let links = alter_egos::links(app).await?;
+    let mut told = 0;
     for admin in members::list(app).await? {
         if !admin.is_admin()
             || !admin.is_active()
@@ -96,6 +100,8 @@ async fn tell_admins(app: &App, reporter: &Member, post: &posts::Post, reason: &
             // The author isn't told, even an admin: they can still see the
             // report under Admin → Reports, as the form says.
             || admin.id == author.id
+            // Nor at the admin account they can switch to.
+            || links.contains(&(author.id, admin.id))
             || undeliverable::get(app, &admin).await?.is_some()
         {
             continue;
@@ -120,9 +126,13 @@ async fn tell_admins(app: &App, reporter: &Member, post: &posts::Post, reason: &
             ),
             ..Default::default()
         };
-        if let Err(e) = app.send_mail(email).await {
-            tracing::warn!("couldn't tell admin {} about a report: {e:#}", admin.id);
+        match app.send_mail(email).await {
+            Ok(()) => told += 1,
+            Err(e) => tracing::warn!("couldn't tell admin {} about a report: {e:#}", admin.id),
         }
+    }
+    if told == 0 {
+        tracing::warn!("a report was emailed to nobody; it waits under Admin → Reports");
     }
     Ok(())
 }

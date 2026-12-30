@@ -27,9 +27,11 @@ pub struct Member {
     pub auto_follow: String,
     pub status: String,
     pub last_digest_seq: i64,
+    pub last_follow_seq: i64,
     pub joined_seq: i64,
     pub away_until: Option<String>,
     pub away_since: Option<String>,
+    pub away_summary_since: Option<String>,
     /// Set while away and until the "while you were away" summary is
     /// dismissed.
     pub away_since_seq: Option<i64>,
@@ -79,7 +81,7 @@ impl Member {
 
 macro_rules! cols {
     () => {
-        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, joined_seq, away_until, away_since, away_since_seq, created_at, layout, text_size"
+        "id, email, display_name, bio, signature, avatar_upload_id, role, invited_by, digest, language, hold_minutes, theme, auto_follow, status, last_digest_seq, last_follow_seq, joined_seq, away_until, away_since, away_summary_since, away_since_seq, created_at, layout, text_size"
     };
 }
 
@@ -91,13 +93,41 @@ pub async fn get(app: &App, id: i64) -> Result<Member> {
         .ok_or(AppError::NotFound)
 }
 
+/// Whose address this is, as it was typed.
 pub async fn by_email(app: &App, email: &str) -> Result<Option<Member>> {
-    Ok(
-        sqlx::query_as(concat!("SELECT ", cols!(), " FROM members WHERE email = ?"))
-            .bind(email.trim())
-            .fetch_optional(&app.db)
-            .await?,
-    )
+    by_email_in(&mut *app.db.acquire().await?, email).await
+}
+
+/// The same, in the caller's transaction. An "ä" saved as two characters, as
+/// they were until December 2026, is the same letter. If two members have
+/// the address, one in each spelling, it's the one who has it as typed.
+pub async fn by_email_in(conn: &mut sqlx::SqliteConnection, email: &str) -> Result<Option<Member>> {
+    let typed = email.trim().to_lowercase();
+    let whole = text::composed(&typed);
+    let found = sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM members WHERE email IN (?1, ?2) ORDER BY email = ?1 DESC LIMIT 1"
+    ))
+    .bind(&typed)
+    .bind(&whole)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    // SQLite can't put letters together, so the few that aren't plain ASCII
+    // are compared here.
+    let others: Vec<Member> = sqlx::query_as(concat!(
+        "SELECT ",
+        cols!(),
+        " FROM members WHERE email GLOB '*[^ -~]*' ORDER BY status = 'active' DESC, id"
+    ))
+    .fetch_all(conn)
+    .await?;
+    Ok(others
+        .into_iter()
+        .find(|m| whole.eq_ignore_ascii_case(&text::composed(&m.email))))
 }
 
 /// Everyone, active members first, then by name.
@@ -123,13 +153,16 @@ pub async fn update_profile(
     if !matches!(digest, "daily" | "weekly" | "off") {
         return invalid("Choose daily, weekly or no digest.");
     }
+    let mut tx = crate::db::begin(&app.db).await?;
+    skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query("UPDATE members SET display_name = ?, bio = ?, digest = ? WHERE id = ?")
         .bind(name)
         .bind(bio)
         .bind(digest)
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     get(app, me.id).await
 }
 
@@ -206,6 +239,8 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
         s if TEXT_SIZES.contains(&s) => s,
         _ => return invalid("Choose a text size."),
     };
+    let mut tx = crate::db::begin(&app.db).await?;
+    skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query(
         "UPDATE members SET display_name = ?, bio = ?, signature = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",
     )
@@ -219,8 +254,9 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     .bind(layout)
     .bind(text_size)
     .bind(me.id)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     get(app, me.id).await
 }
 
@@ -238,12 +274,19 @@ pub async fn set_language(app: &App, me: &Member, language: &str) -> Result<()> 
 }
 
 pub async fn set_avatar(app: &App, me: &Member, upload_id: Option<i64>) -> Result<()> {
-    let old = me.avatar_upload_id;
+    // The picture it replaces is the one there now, which may have come from
+    // another tab since `me` was read.
+    let mut tx = crate::db::begin(&app.db).await?;
+    let old: Option<i64> = sqlx::query_scalar("SELECT avatar_upload_id FROM members WHERE id = ?")
+        .bind(me.id)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("UPDATE members SET avatar_upload_id = ? WHERE id = ?")
         .bind(upload_id)
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     if let Some(old) = old.filter(|o| Some(*o) != upload_id) {
         super::uploads::delete(app, old).await?;
     }
@@ -290,7 +333,7 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
         return Ok(());
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     apply_status(&mut tx, now, target_id, status).await?;
     keep_an_admin(&mut tx).await?;
     if status != "active" {
@@ -321,7 +364,7 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         }
     }
     // One transaction: whoever may not leave after all keeps everything.
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     apply_status(&mut tx, app.now(), me.id, "removed").await?;
     keep_an_admin(&mut tx).await?;
     if erase {
@@ -360,7 +403,9 @@ async fn apply_status(
         .bind(target_id)
         .execute(&mut *conn)
         .await?;
-    if status != "active" {
+    if status == "active" {
+        skip_the_backlog(&mut *conn, target_id, false).await?;
+    } else {
         sqlx::query("DELETE FROM sessions WHERE member_id = ?")
             .bind(target_id)
             .execute(&mut *conn)
@@ -390,6 +435,25 @@ async fn apply_status(
     Ok(())
 }
 
+/// Digests start from here: what was posted until now stays unread on Home,
+/// but doesn't come by email as if it were new. `if_off` leaves a member
+/// alone who gets digests already.
+async fn skip_the_backlog(
+    conn: &mut sqlx::SqliteConnection,
+    member_id: i64,
+    if_off: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE members SET last_digest_seq = MAX(last_digest_seq, COALESCE((SELECT MAX(seq) FROM posts), 0))
+         WHERE id = ? AND (digest = 'off' OR NOT ?)",
+    )
+    .bind(member_id)
+    .bind(if_off)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> Result<()> {
     if !admin.is_admin() {
         return forbidden("Only admins can do that.");
@@ -402,7 +466,7 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
         return Ok(());
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("UPDATE members SET role = ? WHERE id = ?")
         .bind(role)
         .bind(target_id)

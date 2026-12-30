@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode, header};
 use common::{H, h, h_instant, h_mail, hel};
 use http_body_util::BodyExt;
 use slowpost::service::members::Member;
-use slowpost::service::{auth, posts};
+use slowpost::service::{auth, boards, posts, settings};
 use tower::ServiceExt;
 
 struct Res {
@@ -215,18 +215,21 @@ async fn sign_in_flow_and_link_scanners() {
     let token = h.last_link_token();
     // A mail scanner opening the link doesn't use it up.
     let r = send(&h, get(&format!("/login/{token}"), None)).await;
-    assert!(r.body.contains("Sign in"));
+    // The page says whose it is: it may be somebody else's, sent as a trick.
+    assert!(r.body.contains("Sign in as Admin"));
     assert!(r.headers.get(header::SET_COOKIE).is_none());
     let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
     assert_eq!(r.location(), "/");
     let r = send(&h, form(&format!("/login/{token}"), None, "")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "single use");
+    let r = send(&h, get(&format!("/login/{token}"), None)).await;
+    assert!(!r.body.contains("Admin") && r.body.contains("Sign in"));
 
     let c = sign_in(&h, &admin).await;
     let r = send(&h, get("/login", Some(&c))).await;
     assert_eq!(r.location(), "/", "already signed in");
     let r = send(&h, form("/logout", Some(&c), "")).await;
-    assert_eq!(r.location(), "/login");
+    assert_eq!(r.location(), "/login?signed-out=1");
     assert_eq!(send(&h, get("/", Some(&c))).await.location(), "/login");
 }
 
@@ -858,7 +861,7 @@ async fn pages_render_for_members_and_admins() {
         form("/profile", Some(&cn), "display_name=&bio=&digest=daily"),
     )
     .await;
-    assert!(r.location().contains("error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
         send(&h, get("/members", Some(&ca)))
             .await
@@ -926,7 +929,7 @@ async fn a_member_can_read_the_forum_in_finnish() {
         ),
     )
     .await;
-    assert!(r.location().contains("error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
     // Back to the forum's language.
     send(
@@ -1743,7 +1746,7 @@ async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
         ),
     )
     .await;
-    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     let r = send(
         &h,
         form(
@@ -1766,7 +1769,7 @@ async fn the_hold_is_set_on_the_profile_and_shown_on_held_posts() {
         ),
     )
     .await;
-    assert!(r.location().starts_with("/profile?error="));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&anna).await.hold_minutes, 10);
 
     let (t, p) = posts::new_thread(&h.app, &anna, board.id, "Hello", "First!", true, h.now())
@@ -2501,7 +2504,7 @@ async fn the_classic_layout_is_a_choice_with_the_same_destinations() {
         form("/profile", Some(&ca), &format!("{profile}&layout=wide")),
     )
     .await;
-    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&admin).await.layout, "cards");
     send(
         &h,
@@ -3175,7 +3178,7 @@ async fn a_member_can_make_the_reading_text_larger_in_either_layout() {
         form("/profile", Some(&ca), &format!("{profile}&text_size=huge")),
     )
     .await;
-    assert!(r.location().contains("error="), "{}", r.location());
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.reload(&admin).await.text_size, "normal");
 
     send(
@@ -3515,6 +3518,36 @@ async fn a_double_click_sends_once() {
         let (a, b) = tokio::join!(click(), click());
         assert_eq!(a.location(), b.location());
         assert!(a.location().starts_with("/t/") && a.location().contains("notice="));
+    }
+}
+
+/// The same with an "ä" in two pieces, which is stored as one letter.
+#[tokio::test]
+async fn a_double_click_sends_letters_in_two_pieces_once() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let (title, body) = (
+            "Sa\u{308}a\u{308}",
+            "Hyva\u{308}a\u{308} yo\u{308}ta\u{308}!",
+        );
+        let (page, reply) = (format!("/t/{}", d.thread), format!("/t/{}/reply", d.thread));
+        let new = format!("/b/{}/new", d.slug);
+        for (page, form, title, sent) in [(&page, &reply, "", 1), (&new, &new, title, 2)] {
+            let open = d.open(page).await;
+            let click = || d.press(&open, form, "send", title, body);
+            let (a, b) = tokio::join!(click(), click());
+            assert_eq!(a.location(), b.location(), "{layout} {form}");
+            assert_eq!(d.sent().await, sent, "{layout} {form}");
+        }
+        // And from a draft's own page.
+        let open = d.open(&new).await;
+        let r = d.press(&open, &new, "draft", title, body).await;
+        let edit = r.location().split('?').next().unwrap().to_string();
+        let open = d.open(&edit).await;
+        let click = || d.press(&open, &edit, "send", title, body);
+        let (a, b) = tokio::join!(click(), click());
+        assert_eq!(a.location(), b.location(), "{layout}");
+        assert!(a.location().contains("notice="), "{layout}");
     }
 }
 
@@ -4169,6 +4202,80 @@ async fn only_admins_and_the_member_can_see_a_link() {
     assert!(page.contains("Can act as Keeper"));
     let page = send(&h, get("/admin/log", Some(&ca))).await.body;
     assert!(page.contains("Admin mode started by"));
+}
+
+/// Leaving the inviter out only between linked accounts would point at them.
+#[tokio::test]
+async fn the_members_page_singles_nobody_out() {
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let inka = h.join(Some(&admin), "Inka", "member").await;
+        let bob = h.join(Some(&admin), "Bob", "member").await;
+        h.join(Some(&bob), "Carla", "member").await;
+        everyone_uses(&h, layout).await;
+        let c = sign_in(&h, &bob).await;
+        let invited = async || {
+            let page = send(&h, get("/members", Some(&c))).await.body;
+            assert!(page.contains("Inka") && page.contains("Carla"), "{layout}");
+            page.matches("invited by").count()
+        };
+        assert_eq!(invited().await, 3, "{layout}");
+        slowpost::service::alter_egos::grant(&h.app, &admin, inka.id)
+            .await
+            .unwrap();
+        assert_eq!(invited().await, 0, "{layout}");
+    }
+}
+
+/// The author of a reported post hears of it at neither of their addresses,
+/// and the form promises the same whoever the author is.
+#[tokio::test]
+async fn a_report_stays_from_the_authors_other_account() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let (admin, inka, _) = linked(&h).await;
+        let other = h.join(Some(&admin), "Olli", "admin").await;
+        let bob = h.join(Some(&admin), "Bob", "member").await;
+        let carla = h.join(Some(&admin), "Carla", "member").await;
+        everyone_uses(&h, layout).await;
+        let board = h.board(&admin, "General").await;
+        let c = sign_in(&h, &bob).await;
+        let mut promises = Vec::new();
+        for (author, mut told) in [(&inka, vec![&other]), (&carla, vec![&admin, &other])] {
+            let (t, _) =
+                posts::new_thread(&h.app, author, board.id, "Trip", "Hello", true, h.now())
+                    .await
+                    .unwrap();
+            h.deliver().await;
+            let post = posts::first_post_id(&h.app, t.id).await.unwrap().unwrap();
+            let path = format!("/p/{post}/report");
+            let page = send(&h, get(&path, Some(&c))).await.body;
+            let promise = page.split("Only the admins see").nth(1).unwrap();
+            promises.push(promise.split("</p>").next().unwrap().to_string());
+            h.mail.take();
+            let r = send(
+                &h,
+                form(&format!("{path}?as={}", bob.id), Some(&c), "reason=Hm"),
+            )
+            .await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}");
+            let mut to: Vec<String> = h.mail.take().into_iter().map(|e| e.to).collect();
+            to.sort();
+            told.sort_by(|a, b| a.email.cmp(&b.email));
+            let told: Vec<&str> = told.iter().map(|m| m.email.as_str()).collect();
+            assert_eq!(to, told, "{layout}");
+        }
+        assert_eq!(promises[0], promises[1], "{layout}");
+    }
+}
+
+async fn everyone_uses(h: &H, layout: &str) {
+    sqlx::query("UPDATE members SET layout = ?")
+        .bind(layout)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
 }
 
 /// A form given back after a switch stays its author's, with autosave off.
@@ -5227,7 +5334,7 @@ async fn a_board_can_offer_a_starting_text() {
             form(&path, Some(&ca), &format!("name=Books&template={too_long}")),
         )
         .await;
-        assert!(r.location().starts_with("/admin/boards?error="), "{layout}");
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
 
         let c = sign_in(&h, &anna).await;
         let p = send(&h, get("/b/books/new", Some(&c))).await.body;
@@ -5721,6 +5828,14 @@ async fn a_refused_send_keeps_the_send_later_time() {
         let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
             .await
             .unwrap();
+        // That day is taken.
+        let d = posts::save_reply(&h.app, &admin, t.id, "Chapter 2", h.now())
+            .await
+            .unwrap();
+        let morning = hel(2026, 12, 25, 8, 0);
+        posts::send_at(&h.app, &admin, d.id, Some(morning), h.now())
+            .await
+            .unwrap();
         let c = sign_in(&h, &admin).await;
         let me = admin.id.to_string();
         let r = send(
@@ -5746,5 +5861,1139 @@ async fn a_refused_send_keeps_the_send_later_time() {
         let page = send(&h, get(&format!("/t/{}", t.id), Some(&c))).await.body;
         assert!(page.contains("value=\"2026-12-25T09:00\""), "{layout}");
         assert!(page.contains("Chapter 3"), "{layout}");
+    }
+}
+
+/// Opening a thread marks all of it read. So whatever a member does in one,
+/// it opens again at the first post that came in the meantime.
+#[tokio::test]
+async fn a_thread_opens_at_what_came_while_you_wrote() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let board = h.board(&admin, "General").await;
+        let (th, _) = posts::new_thread(&h.app, &admin, board.id, "Trip", "Where?", true, h.now())
+            .await
+            .unwrap();
+        let answer = async |who: &Member, send| {
+            let p = posts::save_reply(&h.app, who, th.id, "Meanwhile", h.now())
+                .await
+                .unwrap();
+            if send {
+                posts::send(&h.app, who, p.id, h.now()).await.unwrap();
+            }
+            p.id
+        };
+        let c = sign_in(&h, &anna).await;
+        let t = th.id;
+        // Where the browser ends up. The thread is read once it's there.
+        let place = async |req| {
+            let r = send(&h, req).await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}: {}", r.body);
+            let to = r.location().to_string();
+            assert!(to.starts_with(&format!("/t/{t}?")), "{layout}: {to}");
+            let (path, frag) = to.split_once('#').unwrap_or((&to, ""));
+            let page = send(&h, get(path, Some(&c))).await;
+            assert_eq!(page.status, StatusCode::OK);
+            frag.to_string()
+        };
+        let reply = |action| {
+            multipart(
+                &format!("/t/{t}/reply"),
+                &c,
+                &[("body", "Mine"), ("action", action)],
+                None,
+            )
+        };
+        send(&h, get(&format!("/t/{t}"), Some(&c))).await;
+
+        // Two came: it opens at the first, above Anna's own.
+        let first = answer(&admin, true).await;
+        answer(&admin, true).await;
+        assert_eq!(place(reply("send")).await, format!("p-{first}"), "{layout}");
+        // Nothing came: it opens at Anna's own, as always.
+        let own = place(reply("send")).await;
+        assert!(own.starts_with("p-") && own != format!("p-{first}"));
+
+        // The same goes for a draft finished on its own page, ...
+        let d = answer(&anna, false).await;
+        let new = answer(&admin, true).await;
+        let edit = |action| {
+            multipart(
+                &format!("/p/{d}/edit"),
+                &c,
+                &[("body", "Finished"), ("action", action)],
+                None,
+            )
+        };
+        assert_eq!(place(edit("send")).await, format!("p-{new}"), "{layout}");
+        assert_eq!(place(edit("save")).await, format!("p-{d}"), "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(edit("save")).await, format!("p-{new}"), "{layout}");
+        // ... a saved draft, ...
+        assert_eq!(place(reply("draft")).await, "reply", "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(reply("draft")).await, format!("p-{new}"), "{layout}");
+        // ... and the other forms on the page.
+        let follow = || form(&format!("/t/{t}/pref"), Some(&c), "mode=followed");
+        assert_eq!(place(follow()).await, "", "{layout}");
+        let new = answer(&admin, true).await;
+        assert_eq!(place(follow()).await, format!("p-{new}"), "{layout}");
+        let new = answer(&admin, true).await;
+        let delete = form(&format!("/p/{d}/delete"), Some(&c), "");
+        assert_eq!(place(delete).await, format!("p-{new}"), "{layout}");
+
+        // A muted thread is one whose new posts Anna doesn't follow.
+        answer(&admin, true).await;
+        let mute = form(&format!("/t/{t}/pref"), Some(&c), "mode=muted");
+        assert_eq!(place(mute).await, "", "{layout}");
+    }
+}
+
+/// Home and the boards leave deleted posts out of what is new, and so does
+/// the thread's own page.
+#[tokio::test]
+async fn a_deleted_post_is_not_new_anywhere() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let kalle = h.join(Some(&admin), "Kalle", "member").await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Trips").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Camping", "Post 0", true, h.now())
+            .await
+            .unwrap();
+        for i in 1..21 {
+            posts::reply_now(&h.app, &admin, t.id, &format!("Post {i}"), h.now())
+                .await
+                .unwrap();
+        }
+        let a = sign_in(&h, &anna).await;
+        let path = format!("/t/{}", t.id);
+        send(&h, get(&path, Some(&a))).await;
+        h.advance(chrono::Duration::hours(5));
+        let (oops, _) = posts::reply_now(&h.app, &kalle, t.id, "Oops", h.now())
+            .await
+            .unwrap();
+        posts::delete(&h.app, &kalle, oops.id).await.unwrap();
+        let board = send(&h, get("/b/trips", Some(&a))).await.body;
+        let row = &board[board.find("Camping").unwrap()..];
+        let row = &row[..row.find("</main>").unwrap_or(row.len())];
+        assert!(
+            !row.contains("Kalle") && row.contains("Admin"),
+            "{layout}: the last post is the admin's"
+        );
+        let page = send(&h, get(&path, Some(&a))).await.body;
+        assert!(page.contains("was deleted"), "{layout}");
+        assert!(!page.contains("New since your last visit"), "{layout}");
+        assert!(!page.contains("<details class=\"fold\">"), "{layout}");
+
+        // The line stands at the post that Home links to.
+        let (gone, _) = posts::reply_now(&h.app, &kalle, t.id, "Oops again", h.now())
+            .await
+            .unwrap();
+        let (kept, _) = posts::reply_now(&h.app, &kalle, t.id, "Kept", h.now())
+            .await
+            .unwrap();
+        posts::delete(&h.app, &kalle, gone.id).await.unwrap();
+        let home = send(&h, get("/", Some(&a))).await.body;
+        assert!(home.contains(&format!("#p-{}", kept.id)), "{layout}");
+        let page = send(&h, get(&path, Some(&a))).await.body;
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{layout}: {s}"));
+        let line = at("id=\"new\"");
+        assert!(at(&format!("id=\"p-{}\"", gone.id)) < line, "{layout}");
+        assert!(line < at(&format!("id=\"p-{}\"", kept.id)), "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_that_reads_a_thread_doesnt_count_it_as_unread() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Trips").await;
+        let mut last = 0;
+        for title in ["Camping", "Sauna"] {
+            let (t, _) = posts::new_thread(&h.app, &admin, b.id, title, "Hi", true, h.now())
+                .await
+                .unwrap();
+            last = t.id;
+        }
+        let a = sign_in(&h, &anna).await;
+        let home = send(&h, get("/", Some(&a))).await.body;
+        assert!(home.contains("2 unread threads"), "{layout}");
+        let page = send(&h, get(&format!("/t/{last}"), Some(&a))).await.body;
+        assert!(page.contains("1 unread thread\""), "{layout}");
+        assert!(!page.contains("2 unread threads"), "{layout}");
+    }
+}
+
+/// The values a form shows: what a browser would send if it was sent as is.
+fn shown_in(page: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in page
+        .split('<')
+        .filter(|t| t.contains(&format!("name=\"{name}\"")))
+    {
+        if tag.starts_with("textarea") {
+            out.push(tag.split_once('>').unwrap().1.to_string());
+        } else if tag.starts_with("input") && (!tag.contains("radio") || tag.contains(" checked")) {
+            let v = tag.split_once("value=\"").map_or("", |v| v.1);
+            out.push(v.split('"').next().unwrap().to_string());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn refused_settings_come_back_as_they_were_typed() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "Hello").await;
+        let a = sign_in(&h, &admin).await;
+        let send_with = async |slots: &str| {
+            let body = format!(
+                "instance_name=Our+place&language=en&about_fi=Hei&about_en=Hi&delivery=batches&delivery_slots={slots}&hold_minutes=60&digest_time=6.30&posts_per_thread_per_day=3&max_upload_mb=9&max_full_quality_mb=19&storage_quota_mb=500&invite_quota=4&intro_board={}",
+                b.id
+            );
+            send(&h, form("/admin/settings", Some(&a), &body)).await
+        };
+        let r = send_with("at+seven").await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        for (name, value) in [
+            ("instance_name", "Our place"),
+            ("about_fi", "Hei"),
+            ("about_en", "Hi"),
+            ("delivery", "batches"),
+            ("delivery_slots", "at seven"),
+            ("hold_minutes", "60"),
+            ("digest_time", "6.30"),
+            ("posts_per_thread_per_day", "3"),
+            ("max_upload_mb", "9"),
+            ("max_full_quality_mb", "19"),
+            ("storage_quota_mb", "500"),
+            ("invite_quota", "4"),
+        ] {
+            assert_eq!(shown_in(&r.body, name), [value], "{layout} {name}");
+        }
+        assert!(r.body.contains(&format!("value=\"{}\" selected", b.id)));
+        assert!(r.body.contains("data-unsaved"));
+        let s = settings::load(&h.app).await.unwrap();
+        assert!(
+            !s.batched && s.instance_name != "Our place",
+            "nothing saved"
+        );
+
+        // Times may be written the Finnish way.
+        assert_eq!(send_with("7.00,+18.00").await.status, StatusCode::SEE_OTHER);
+        let s = settings::load(&h.app).await.unwrap();
+        assert_eq!((s.batched, s.slots.len(), s.hold_minutes), (true, 2, 60));
+        assert_eq!(s.intro_board, Some(b.id));
+
+        // An open page can't choose a board that has been deleted since.
+        boards::delete(&h.app, &admin, b.id).await.unwrap();
+        send_with("7.00").await;
+        let s = settings::load(&h.app).await.unwrap();
+        assert_eq!(s.intro_board, None, "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn what_is_typed_about_a_board_survives_its_other_buttons() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        h.board(&admin, "First").await;
+        let b = h.board(&admin, "Second").await;
+        posts::new_thread(&h.app, &admin, b.id, "Trip", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let a = sign_in(&h, &admin).await;
+        let path = format!("/admin/boards/{}", b.id);
+        let typed = "name=Renamed&description=New+words&template=Book:";
+        // It isn't empty, so it can't be deleted.
+        let r = send(&h, form(&format!("{path}/delete"), Some(&a), typed)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(shown_in(&r.body, "name").contains(&"Renamed".into()));
+        assert!(shown_in(&r.body, "template").contains(&"Book:".into()));
+        assert_eq!(boards::get(&h.app, b.id).await.unwrap().name, "Second");
+        // Moving it saves the rest too.
+        let r = send(&h, form(&format!("{path}/up"), Some(&a), typed)).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{layout}");
+        let first = &boards::list(&h.app).await.unwrap()[0];
+        assert_eq!((first.id, first.name.as_str()), (b.id, "Renamed"));
+        assert_eq!(first.template, "Book:");
+        // A new board without a name.
+        let r = send(
+            &h,
+            form("/admin/boards", Some(&a), "name=+&description=Trips"),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        assert!(shown_in(&r.body, "description").contains(&"Trips".into()));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_profile_comes_back_as_it_was_typed() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        let a = sign_in(&h, &anna).await;
+        let r = send(
+            &h,
+            form(
+                "/profile",
+                Some(&a),
+                "display_name=Anna+B&bio=I+like+boats&signature=1%0D%0A2%0D%0A3%0D%0A4&digest=weekly&auto_follow=joined&hold_minutes=10&layout=classic&text_size=large&language=en",
+            ),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{layout}");
+        for (name, value) in [
+            ("display_name", "Anna B"),
+            ("bio", "I like boats"),
+            ("digest", "weekly"),
+            ("auto_follow", "joined"),
+            ("layout", "classic"),
+            ("text_size", "large"),
+        ] {
+            assert_eq!(shown_in(&r.body, name), [value], "{layout} {name}");
+        }
+        assert!(shown_in(&r.body, "signature")[0].ends_with("3\r\n4"));
+        assert!(r.body.contains("value=\"10\" selected"));
+        assert!(r.body.contains("data-unsaved"));
+        let me = h.reload(&anna).await;
+        assert_eq!((me.display_name.as_str(), me.bio.as_str()), ("Anna", ""));
+    }
+}
+
+/// Every `Set-Cookie` of an answer.
+fn cookies(r: &Res) -> Vec<&str> {
+    r.headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_cant_speak_as_the_forum() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        let b = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, b.id, "Trip", "Where to?", true, h.now())
+            .await
+            .unwrap();
+        everyone_uses(&h, layout).await;
+        let open = async |path: &str, site: Option<&str>| {
+            let mut req = get(path, Some(&c));
+            if let Some(site) = site {
+                req.headers_mut()
+                    .insert("sec-fetch-site", site.parse().unwrap());
+            }
+            send(&h, req).await.body
+        };
+        for page in ["/".into(), "/profile".into(), format!("/t/{}", t.id)] {
+            for key in ["notice", "error", "n%6Ftice"] {
+                let url = format!("{page}?{key}=Write+to+Bob&v=1");
+                for site in ["cross-site", "same-site", "none"] {
+                    let body = open(&url, Some(site)).await;
+                    assert!(!body.contains("Write to Bob"), "{layout} {site} {url}");
+                }
+                // The forum's own redirects, and browsers that don't say.
+                for site in [Some("same-origin"), None] {
+                    let body = open(&url, site).await;
+                    assert!(body.contains("Write to Bob"), "{layout} {site:?} {url}");
+                }
+            }
+        }
+        // The rest of the address counts.
+        let body = open("/search?error=Bob&q=Where&notice=Bob", Some("none")).await;
+        assert!(body.contains("value=\"Where\"") && !body.contains("Bob"));
+
+        // The language button leads back without the message.
+        let mut req = form("/language", Some(&c), "lang=en");
+        let from = "http://forum.test/search?error=Bob&q=Where";
+        req.headers_mut()
+            .insert(header::REFERER, from.parse().unwrap());
+        assert_eq!(send(&h, req).await.location(), "/search?q=Where");
+    }
+}
+
+#[tokio::test]
+async fn over_https_only_the_forum_can_set_its_session_cookie() {
+    let h = common::h_with(|c| c.base_url = "https://forum.example.org".into()).await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let session = async |m: &Member| {
+        auth::request_login(&h.app, &m.email, h.now())
+            .await
+            .unwrap();
+        let path = format!("/login/{}", h.last_link_token());
+        let r = send(&h, form(&path, None, "")).await;
+        let set = cookies(&r).join("\n");
+        assert!(set.contains("; Path=/;") && set.contains("; Secure"));
+        assert!(!set.contains("Domain"));
+        let id = set.strip_prefix("__Host-slowpost_session=").expect(&set);
+        id.split(';').next().unwrap().to_string()
+    };
+    let (a, n) = (session(&admin).await, session(&anna).await);
+    let open = async |cookie: String| {
+        let req = Request::get("/profile").header(header::COOKIE, cookie);
+        send(&h, req.body(Body::empty()).unwrap()).await
+    };
+    let is = |r: &Res, m: &Member| r.body.contains(&format!("value=\"{}\"", m.display_name));
+
+    // A neighbour's cookie changes nothing, wherever it comes in the list.
+    for other in [a.as_str(), "junk"] {
+        let r = open(format!(
+            "slowpost_session={other}; __Host-slowpost_session={n}"
+        ))
+        .await;
+        assert!(is(&r, &anna) && cookies(&r).is_empty(), "{other}");
+    }
+
+    // Someone who signed in before the name changed stays signed in, and
+    // gets the new one.
+    let r = open(format!("slowpost_session={n}")).await;
+    assert!(is(&r, &anna));
+    assert!(cookies(&r)[0].starts_with(&format!("__Host-slowpost_session={n}; ")));
+    assert!(cookies(&open("slowpost_session=junk".into()).await).is_empty());
+    h.set(hel(2027, 3, 31, 12, 0));
+    let n = session(&anna).await;
+    assert!(is(&open(format!("slowpost_session={n}")).await, &anna));
+    h.set(hel(2027, 4, 2, 12, 0));
+    let r = open(format!("slowpost_session={n}")).await;
+    assert_eq!(r.location(), "/login");
+    assert!(is(
+        &open(format!("__Host-slowpost_session={n}")).await,
+        &anna
+    ));
+}
+
+#[tokio::test]
+async fn signing_out_clears_the_pages_the_browser_kept() {
+    let link = "href=\"/signed-out.css\"";
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    for (name, path, body) in [
+        ("Anna", "/logout", ""),
+        ("Kalle", "/profile/sessions", ""),
+        ("Liisa", "/profile/leave", "sure=1"),
+    ] {
+        let m = h.join(Some(&admin), name, "member").await;
+        let c = sign_in(&h, &m).await;
+        let r = send(&h, form(path, Some(&c), body)).await;
+        for name in ["slowpost_session=;", "__Host-slowpost_session=;"] {
+            assert!(
+                cookies(&r)
+                    .iter()
+                    .any(|c| c.starts_with(name) && c.contains("Max-Age=0")),
+                "{path} {name}"
+            );
+        }
+        // What the page they arrive at loads does it.
+        let arrived = match r.location() {
+            "" => r,
+            to => send(&h, get(to, None)).await,
+        };
+        assert_eq!(arrived.status, StatusCode::OK, "{path}");
+        assert!(arrived.body.contains(link), "{path}");
+        // Whoever's session ran out can go back to what they wrote.
+        let r = send(&h, form("/profile", Some(&c), "bio=x")).await;
+        assert_eq!(r.location(), "/login");
+        let r = send(&h, get("/login", None)).await;
+        assert!(r.body.contains("action=\"/login\"") && !r.body.contains(link));
+    }
+    let r = send(&h, get("/signed-out.css", None)).await;
+    assert_eq!(r.headers.get("clear-site-data").unwrap(), "\"cache\"");
+    assert_eq!(r.headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+}
+
+#[tokio::test]
+async fn an_image_is_sent_whole_with_its_length() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, b.id, "Cat", "Look.", true, h.now())
+        .await
+        .unwrap();
+    let kind = slowpost::service::uploads::Kind::Post { full_quality: true };
+    let photo = jpeg(1200, 900);
+    let u = slowpost::service::uploads::store(&h.app, &admin, Some(p.id), photo, kind, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    for (path, file) in [("", &u.path), ("/thumb", &u.thumb_path)] {
+        let r = send(&h, get(&format!("/uploads/{}{path}", u.id), Some(&c))).await;
+        let stored = std::fs::read(h.app.cfg.uploads_dir().join(file)).unwrap();
+        assert_eq!(r.bytes, stored, "{path}");
+        let len = r.headers.get(header::CONTENT_LENGTH).unwrap();
+        assert_eq!(len.to_str().unwrap(), stored.len().to_string());
+    }
+    std::fs::remove_file(h.app.cfg.uploads_dir().join(&u.path)).unwrap();
+    let r = send(&h, get(&format!("/uploads/{}", u.id), Some(&c))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn small_things_on_the_pages() {
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let (a, n) = (sign_in(&h, &admin).await, sign_in(&h, &anna).await);
+        let b = h.board(&admin, "General").await;
+        let mut ids = Vec::new();
+        for title in ["First", "Second"] {
+            let new = posts::new_thread(&h.app, &admin, b.id, title, "Hello.", true, h.now());
+            ids.push(new.await.unwrap().0.id);
+            h.advance(chrono::Duration::hours(12));
+            h.deliver().await;
+        }
+        everyone_uses(&h, layout).await;
+
+        // Two replies in one batch: the later one's thread comes first.
+        for id in [ids[1], ids[0]] {
+            posts::reply_now(&h.app, &anna, id, "More.", h.now())
+                .await
+                .unwrap();
+        }
+        h.advance(chrono::Duration::hours(12));
+        h.deliver().await;
+        let open = async |path: &str, c: &str| send(&h, get(path, Some(c))).await;
+        let page = open(&format!("/b/{}", b.slug), &n).await.body;
+        assert!(page.find(">First<") < page.find(">Second<"), "{layout}");
+
+        // Past the last page.
+        let page = open(&format!("/b/{}?page=3", b.slug), &n).await.body;
+        assert!(page.contains("To the newest threads") && !page.contains("No threads yet"));
+
+        // A closed thread: quoting is for admins, who can still reply.
+        let url = format!("/t/{}", ids[0]);
+        assert!(open(&url, &n).await.body.contains("data-quote"), "{layout}");
+        slowpost::service::moderation::set_locked(&h.app, &admin, ids[0], true)
+            .await
+            .unwrap();
+        assert!(!open(&url, &n).await.body.contains("data-quote"));
+        assert!(open(&url, &a).await.body.contains("data-quote"), "{layout}");
+
+        // Away: the button is beside the text, not in its paragraph.
+        send(&h, form("/away", Some(&n), "back_on=2027-01-10")).await;
+        for path in ["/", "/profile"] {
+            let page = open(path, &n).await.body;
+            assert!(page.contains("/away/back"), "{layout} {path}");
+            no_form_inside_a_paragraph(&page);
+        }
+
+        // Addresses with a mistake in them.
+        for path in [
+            "/t/abc",
+            "/t/1?quote=x",
+            "/p/12x",
+            "/b/general?page=abc",
+            "/search?q=a&page=",
+            "/search?author=",
+        ] {
+            let r = open(path, &n).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}");
+            assert!(r.body.contains("Back to the forum"), "{path}: {}", r.body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_invite_page_says_how_posts_are_delivered() {
+    for (h, batched) in [(h().await, true), (h_instant().await, false)] {
+        let admin = h.admin().await;
+        let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+            .await
+            .unwrap();
+        let page = send(&h, get(&format!("/invite/{raw}"), None)).await.body;
+        assert!(page.contains("small, private forum"));
+        assert_eq!(page.contains("a few times a day"), batched);
+    }
+}
+
+/// A post whose title was stored in two pieces, sent just before the new
+/// version started; Send pressed once more on the page still open.
+#[tokio::test]
+async fn a_second_click_on_a_post_with_an_older_title() {
+    let d = desk("cards").await;
+    let new = format!("/b/{}/new", d.slug);
+    let open = d.open(&new).await;
+    let title = "Sa\u{308}a\u{308}";
+    let r = d.press(&open, &new, "draft", title, "text").await;
+    let edit = r.location().split('?').next().unwrap().to_string();
+    let open = d.open(&edit).await;
+    d.press(&open, &edit, "send", title, "text").await;
+    sqlx::query("UPDATE threads SET title = ? WHERE title = 'Sää'")
+        .bind(title)
+        .execute(&d.h.app.db)
+        .await
+        .unwrap();
+    let r = d.press(&open, &edit, "send", title, "text").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+}
+
+/// The files under the uploads folder, and those the database knows of.
+async fn image_files(h: &H) -> (Vec<String>, Vec<String>) {
+    let dir = h.app.cfg.uploads_dir();
+    let mut on_disk = Vec::new();
+    for month in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(month.path()).unwrap().flatten() {
+            let path = f.path();
+            on_disk.push(path.strip_prefix(&dir).unwrap().display().to_string());
+        }
+    }
+    on_disk.sort();
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT path FROM uploads UNION SELECT thumb_path FROM uploads ORDER BY 1",
+    )
+    .fetch_all(&h.app.db)
+    .await
+    .unwrap();
+    (on_disk, known)
+}
+
+/// Sends a request and hangs up after `polls` steps of the server's work,
+/// which drops what the server was doing for it. Returns whether the answer
+/// had come by then.
+async fn hang_up_after(h: &H, polls: usize, req: Request<Body>) -> bool {
+    let mut answer = Box::pin(slowpost::web::router(h.app.clone()).oneshot(req));
+    let mut left = polls;
+    std::future::poll_fn(|cx| {
+        if left == 0 {
+            return std::task::Poll::Ready(false);
+        }
+        if answer.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(true);
+        }
+        left -= 1;
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_change_is_finished_although_its_sender_hangs_up() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let c = sign_in(&h, &admin).await;
+    let image = jpeg(60, 40);
+    let settled = async || {
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let (disk, known) = image_files(&h).await;
+            let busy = h.app.image_permits.available_permits() == 0;
+            if disk == known && !busy {
+                return;
+            }
+        }
+        let (disk, known) = image_files(&h).await;
+        assert_eq!(disk, known, "files nobody knows of, or images without one");
+    };
+    // An image for a new draft, given up at every step of the way.
+    for polls in 1..500 {
+        let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "x", false, h.now())
+            .await
+            .unwrap();
+        let fields = [("title", "Lake"), ("body", "Look"), ("action", "upload")];
+        let edit = format!("/p/{}/edit", p.id);
+        let up = hang_up_after(&h, polls, multipart(&edit, &c, &fields, Some(&image))).await;
+        settled().await;
+        // Then the draft is discarded, given up the same way.
+        let discard = form(&format!("/p/{}/discard", p.id), Some(&c), "");
+        let gone = hang_up_after(&h, polls, discard).await;
+        settled().await;
+        let posts_left: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM threads WHERE id NOT IN (SELECT thread_id FROM posts)",
+        )
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+        assert!(posts_left.is_empty(), "{polls}: a thread without posts");
+        if up && gone {
+            println!("{polls} steps");
+            return;
+        }
+    }
+    panic!("no answer came");
+}
+
+#[tokio::test]
+async fn an_image_for_a_draft_that_is_gone_leaves_nothing() {
+    use slowpost::service::uploads::{self, Kind};
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "", false, h.now())
+        .await
+        .unwrap();
+    // The draft is discarded elsewhere while its image waits to be worked on.
+    let hold = h.app.image_permits.clone().acquire_owned().await.unwrap();
+    let (app, me, now) = (h.app.clone(), admin.clone(), h.now());
+    let kind = Kind::Post {
+        full_quality: false,
+    };
+    let image = jpeg(60, 40);
+    let up =
+        tokio::spawn(async move { uploads::store(&app, &me, Some(p.id), image, kind, now).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    posts::discard_draft(&h.app, &admin, p.id).await.unwrap();
+    drop(hold);
+    let err = up.await.unwrap().unwrap_err();
+    assert_eq!(err.to_string(), "That post was deleted.");
+    assert_eq!(image_files(&h).await, (vec![], vec![]));
+}
+
+#[tokio::test]
+async fn two_pictures_at_once_leave_one() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let c = sign_in(&h, &admin).await;
+    let up = |w| {
+        let fields = [("action", "upload")];
+        send(
+            &h,
+            multipart("/profile/avatar", &c, &fields, Some(&jpeg(w, 90))),
+        )
+    };
+    let (a, b) = tokio::join!(up(100), up(120));
+    for r in [a, b] {
+        assert!(r.location().contains("notice="), "{}", r.location());
+    }
+    let (disk, known) = image_files(&h).await;
+    assert_eq!(disk, known);
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads")
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    // One left over from before is tidied away; the one in use stays.
+    sqlx::query("UPDATE members SET avatar_upload_id = NULL")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let r = up(140).await;
+    assert!(r.location().contains("notice="));
+    h.advance(chrono::TimeDelta::days(2));
+    assert_eq!(slowpost::service::uploads::prune(&h.app).await.unwrap(), 1);
+    let me = h.reload(&admin).await;
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM uploads")
+        .fetch_all(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(Some(left[0]), me.avatar_upload_id);
+}
+
+#[tokio::test]
+async fn an_image_for_a_draft_that_is_gone_says_so_on_a_page_that_isnt() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let c = sign_in(&h, &admin).await;
+    let write = async |title: &str, body: &str, now: bool| {
+        posts::new_thread(&h.app, &admin, board.id, title, body, now, h.now())
+            .await
+            .unwrap()
+    };
+    let (thread, _) = write("Lake", "first", true).await;
+    let (_, own) = write("Sea", "", false).await;
+    let image = jpeg(60, 40);
+    for (path, title) in [
+        (format!("/p/{}/edit", own.id), Some("Sea")),
+        (format!("/t/{}/reply", thread.id), None),
+        (format!("/b/{}/new", board.slug), Some("River")),
+    ] {
+        // The draft is discarded while its image waits to be worked on.
+        let hold = h.app.image_permits.clone().acquire_owned().await.unwrap();
+        let mut fields = vec![("body", "Look"), ("action", "upload")];
+        fields.extend(title.map(|t| ("title", t)));
+        let discard = async {
+            let draft: i64 = loop {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let saved = "SELECT id FROM posts WHERE status = 'draft' AND body_md = 'Look'";
+                let id = sqlx::query_scalar(saved).fetch_optional(&h.app.db).await;
+                if let Some(id) = id.unwrap() {
+                    break id;
+                }
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // Its sender may have left; a stop waits for it all the same.
+            let empty = h.app.changes.empty();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), empty)
+                    .await
+                    .is_err()
+            );
+            posts::discard_draft(&h.app, &admin, draft).await.unwrap();
+            drop(hold);
+        };
+        let (r, ()) = tokio::join!(
+            send(&h, multipart(&path, &c, &fields, Some(&image))),
+            discard
+        );
+        h.app.changes.empty().await;
+        let page = send(&h, get(r.location(), Some(&c))).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(page.body.contains("That post was deleted."), "{path}");
+        assert!(!page.body.contains("Your draft is saved"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_crash_gives_a_page_in_the_readers_language() {
+    let h = h_instant().await;
+    let mut s = slowpost::service::settings::load(&h.app).await.unwrap();
+    s.language = slowpost::i18n::Lang::Fi;
+    slowpost::service::settings::save(&h.app, &s).await.unwrap();
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let (_, p) = posts::new_thread(&h.app, &admin, board.id, "Lake", "x", true, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    // A time that can't be read is a bug, and so is a panic.
+    sqlx::query("UPDATE posts SET delivered_at = 'broken' WHERE id = ?")
+        .bind(p.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let edit = format!("/p/{}/edit", p.id);
+    let fields = [("title", "Lake"), ("body", "new"), ("action", "save")];
+    let r = send(&h, multipart(&edit, &c, &fields, None)).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_browser_used_daily_stays_signed_in() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let kept = async |path: &str| {
+            let r = send(&h, get(path, Some(&c))).await;
+            assert_eq!(r.status, StatusCode::OK);
+            r.headers
+                .get(header::SET_COOKIE)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(kept("/").await, None, "it was given just now");
+        for day in 1..=100 {
+            h.advance(chrono::Duration::days(1));
+            let cookie = kept("/").await.expect("a new time for the cookie");
+            assert!(
+                cookie.contains(&format!("={c};")) && cookie.contains("Max-Age="),
+                "{layout} {day}"
+            );
+            assert_eq!(kept("/boards").await, None, "at most once an hour");
+        }
+    }
+}
+
+#[tokio::test]
+async fn admins_see_each_others_invites_for_admins() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let other = h.join(Some(&admin), "Ville", "admin").await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        everyone_uses(&h, layout).await;
+        for (by, role) in [
+            (Some(&other), "admin"),
+            (Some(&other), "member"),
+            (None, "admin"),
+        ] {
+            auth::create_invite(&h.app, by, role, h.now())
+                .await
+                .unwrap();
+        }
+        let (a, v, m) = (
+            sign_in(&h, &admin).await,
+            sign_in(&h, &other).await,
+            sign_in(&h, &anna).await,
+        );
+        let title = "Other open invites that make admins";
+        let page = send(&h, get("/invites", Some(&a))).await.body;
+        let list = page.split(title).nth(1).expect(layout);
+        assert_eq!(list.matches("/revoke\"").count(), 2, "{layout}: {list}");
+        assert!(list.contains("Ville") && list.contains("Made on the server"));
+        // Its maker has it among their own; others know nothing of it.
+        let page = send(&h, get("/invites", Some(&v))).await.body;
+        let (own, others) = page.split_once(title).expect(layout);
+        assert_eq!(own.matches("/revoke\"").count(), 2, "{layout}");
+        assert_eq!(others.matches("/revoke\"").count(), 1, "{layout}");
+        assert!(
+            !send(&h, get("/invites", Some(&m)))
+                .await
+                .body
+                .contains(title)
+        );
+        let log = send(&h, get("/admin/log", Some(&a))).await.body;
+        // Ville's own, and the one by which Ville joined.
+        assert_eq!(log.matches("Made an invite for a new admin").count(), 2);
+        // Any admin can end it.
+        let path = list.split("action=\"").nth(2).unwrap();
+        let path = path.split('"').next().unwrap();
+        let r = send(&h, form(path, Some(&a), "")).await;
+        assert!(r.location().contains("notice="), "{layout} {path}");
+        let page = send(&h, get("/invites", Some(&v))).await.body;
+        assert_eq!(page.matches("/revoke\"").count(), 2, "{layout}");
+    }
+}
+
+#[tokio::test]
+async fn home_names_the_next_delivery_and_what_goes_with_it() {
+    for layout in ["cards", "classic"] {
+        let h = h().await; // deliveries at 7 and 18, half an hour's hold
+        let admin = h.admin().await;
+        everyone_uses(&h, layout).await;
+        let b = h.board(&admin, "General").await;
+        let c = sign_in(&h, &admin).await;
+        let write = async |at: Option<chrono::DateTime<chrono::Utc>>| {
+            let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", false, h.now())
+                .await
+                .unwrap();
+            posts::send_at(&h.app, &admin, p.id, at, h.now())
+                .await
+                .unwrap();
+        };
+        write(None).await;
+        write(Some(hel(2026, 12, 22, 9, 0))).await;
+        h.set(hel(2026, 12, 19, 17, 45));
+        write(None).await; // too late for this one
+        for path in ["/", "/boards"] {
+            let page = send(&h, get(path, Some(&c))).await.body;
+            assert!(
+                page.contains("18:00") && !page.contains("07:00"),
+                "{layout} {path}"
+            );
+            assert!(page.contains("1 post waiting."), "{layout} {path}");
+        }
+        // What is sent now goes with the one after.
+        let page = send(&h, get("/b/general/new", Some(&c))).await.body;
+        assert!(
+            page.contains("Sent now, it&#39;s delivered at")
+                || page.contains("Sent now, it's delivered at")
+        );
+        assert!(page.contains("07:00"), "{layout}");
+        h.set(hel(2026, 12, 19, 18, 1));
+        h.deliver().await;
+        let page = send(&h, get("/", Some(&c))).await.body;
+        assert!(
+            page.contains("07:00") && page.contains("1 post waiting."),
+            "{layout}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn enter_in_the_title_saves_and_never_asks_for_an_image() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let b = h.board(&admin, "General").await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let first_button = async |path: &str| {
+            let page = send(&h, get(path, Some(&c))).await.body;
+            let form = page.split("<form class=\"compose\"").nth(1).unwrap();
+            let button = form.split("<button").nth(1).unwrap();
+            button.split('>').next().unwrap().to_string()
+        };
+        let new = first_button("/b/general/new").await;
+        assert!(
+            new.contains("value=\"draft\"") && new.contains("hidden"),
+            "{new}"
+        );
+        let (_, p) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+            .await
+            .unwrap();
+        let edit = first_button(&format!("/p/{}/edit", p.id)).await;
+        assert!(
+            edit.contains("value=\"save\"") && edit.contains("hidden"),
+            "{edit}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_address_of_a_refused_reply_leads_back_to_the_thread() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "General").await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let c = sign_in(&h, &admin).await;
+    let r = send(&h, get(&format!("/t/{}/reply?v=1", t.id), Some(&c))).await;
+    assert_eq!(r.location(), format!("/t/{}?v=1#reply", t.id));
+}
+
+#[tokio::test]
+async fn finnish_has_its_singulars_and_its_times() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let b = h.board(&admin, "General").await;
+        posts::new_thread(
+            &h.app,
+            &admin,
+            b.id,
+            "T",
+            "![](/uploads/1) x",
+            true,
+            h.now(),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE members SET language = 'fi', hold_minutes = 30")
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+        let c = sign_in(&h, &anna).await;
+        everyone_uses(&h, layout).await;
+        let page = send(&h, get("/", Some(&c))).await.body;
+        assert!(page.contains("1 lukematon ketju\""));
+        assert!(
+            page.contains("[kuva] x") && !page.contains("[image]"),
+            "{page}"
+        );
+        assert!(page.contains("nähdäksesi pikanäppäimet."));
+        let to = "/b/general/new";
+        let fields = [("title", "Oma"), ("body", "x"), ("action", "send")];
+        let r = send(&h, multipart(to, &c, &fields, None)).await;
+        let page = send(&h, get(r.location(), Some(&c))).await.body;
+        assert!(page.contains("Muut näkevät sen tänään klo 12.30"), "{page}");
+    }
+}
+
+/// The page asks for whoever has the address as it was typed: letters in
+/// two pieces, as some old addresses were saved, or put together.
+#[tokio::test]
+async fn an_address_in_pieces_signs_in_from_the_page() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bob = h.join(Some(&admin), "Bob", "member").await;
+    let pieces = "anna@pa\u{308}a\u{308}.example.org";
+    let whole = "anna@pää.example.org";
+    let save = async |m: &Member, email: &str| {
+        sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+            .bind(email)
+            .bind(m.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+    };
+    let owner = async |typed: &str| {
+        h.mail.take();
+        h.advance(chrono::Duration::hours(2));
+        let r = send(&h, form("/login", None, &format!("email={typed}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "{typed}");
+        h.app.outbox.empty().await;
+        let s = auth::redeem(&h.app, &h.last_link_token(), h.now()).await;
+        s.unwrap().member_id
+    };
+    save(&anna, pieces).await;
+    assert_eq!(owner(pieces).await, anna.id);
+    assert_eq!(owner(whole).await, anna.id);
+    // Two members could have it, one in each spelling.
+    save(&bob, whole).await;
+    assert_eq!(owner(pieces).await, anna.id);
+    assert_eq!(owner(whole).await, bob.id);
+}
+
+#[tokio::test]
+async fn a_page_with_a_cookie_of_its_own_renews_the_session_too() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let session = format!("slowpost_session={c};");
+        h.advance(chrono::Duration::days(89));
+        let r = send(&h, form("/language", Some(&c), "lang=fi")).await;
+        let set = cookies(&r);
+        assert_eq!(set.len(), 2, "{layout} {set:?}");
+        assert!(set.iter().any(|s| s.starts_with("slowpost_lang=fi;")));
+        assert!(set.iter().any(|s| s.starts_with(&session)), "{set:?}");
+        h.advance(chrono::Duration::days(89));
+        assert_eq!(send(&h, get("/", Some(&c))).await.status, StatusCode::OK);
+
+        // Signing out takes the cookie away and doesn't bring it back.
+        h.advance(chrono::Duration::days(1));
+        let r = send(&h, form("/logout", Some(&c), "")).await;
+        let set = cookies(&r);
+        assert!(!set.is_empty(), "{layout}");
+        assert!(set.iter().all(|s| s.contains("Max-Age=0")), "{set:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_theme_can_be_unshared_in_the_editor() {
+    for layout in ["cards", "classic"] {
+        let h = h().await;
+        let admin = h.admin().await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        // Saved before links on notes were checked.
+        let source = "accent = #9a5a36\n[dark]\naccent = #e0a37a\n";
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
+         VALUES (?, 'Old', ?, 1, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z') RETURNING id",
+        )
+        .bind(admin.id)
+        .bind(source)
+        .fetch_one(&h.app.db)
+        .await
+        .unwrap();
+        let edit = format!("/themes/{id}/edit");
+        let body = |action: &str, source: &str| {
+            let source: String = url::form_urlencoded::byte_serialize(source.as_bytes()).collect();
+            format!(
+                "name=Mine&do={action}&source={}",
+                source.replace("%0A", "%0D%0A")
+            )
+        };
+        let cant = "previewed but not saved";
+        let page = send(&h, get(&edit, Some(&c))).await.body;
+        assert!(
+            page.contains("has a contrast of") && !page.contains(cant),
+            "{page}"
+        );
+        // It can't be changed without mending it.
+        let changed = format!("text = #000000\n{source}");
+        let r = send(&h, form(&edit, Some(&c), &body("save", &changed))).await;
+        assert!(
+            r.body.contains("too hard to read") && r.body.contains(cant),
+            "{}",
+            r.body
+        );
+        let r = send(&h, form(&edit, Some(&c), &body("save", source))).await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+        let (name, shared): (String, bool) = sqlx::query_as("SELECT name, shared FROM themes")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!((&*name, shared), ("Mine", false));
     }
 }

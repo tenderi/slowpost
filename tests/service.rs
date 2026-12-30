@@ -3,7 +3,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{h, hel};
+use common::{h, h_instant, hel};
 use slowpost::service::settings::{self, Settings};
 use slowpost::service::uploads::{self, Kind};
 use slowpost::service::{AppError, auth, boards, digest, members, posts};
@@ -113,10 +113,12 @@ async fn invite_rules() {
     let (_, raw) = auth::create_invite(&h.app, Some(&anna), "member", h.now())
         .await
         .unwrap();
-    let err = auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
+    auth::start_join(&h.app, &raw, "anna@example.org", "Anna 2", h.now())
         .await
-        .unwrap_err();
-    assert!(err.to_string().contains("already"));
+        .unwrap();
+    let mail = h.mail.take().pop().unwrap();
+    assert_eq!(mail.to, "anna@example.org");
+    assert!(mail.text.contains("a member there already") && mail.text.contains("/login\n"));
     // A quota limits open invites for members, not admins.
     let s = Settings {
         invite_quota: 1,
@@ -625,6 +627,49 @@ async fn posts_per_thread_per_day() {
 }
 
 #[tokio::test]
+async fn a_post_sent_for_later_counts_on_its_own_day() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let s = Settings {
+        posts_per_thread_per_day: 1,
+        ..Default::default()
+    };
+    settings::save(&h.app, &s).await.unwrap();
+    h.set(hel(2026, 12, 19, 9, 0));
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "opening", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 20, 18, 0));
+    h.deliver().await;
+    let send = async |not_before: Option<chrono::DateTime<chrono::Utc>>| {
+        let d = posts::save_reply(&h.app, &admin, t.id, "more", h.now())
+            .await
+            .unwrap();
+        posts::send_at(&h.app, &admin, d.id, not_before, h.now())
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let friday = hel(2026, 12, 25, 8, 0);
+    send(Some(friday)).await.unwrap();
+    // Another for that day is one too many, whenever it's written.
+    let err = send(Some(hel(2026, 12, 25, 23, 30))).await.unwrap_err();
+    assert!(err.contains("choose another day"), "{err}");
+    h.set(hel(2026, 12, 21, 10, 0));
+    assert!(send(Some(friday)).await.is_err());
+    // It doesn't use up the day it was written on, or the one after its own.
+    send(None).await.unwrap();
+    assert!(send(None).await.unwrap_err().contains("send it tomorrow"));
+    send(Some(hel(2026, 12, 26, 0, 0))).await.unwrap();
+    // On the day itself it counts, delivered or not.
+    h.set(hel(2026, 12, 25, 7, 0));
+    assert!(send(None).await.is_err());
+    h.set(hel(2026, 12, 25, 21, 0));
+    h.deliver().await;
+    assert!(send(None).await.is_err());
+}
+
+#[tokio::test]
 async fn admin_announcements_skip_the_queue() {
     let h = h().await;
     let admin = h.admin().await;
@@ -722,7 +767,7 @@ async fn new_since_last_visit() {
         .await
         .unwrap();
     assert!(!rows[0].unread() && !more);
-    assert_eq!(rows[0].last_author.as_deref(), Some("Ville"));
+    assert_eq!(rows[0].last_post.as_ref().unwrap().0, "Ville");
 
     // A newcomer doesn't start with a backlog.
     let late = h.join(Some(&admin), "Late", "member").await;
@@ -966,7 +1011,7 @@ async fn huge_digests_are_split() {
     assert_eq!(h.deliver().await, digest::MAX_POSTS + 5);
     let admin_m = h.reload(&admin).await;
     let s = settings::load(&h.app).await.unwrap();
-    let (email, upto) = digest::build(&h.app, &admin_m, &s).await.unwrap();
+    let (email, upto) = digest::build(&h.app, &admin_m, &s, i64::MAX).await.unwrap();
     let email = email.unwrap();
     assert!(email.text.contains("and 6 more posts on the forum"));
     // The digest covers the first MAX_POSTS; the rest wait for the next one.
@@ -1013,7 +1058,12 @@ async fn images_belong_to_posts_and_follow_their_visibility() {
         !uploads::can_view(&h.app, &admin, &u).await.unwrap(),
         "not before delivery"
     );
-    let (bytes, mime) = uploads::read(&h.app, &u, true).await.unwrap();
+    let (mut file, len, mime) = uploads::open(&h.app, &u, true).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes)
+        .await
+        .unwrap();
+    assert_eq!(bytes.len() as u64, len);
     assert_eq!(mime, "image/jpeg");
     assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 480);
 
@@ -1145,4 +1195,153 @@ async fn upload_limits_and_avatars() {
         .await
         .unwrap();
     assert!(!uploads::can_view(&h.app, &admin, &orphan).await.unwrap());
+}
+
+/// Lets `n` statements of another future go first. The pool is a fair queue
+/// with one connection, so the statements of two futures take turns.
+async fn later<T>(h: &common::H, n: usize, f: impl Future<Output = T>) -> T {
+    for _ in 0..n {
+        sqlx::query("SELECT 1").execute(&h.app.db).await.unwrap();
+    }
+    f.await
+}
+
+#[tokio::test]
+async fn a_draft_is_sent_or_discarded_never_both() {
+    for n in 0..14 {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let board = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let draft = async || {
+            posts::save_reply(&h.app, &admin, t.id, "Me too", h.now())
+                .await
+                .unwrap()
+                .id
+        };
+        // Sent and discarded.
+        let d = draft().await;
+        let (sent, gone) = tokio::join!(
+            posts::send(&h.app, &admin, d, h.now()),
+            later(&h, n, posts::discard_draft(&h.app, &admin, d)),
+        );
+        let there = posts::get_post(&h.app, d).await.is_ok();
+        assert_eq!((sent.is_ok(), gone.is_ok()), (there, !there), "{n}");
+        // Sent twice: one of them does it, and its place in the thread stays.
+        let d = draft().await;
+        let (a, b) = tokio::join!(
+            posts::send(&h.app, &admin, d, h.now()),
+            later(&h, n, posts::send(&h.app, &admin, d, h.now())),
+        );
+        assert!(a.is_ok() != b.is_ok(), "{n}: {a:?} {b:?}");
+        let newest: i64 = sqlx::query_scalar("SELECT max(seq) FROM posts")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(newest, if there { 3 } else { 2 }, "{n}");
+        // Saved as it's sent: only a text that was checked goes out. The other
+        // page's text may be empty, which a draft can be and a post can't.
+        for typed in ["Me", ""] {
+            let d = draft().await;
+            let (saved, sent) = tokio::join!(
+                later(&h, n, posts::edit(&h.app, &admin, d, None, typed, h.now())),
+                posts::send(&h.app, &admin, d, h.now()),
+            );
+            let p = posts::get_post(&h.app, d).await.unwrap();
+            let expected = match (saved.is_ok(), sent.is_ok()) {
+                (true, true) => ("delivered", "Me"),
+                (true, false) => ("draft", typed),
+                (false, _) => ("delivered", "Me too"),
+            };
+            assert_eq!((p.status.as_str(), p.body_md.as_str()), expected, "{n}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_post_stays_empty_whoever_saves_it() {
+    for n in 0..8 {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let board = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let (p, _) = posts::reply_now(&h.app, &anna, t.id, "Secret", h.now())
+            .await
+            .unwrap();
+        let (deleted, _) = tokio::join!(
+            later(&h, n, posts::delete(&h.app, &admin, p.id)),
+            posts::edit(&h.app, &anna, p.id, None, "Secret, edited", h.now()),
+        );
+        deleted.unwrap();
+        let p = posts::get_post(&h.app, p.id).await.unwrap();
+        assert_eq!(
+            (p.status.as_str(), p.body_md.as_str()),
+            ("deleted", ""),
+            "{n}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_address_asked_for_twice_at_once_is_one_address() {
+    use slowpost::service::email_tokens::{Kind, get_or_create};
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let ask = || get_or_create(&h.app, &admin, Kind::New(board.id));
+    let (a, b) = tokio::join!(ask(), ask());
+    assert_eq!(a.unwrap(), b.unwrap());
+}
+
+#[tokio::test]
+async fn a_post_nobody_has_seen_isnt_there_for_others() {
+    use slowpost::service::moderation;
+    use slowpost::service::prefs::{self, Mode};
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let pekka = h.join(Some(&admin), "Pekka", "member").await;
+    let board = h.board(&admin, "General").await;
+    let (t, draft) = posts::new_thread(&h.app, &anna, board.id, "T", "x", false, h.now())
+        .await
+        .unwrap();
+    for other in [&pekka, &admin] {
+        for id in [draft.id, 999] {
+            let app = &h.app;
+            for r in [
+                posts::withdraw(app, other, id).await.map(|_| ()),
+                posts::discard_draft(app, other, id).await.map(|_| ()),
+                posts::delete(app, other, id).await,
+                posts::send(app, other, id, h.now()).await.map(|_| ()),
+                posts::edit(app, other, id, None, "y", h.now())
+                    .await
+                    .map(|_| ()),
+            ] {
+                assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+            }
+        }
+        for id in [draft.id, 999] {
+            let r = posts::deliver_now(&h.app, other, id, h.now()).await;
+            assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+        }
+        for id in [t.id, 999].into_iter().filter(|_| other.is_admin()) {
+            for r in [
+                moderation::set_locked(&h.app, other, id, true).await,
+                posts::admin_update_thread(&h.app, other, id, "T", board.id).await,
+            ] {
+                assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+            }
+        }
+        for id in [t.id, 999] {
+            let r = prefs::set(&h.app, other, id, Mode::Followed).await;
+            assert!(matches!(r, Err(AppError::NotFound)), "{id}: {r:?}");
+        }
+    }
+    let err = posts::delete(&h.app, &anna, draft.id).await.unwrap_err();
+    assert!(err.to_string().contains("discard it instead"));
 }

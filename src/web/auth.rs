@@ -95,9 +95,10 @@ struct EmailForm {
 async fn login_request(State(app): State<App>, Form(f): Form<EmailForm>) -> WebResult {
     let site = site(&app).await;
     match crate::domain::text::email(&f.email) {
-        Ok(email) => {
+        Ok(_) => {
             // In the background: sending takes a while and can fail, and
             // either would tell a stranger that the address is a member's.
+            let email = f.email.clone();
             let busy = app.outbox.enter();
             tokio::spawn(async move {
                 let _busy = busy;

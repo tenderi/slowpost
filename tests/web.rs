@@ -6677,3 +6677,39 @@ async fn a_crash_gives_a_page_in_the_readers_language() {
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(r.body.contains("<html lang=\"fi\""), "{}", r.body);
 }
+
+/// The page asks for whoever has the address as it was typed: letters in
+/// two pieces, as some old addresses were saved, or put together.
+#[tokio::test]
+async fn an_address_in_pieces_signs_in_from_the_page() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bob = h.join(Some(&admin), "Bob", "member").await;
+    let pieces = "anna@pa\u{308}a\u{308}.example.org";
+    let whole = "anna@pää.example.org";
+    let save = async |m: &Member, email: &str| {
+        sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+            .bind(email)
+            .bind(m.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+    };
+    let owner = async |typed: &str| {
+        h.mail.take();
+        h.advance(chrono::Duration::hours(2));
+        let r = send(&h, form("/login", None, &format!("email={typed}"))).await;
+        assert_eq!(r.status, StatusCode::OK, "{typed}");
+        h.app.outbox.empty().await;
+        let s = auth::redeem(&h.app, &h.last_link_token(), h.now()).await;
+        s.unwrap().member_id
+    };
+    save(&anna, pieces).await;
+    assert_eq!(owner(pieces).await, anna.id);
+    assert_eq!(owner(whole).await, anna.id);
+    // Two members could have it, one in each spelling.
+    save(&bob, whole).await;
+    assert_eq!(owner(pieces).await, anna.id);
+    assert_eq!(owner(whole).await, bob.id);
+}

@@ -4103,3 +4103,79 @@ async fn a_post_in_an_email_cant_pass_for_the_next_one() {
     assert!(starts("Mallory") && !starts("Admin"), "{text}");
     assert!(text.contains("\n  Hi\n\n  ----\n\n  Admin"), "{text}");
 }
+
+/// Addresses saved before their letters were put together still belong to
+/// whoever has them.
+#[tokio::test]
+async fn an_address_saved_in_pieces_still_works() {
+    let pieces = "anna@pa\u{308}a\u{308}.example.org";
+    let whole = "anna@pää.example.org";
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let bob = h.join(Some(&admin), "Bob", "member").await;
+    let save = async |m: &Member, email: &str| {
+        sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+            .bind(email)
+            .bind(m.id)
+            .execute(&h.app.db)
+            .await
+            .unwrap();
+    };
+    // Who gets the sign-in link when this is typed?
+    let owner = async |typed: &str| {
+        h.mail.take();
+        h.advance(Duration::hours(2));
+        auth::request_login(&h.app, typed, h.now()).await.unwrap();
+        if h.mail.sent.lock().unwrap().is_empty() {
+            return None;
+        }
+        let s = auth::redeem(&h.app, &h.last_link_token(), h.now()).await;
+        Some(s.unwrap().member_id)
+    };
+
+    save(&anna, pieces).await;
+    for typed in [pieces, whole, " Anna@PA\u{308}Ä.example.org "] {
+        assert_eq!(owner(typed).await, Some(anna.id), "{typed}");
+    }
+    assert_eq!(owner("bob@pää.example.org").await, None);
+
+    // It's taken: nobody else can join with it or change to it.
+    let (_, raw) = auth::create_invite(&h.app, Some(&admin), "member", h.now())
+        .await
+        .unwrap();
+    h.mail.take();
+    let _ = auth::start_join(&h.app, &raw, whole, "Eve", h.now()).await;
+    let _ = auth::request_email_change(&h.app, &bob, whole, h.now()).await;
+    for e in h.mail.take() {
+        let link = e.text.contains("/login/") || e.text.contains("/email/");
+        assert!(!link, "{}", e.text);
+    }
+    // Nor with a link from before it was.
+    save(&anna, "anna@example.org").await;
+    h.mail.take();
+    auth::start_join(&h.app, &raw, whole, "Eve", h.now())
+        .await
+        .unwrap();
+    let join = h.last_link_token();
+    auth::request_email_change(&h.app, &bob, whole, h.now())
+        .await
+        .unwrap();
+    let change = {
+        let sent = h.mail.sent.lock().unwrap();
+        let text = sent.iter().find_map(|e| e.text.split("/email/").nth(1));
+        text.unwrap().lines().next().unwrap().trim().to_string()
+    };
+    save(&anna, pieces).await;
+    assert!(auth::redeem(&h.app, &join, h.now()).await.is_err());
+    assert!(
+        auth::confirm_email_change(&h.app, &change, h.now())
+            .await
+            .is_err()
+    );
+
+    // Two members could have it, one in each spelling. Each keeps their own.
+    save(&bob, whole).await;
+    assert_eq!(owner(pieces).await, Some(anna.id));
+    assert_eq!(owner(whole).await, Some(bob.id));
+}

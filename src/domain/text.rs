@@ -6,13 +6,20 @@ pub const MAX_BIO: usize = 500;
 pub const MAX_SIGNATURE: usize = 200;
 pub const MAX_BODY: usize = 100_000;
 
+/// One way of writing each letter. An "ä" pasted from a Mac or a PDF can be
+/// an "a" and two dots, which looks the same and isn't found by a search.
+pub fn composed(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfc().collect()
+}
+
 fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
 /// Collapses runs of whitespace in a one-line field.
 pub fn one_line(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    composed(&s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 pub fn display_name(s: &str) -> Result<String, String> {
@@ -38,7 +45,7 @@ pub fn title(s: &str) -> Result<String, String> {
 }
 
 pub fn bio(s: &str) -> Result<String, String> {
-    let s = s.trim().replace("\r\n", "\n");
+    let s = composed(&s.trim().replace("\r\n", "\n"));
     if chars(&s) > MAX_BIO {
         return Err(format!("Keep the bio under {MAX_BIO} characters."));
     }
@@ -49,7 +56,7 @@ pub const MAX_NOTE: usize = 2000;
 
 /// A thread note: Markdown, possibly empty (no note).
 pub fn note(s: &str) -> Result<String, String> {
-    let s = s.trim().replace("\r\n", "\n");
+    let s = composed(&s.trim().replace("\r\n", "\n"));
     if chars(&s) > MAX_NOTE {
         return Err(format!("Keep the note under {MAX_NOTE} characters."));
     }
@@ -58,7 +65,7 @@ pub fn note(s: &str) -> Result<String, String> {
 
 /// A signature: short plain text, at most three lines.
 pub fn signature(s: &str) -> Result<String, String> {
-    let s = s.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let s = composed(&s.trim().replace("\r\n", "\n").replace('\r', "\n"));
     if chars(&s) > MAX_SIGNATURE || s.lines().count() > 3 {
         return Err(format!(
             "Use at most {MAX_SIGNATURE} characters and 3 lines for your signature."
@@ -69,7 +76,7 @@ pub fn signature(s: &str) -> Result<String, String> {
 
 /// A post body; `sending` also requires it to say something.
 pub fn body(s: &str, sending: bool) -> Result<String, String> {
-    let s = s.replace("\r\n", "\n").trim_end().to_string();
+    let s = composed(s.replace("\r\n", "\n").trim_end());
     if sending && s.trim().is_empty() {
         return Err("Write something before sending.".into());
     }

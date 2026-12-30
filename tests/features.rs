@@ -3745,3 +3745,311 @@ async fn emails_open_a_thread_at_their_first_post() {
         assert!(html.contains("Open on the forum") && !html.contains("Reply "));
     }
 }
+
+#[tokio::test]
+async fn letters_pasted_in_two_pieces_are_found() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "Sauna").await;
+    // "Sää" and "löyly" as a Mac or a PDF may give them.
+    let (title, body) = ("Sa\u{308}a\u{308} huomenna", "Lo\u{308}yly on hyva\u{308}.");
+    let t = thread(&h, &admin, b.id, title, body).await;
+    assert_eq!(
+        posts::get_thread(&h.app, t).await.unwrap().title,
+        "Sää huomenna"
+    );
+    for q in ["löyly", "lo\u{308}yly", "hyvä"] {
+        let found = search::posts(&h.app, &admin, q, Default::default(), 0);
+        assert_eq!(found.await.unwrap().0.len(), 1, "{q}");
+    }
+    for q in ["sää", "SA\u{308}A\u{308}"] {
+        let found = search::titles(&h.app, q, Default::default());
+        assert_eq!(found.await.unwrap().len(), 1, "{q}");
+    }
+}
+
+/// A post from before letters were put together isn't "edited" by saving it.
+#[tokio::test]
+async fn putting_letters_together_isnt_an_edit() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let b = h.board(&admin, "Sauna").await;
+    let t = thread(&h, &admin, b.id, "Sää", "x").await;
+    let id = posts::first_post_id(&h.app, t).await.unwrap().unwrap();
+    sqlx::query("UPDATE posts SET body_md = ? WHERE id = ?")
+        .bind("sa\u{308}a\u{308}")
+        .bind(id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    h.advance(chrono::TimeDelta::days(2));
+    for (body, edited) in [("sa\u{308}a\u{308}", false), ("sää!", true)] {
+        posts::edit(&h.app, &admin, id, None, body, h.now())
+            .await
+            .unwrap();
+        let p = posts::get_post(&h.app, id).await.unwrap();
+        assert_eq!(p.edited_at.is_some(), edited, "{body}");
+        assert!(p.body_md.starts_with("sää"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn an_invite_doesnt_bring_back_someone_who_left() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let kalle = h.join(Some(&admin), "Kalle", "member").await;
+    let invite = async || {
+        auth::create_invite(&h.app, Some(&kalle), "member", h.now())
+            .await
+            .unwrap()
+            .1
+    };
+    let join = async |raw: &str| auth::start_join(&h.app, raw, &anna.email, "Anna", h.now()).await;
+    let told = |r: Result<(), AppError>| r.unwrap_err().to_string();
+    assert!(told(join(&invite().await).await).contains("Sign in instead"));
+
+    // She confirms an address elsewhere and leaves before using the link.
+    members::leave(&h.app, &anna, false).await.unwrap();
+    assert!(told(join(&invite().await).await).contains("Ask an admin"));
+    sqlx::query("UPDATE members SET email = 'other@example.org' WHERE id = ?")
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    join(&invite().await).await.unwrap();
+    let token = h.last_link_token();
+    sqlx::query("UPDATE members SET email = ? WHERE id = ?")
+        .bind(&anna.email)
+        .bind(anna.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    let err = auth::redeem(&h.app, &token, h.now()).await.unwrap_err();
+    assert!(err.to_string().contains("Ask an admin"), "{err}");
+    assert_eq!(h.reload(&anna).await.status, "removed");
+}
+
+#[tokio::test]
+async fn a_job_goes_on_after_a_crash() {
+    use slowpost::scheduler::guarded;
+    use slowpost::service::health;
+    let h = h().await;
+    let error = async || {
+        let report = health::report(&h.app, h.now()).await.unwrap();
+        report.background.error
+    };
+    let crash = async { panic!("a crash on purpose") };
+    guarded(&h.app, |j| &j.background, "test", crash).await;
+    assert_eq!(error().await.as_deref(), Some("it crashed"));
+    let app = h.app.clone();
+    let work = async move { slowpost::scheduler::tick(&app).await };
+    guarded(&h.app, |j| &j.background, "test", work).await;
+    assert_eq!(error().await, None);
+}
+
+async fn cap_of_one(h: &H) {
+    use slowpost::service::settings;
+    let mut s = settings::load(&h.app).await.unwrap();
+    s.posts_per_thread_per_day = 1;
+    settings::save(&h.app, &s).await.unwrap();
+}
+
+#[tokio::test]
+async fn post_now_doesnt_get_around_the_daily_cap() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(&h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let mut out = 0;
+    for day in 21..=24 {
+        let Ok(d) = posts::save_reply(&h.app, &anna, t.id, "more", h.now()).await else {
+            continue;
+        };
+        let at = Some(hel(2026, 12, day, 9, 0));
+        if posts::send_at(&h.app, &anna, d.id, at, h.now())
+            .await
+            .is_ok()
+            && posts::deliver_now(&h.app, &anna, d.id, h.now())
+                .await
+                .is_ok()
+        {
+            out += 1;
+        }
+    }
+    // And an ordinary one on top.
+    if let Ok(d) = posts::save_reply(&h.app, &anna, t.id, "again", h.now()).await
+        && posts::send(&h.app, &anna, d.id, h.now()).await.is_ok()
+    {
+        out += 1;
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM posts WHERE author_id = ? AND status = 'delivered' AND delivered_at >= ?",
+    )
+    .bind(anna.id)
+    .bind(slowpost::db::ts(hel(2026, 12, 19, 0, 0)))
+    .fetch_one(&h.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (out, n),
+        (1, 1),
+        "posts by one member in one thread on one day"
+    );
+}
+
+#[tokio::test]
+async fn post_now_frees_the_day_it_was_meant_for() {
+    let h = h_instant().await;
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(&h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let d = posts::save_reply(&h.app, &anna, t.id, "one", h.now())
+        .await
+        .unwrap();
+    let at = Some(hel(2026, 12, 25, 9, 0));
+    posts::send_at(&h.app, &anna, d.id, at, h.now())
+        .await
+        .unwrap();
+    posts::deliver_now(&h.app, &anna, d.id, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 25, 10, 0));
+    let d = posts::save_reply(&h.app, &anna, t.id, "two", h.now())
+        .await
+        .unwrap();
+    let r = posts::send(&h.app, &anna, d.id, h.now()).await;
+    assert!(r.is_ok(), "{:?}", r.map_err(|e| e.to_string()));
+}
+
+#[tokio::test]
+async fn moving_an_old_thread_isnt_logged_as_a_rename() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let (a, b) = (h.board(&admin, "A").await, h.board(&admin, "B").await);
+    let (t, _) = posts::new_thread(&h.app, &admin, a.id, "x", "x", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 19, 18, 0));
+    h.deliver().await;
+    let old = "Sa\u{308}a\u{308}";
+    sqlx::query("UPDATE threads SET title = ? WHERE id = ?")
+        .bind(old)
+        .bind(t.id)
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    // The form sends the title as it was drawn.
+    posts::admin_update_thread(&h.app, &admin, t.id, old, b.id)
+        .await
+        .unwrap();
+    let (log, _) = moderation::entries(&h.app, &admin, 0).await.unwrap();
+    let actions: Vec<_> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["move"]);
+}
+
+/// Anna's replies to a thread, each meant for a day of its own, on a forum
+/// that allows one a day.
+async fn one_for_each_day(h: &H, days: std::ops::RangeInclusive<u32>) -> (Member, i64, Vec<i64>) {
+    let admin = h.admin().await;
+    let anna = h.join(Some(&admin), "Anna", "member").await;
+    let b = h.board(&admin, "General").await;
+    cap_of_one(h).await;
+    let (t, _) = posts::new_thread(&h.app, &admin, b.id, "T", "x", true, h.now())
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for day in days {
+        let d = posts::save_reply(&h.app, &anna, t.id, &format!("day {day}"), h.now())
+            .await
+            .unwrap();
+        let at = Some(hel(2026, 12, day, 9, 0));
+        posts::send_at(&h.app, &anna, d.id, at, h.now())
+            .await
+            .unwrap();
+        ids.push(d.id);
+    }
+    (anna, t.id, ids)
+}
+
+#[tokio::test]
+async fn posts_sent_at_once_share_the_daily_cap() {
+    // Three posted early, all at the same moment.
+    let h = h_instant().await;
+    let (anna, _, ids) = one_for_each_day(&h, 21..=23).await;
+    let now = h.now();
+    let (a, b, c) = tokio::join!(
+        posts::deliver_now(&h.app, &anna, ids[0], now),
+        posts::deliver_now(&h.app, &anna, ids[1], now),
+        posts::deliver_now(&h.app, &anna, ids[2], now),
+    );
+    let went = [a.is_ok(), b.is_ok(), c.is_ok()];
+    assert_eq!(went.iter().filter(|w| **w).count(), 1, "{went:?}");
+    for ((id, went), day) in ids.iter().zip(went).zip(21..) {
+        let p = posts::get_post(&h.app, *id).await.unwrap();
+        if went {
+            assert_eq!(p.status, "delivered");
+        } else {
+            let meant = Some(hel(2026, 12, day, 9, 0));
+            assert_eq!((p.status.as_str(), p.not_before()), ("waiting", meant));
+        }
+    }
+
+    // One posted early while another is sent.
+    let h = h_instant().await;
+    let (anna, t, ids) = one_for_each_day(&h, 21..=21).await;
+    let d = posts::save_reply(&h.app, &anna, t, "today", h.now())
+        .await
+        .unwrap();
+    let now = h.now();
+    let (early, sent) = tokio::join!(
+        posts::deliver_now(&h.app, &anna, ids[0], now),
+        posts::send(&h.app, &anna, d.id, now),
+    );
+    assert!(early.is_ok() != sent.is_ok(), "{early:?} {sent:?}");
+
+    // Replies without a draft (by email).
+    let h = h_instant().await;
+    let (anna, t, _) = one_for_each_day(&h, 21..=21).await;
+    let now = h.now();
+    let (a, b) = tokio::join!(
+        posts::reply_now(&h.app, &anna, t, "one", now),
+        posts::reply_now(&h.app, &anna, t, "two", now),
+    );
+    assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+}
+
+#[tokio::test]
+async fn a_post_that_couldnt_go_out_early_keeps_its_day() {
+    let h = h_instant().await;
+    let (anna, _, ids) = one_for_each_day(&h, 21..=21).await;
+    sqlx::query(
+        "CREATE TEMP TRIGGER stuck BEFORE UPDATE OF status ON posts WHEN NEW.status = 'delivered'
+         BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+    )
+    .execute(&h.app.db)
+    .await
+    .unwrap();
+    assert!(
+        posts::deliver_now(&h.app, &anna, ids[0], h.now())
+            .await
+            .is_err()
+    );
+    sqlx::query("DROP TRIGGER stuck")
+        .execute(&h.app.db)
+        .await
+        .unwrap();
+    assert_eq!(h.deliver().await, 0, "it isn't its day yet");
+    let p = posts::get_post(&h.app, ids[0]).await.unwrap();
+    assert_eq!(p.not_before(), Some(hel(2026, 12, 21, 9, 0)));
+    h.set(hel(2026, 12, 21, 9, 0));
+    assert_eq!(h.deliver().await, 1);
+}

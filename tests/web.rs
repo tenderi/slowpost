@@ -3518,6 +3518,36 @@ async fn a_double_click_sends_once() {
     }
 }
 
+/// The same with an "ä" in two pieces, which is stored as one letter.
+#[tokio::test]
+async fn a_double_click_sends_letters_in_two_pieces_once() {
+    for layout in ["cards", "classic"] {
+        let d = desk(layout).await;
+        let (title, body) = (
+            "Sa\u{308}a\u{308}",
+            "Hyva\u{308}a\u{308} yo\u{308}ta\u{308}!",
+        );
+        let (page, reply) = (format!("/t/{}", d.thread), format!("/t/{}/reply", d.thread));
+        let new = format!("/b/{}/new", d.slug);
+        for (page, form, title, sent) in [(&page, &reply, "", 1), (&new, &new, title, 2)] {
+            let open = d.open(page).await;
+            let click = || d.press(&open, form, "send", title, body);
+            let (a, b) = tokio::join!(click(), click());
+            assert_eq!(a.location(), b.location(), "{layout} {form}");
+            assert_eq!(d.sent().await, sent, "{layout} {form}");
+        }
+        // And from a draft's own page.
+        let open = d.open(&new).await;
+        let r = d.press(&open, &new, "draft", title, body).await;
+        let edit = r.location().split('?').next().unwrap().to_string();
+        let open = d.open(&edit).await;
+        let click = || d.press(&open, &edit, "send", title, body);
+        let (a, b) = tokio::join!(click(), click());
+        assert_eq!(a.location(), b.location(), "{layout}");
+        assert!(a.location().contains("notice="), "{layout}");
+    }
+}
+
 #[tokio::test]
 async fn a_page_whose_draft_is_gone_asks_before_it_starts_another() {
     let d = desk("cards").await;
@@ -5795,6 +5825,14 @@ async fn a_refused_send_keeps_the_send_later_time() {
         let (t, _) = posts::new_thread(&h.app, &admin, board.id, "Club", "Hello", true, h.now())
             .await
             .unwrap();
+        // That day is taken.
+        let d = posts::save_reply(&h.app, &admin, t.id, "Chapter 2", h.now())
+            .await
+            .unwrap();
+        let morning = hel(2026, 12, 25, 8, 0);
+        posts::send_at(&h.app, &admin, d.id, Some(morning), h.now())
+            .await
+            .unwrap();
         let c = sign_in(&h, &admin).await;
         let me = admin.id.to_string();
         let r = send(
@@ -6385,4 +6423,25 @@ async fn the_invite_page_says_how_posts_are_delivered() {
         assert!(page.contains("small, private forum"));
         assert_eq!(page.contains("a few times a day"), batched);
     }
+}
+
+/// A post whose title was stored in two pieces, sent just before the new
+/// version started; Send pressed once more on the page still open.
+#[tokio::test]
+async fn a_second_click_on_a_post_with_an_older_title() {
+    let d = desk("cards").await;
+    let new = format!("/b/{}/new", d.slug);
+    let open = d.open(&new).await;
+    let title = "Sa\u{308}a\u{308}";
+    let r = d.press(&open, &new, "draft", title, "text").await;
+    let edit = r.location().split('?').next().unwrap().to_string();
+    let open = d.open(&edit).await;
+    d.press(&open, &edit, "send", title, "text").await;
+    sqlx::query("UPDATE threads SET title = ? WHERE title = 'Sää'")
+        .bind(title)
+        .execute(&d.h.app.db)
+        .await
+        .unwrap();
+    let r = d.press(&open, &edit, "send", title, "text").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
 }

@@ -625,6 +625,49 @@ async fn posts_per_thread_per_day() {
 }
 
 #[tokio::test]
+async fn a_post_sent_for_later_counts_on_its_own_day() {
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let s = Settings {
+        posts_per_thread_per_day: 1,
+        ..Default::default()
+    };
+    settings::save(&h.app, &s).await.unwrap();
+    h.set(hel(2026, 12, 19, 9, 0));
+    let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "opening", true, h.now())
+        .await
+        .unwrap();
+    h.set(hel(2026, 12, 20, 18, 0));
+    h.deliver().await;
+    let send = async |not_before: Option<chrono::DateTime<chrono::Utc>>| {
+        let d = posts::save_reply(&h.app, &admin, t.id, "more", h.now())
+            .await
+            .unwrap();
+        posts::send_at(&h.app, &admin, d.id, not_before, h.now())
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let friday = hel(2026, 12, 25, 8, 0);
+    send(Some(friday)).await.unwrap();
+    // Another for that day is one too many, whenever it's written.
+    let err = send(Some(hel(2026, 12, 25, 23, 30))).await.unwrap_err();
+    assert!(err.contains("choose another day"), "{err}");
+    h.set(hel(2026, 12, 21, 10, 0));
+    assert!(send(Some(friday)).await.is_err());
+    // It doesn't use up the day it was written on, or the one after its own.
+    send(None).await.unwrap();
+    assert!(send(None).await.unwrap_err().contains("send it tomorrow"));
+    send(Some(hel(2026, 12, 26, 0, 0))).await.unwrap();
+    // On the day itself it counts, delivered or not.
+    h.set(hel(2026, 12, 25, 7, 0));
+    assert!(send(None).await.is_err());
+    h.set(hel(2026, 12, 25, 21, 0));
+    h.deliver().await;
+    assert!(send(None).await.is_err());
+}
+
+#[tokio::test]
 async fn admin_announcements_skip_the_queue() {
     let h = h().await;
     let admin = h.admin().await;

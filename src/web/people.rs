@@ -324,7 +324,7 @@ async fn render_profile(
             details.confirm {
                 summary { (tf("Leave {}…", &[&cx.settings.instance_name])) }
                 form.stack method="post" action=(layout::as_me("/profile/leave", m)) {
-                    p { (t("You'll be signed out and won't be able to sign in again. To come back you'd need a new invite.")) }
+                    p { (t("You'll be signed out and won't be able to sign in again. To come back, ask an admin to let you in.")) }
                     label.check { input type="checkbox" name="erase"; " " (t("Also delete all my posts, my picture, my bio and my signature")) }
                     label.check { input type="checkbox" name="sure" required; " " (t("Yes, I want to leave")) }
                     div { button.danger type="submit" { (t("Leave the forum")) } }

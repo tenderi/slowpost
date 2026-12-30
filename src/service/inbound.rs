@@ -382,11 +382,14 @@ pub async fn run(app: App) {
     }
     tracing::info!("checking for emailed posts every {} s", POLL.as_secs());
     loop {
-        let result = poll_once(&app).await;
-        app.jobs.inbox.record(&result, app.now());
-        if let Err(e) = result {
-            tracing::error!("checking the reply mailbox failed: {e:#}");
-        }
+        let round = app.clone();
+        let work = async move {
+            let result = poll_once(&round).await;
+            round.jobs.inbox.record(&result, round.now());
+            result.map(|_| ())
+        };
+        let what = "checking the reply mailbox";
+        crate::scheduler::guarded(&app, |j| &j.inbox, what, work).await;
         tokio::time::sleep(POLL).await;
     }
 }

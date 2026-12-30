@@ -13,7 +13,7 @@ use super::members::Member;
 use super::{App, AppError, Result, forbidden, invalid, moderation, settings, uploads};
 use crate::db::{parse_ts, ts};
 use crate::domain::{schedule, text};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Post {
@@ -365,13 +365,15 @@ pub async fn send_at(
     get_thread(app, p.thread_id).await?.check_open_to(me)?;
     text::body(&p.body_md, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, p.thread_id, &s, now).await?;
+    let mut tx = app.db.begin().await?;
+    check_daily_cap(&mut tx, app, me, p.thread_id, &s, not_before, now).await?;
     sqlx::query("UPDATE posts SET status = 'waiting', sent_at = ?, not_before = ? WHERE id = ?")
         .bind(ts(now))
         .bind(not_before.map(ts))
         .bind(post_id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     if not_before.is_some() {
         super::prefs::auto_follow(app, me, p.thread_id).await?;
     } else {
@@ -380,33 +382,64 @@ pub async fn send_at(
     Ok(eta_at(app, &s, me.hold_minutes, now, not_before))
 }
 
-/// Refuses a send that would break the posts-per-thread-per-day setting.
+/// Refuses a send that would break the posts-per-thread-per-day setting. A
+/// post counts on the day it's meant for: the day it was sent, or the one
+/// chosen with "send later". Ask in the transaction that sends it: of two
+/// posts at once, the second must count the first.
 async fn check_daily_cap(
+    conn: &mut sqlx::SqliteConnection,
     app: &App,
     me: &Member,
     thread_id: i64,
     s: &settings::Settings,
+    not_before: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if s.posts_per_thread_per_day > 0 {
-        let today = now.with_timezone(&app.cfg.tz).date_naive();
-        let midnight = schedule::start_of_day(app.cfg.tz, today);
-        let today: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered') AND sent_at >= ?",
-        )
-        .bind(thread_id)
-        .bind(me.id)
-        .bind(ts(midnight))
-        .fetch_one(&app.db)
-        .await?;
-        if today >= s.posts_per_thread_per_day {
-            return invalid(format!(
-                "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
-                s.posts_per_thread_per_day
-            ));
-        }
+    let day = local_day(app, not_before.unwrap_or(now));
+    if !cap_is_full(conn, app, me, thread_id, s, day).await? {
+        return Ok(());
     }
-    Ok(())
+    if day != local_day(app, now) {
+        return invalid(format!(
+            "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; choose another day for it.",
+            s.posts_per_thread_per_day
+        ));
+    }
+    invalid(format!(
+        "This forum takes it slow: {} post(s) per thread per day. Your draft is saved; send it tomorrow.",
+        s.posts_per_thread_per_day
+    ))
+}
+
+fn local_day(app: &App, t: DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(&app.cfg.tz).date_naive()
+}
+
+/// Whether the member's posts in a thread for one day are as many as the
+/// forum allows.
+async fn cap_is_full(
+    conn: &mut sqlx::SqliteConnection,
+    app: &App,
+    me: &Member,
+    thread_id: i64,
+    s: &settings::Settings,
+    day: NaiveDate,
+) -> Result<bool> {
+    if s.posts_per_thread_per_day <= 0 {
+        return Ok(false);
+    }
+    let next = day.succ_opt().unwrap_or(day);
+    let that_day: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM posts WHERE thread_id = ? AND author_id = ? AND status IN ('waiting', 'delivered')
+         AND COALESCE(not_before, sent_at) >= ? AND COALESCE(not_before, sent_at) < ?",
+    )
+    .bind(thread_id)
+    .bind(me.id)
+    .bind(ts(schedule::start_of_day(app.cfg.tz, day)))
+    .bind(ts(schedule::start_of_day(app.cfg.tz, next)))
+    .fetch_one(conn)
+    .await?;
+    Ok(that_day >= s.posts_per_thread_per_day)
 }
 
 /// A reply sent straight away, without a draft (reply by email). Returns the
@@ -425,7 +458,8 @@ pub async fn reply_now(
     thread.check_open_to(me)?;
     let body = text::body(body, true).map_err(AppError::Invalid)?;
     let s = settings::load(app).await?;
-    check_daily_cap(app, me, thread_id, &s, now).await?;
+    let mut tx = app.db.begin().await?;
+    check_daily_cap(&mut tx, app, me, thread_id, &s, None, now).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO posts (thread_id, author_id, body_md, status, created_at, sent_at) VALUES (?, ?, ?, 'waiting', ?, ?) RETURNING id",
     )
@@ -434,8 +468,9 @@ pub async fn reply_now(
     .bind(body)
     .bind(ts(now))
     .bind(ts(now))
-    .fetch_one(&app.db)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     deliver_if_instant(app, &s, me, id, thread_id, now).await?;
     Ok((get_post(app, id).await?, eta(app, &s, me.hold_minutes, now)))
 }
@@ -476,7 +511,9 @@ pub async fn edit(
             .delivered_at
             .as_deref()
             .is_some_and(|d| now - crate::db::parse_ts(d) <= EDIT_GRACE);
-        let edited = (p.status == "delivered" && !fresh).then(|| ts(now));
+        // An older post whose letters are only put together reads the same.
+        let same = body == text::composed(&p.body_md);
+        let edited = (p.status == "delivered" && !fresh && !same).then(|| ts(now));
         sqlx::query(
             "UPDATE posts SET body_md = ?, edited_at = COALESCE(?, edited_at) WHERE id = ?",
         )
@@ -700,8 +737,19 @@ pub(super) async fn erase_rows_of(
 
 async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Result<()> {
     let mut tx = app.db.begin().await?;
+    deliver_in(&mut tx, ids, now).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The same, as a part of the caller's transaction.
+async fn deliver_in(
+    conn: &mut sqlx::SqliteConnection,
+    ids: &[(i64, i64)],
+    now: DateTime<Utc>,
+) -> Result<()> {
     let mut seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM posts")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
     for (id, thread_id) in ids {
         seq += 1;
@@ -709,7 +757,7 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
             .bind(ts(now))
             .bind(seq)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         // Delivered already (a second click, or the scheduler first): the
         // thread must not move to a seq no post has.
@@ -721,10 +769,9 @@ async fn deliver_ids(app: &App, ids: &[(i64, i64)], now: DateTime<Utc>) -> Resul
             .bind(ts(now))
             .bind(seq)
             .bind(thread_id)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -781,7 +828,33 @@ pub async fn deliver_now(app: &App, me: &Member, post_id: i64, now: DateTime<Utc
     if p.status != "waiting" {
         return invalid("Send the post first; only a waiting post can be delivered at once.");
     }
-    deliver_ids(app, &[(p.id, p.thread_id)], now).await
+    // One meant for another day now counts on this one, and frees its own.
+    // All in one go: two at once mustn't both take the last place, and one
+    // that can't be delivered after all keeps its day.
+    let today = local_day(app, now);
+    let mut tx = app.db.begin().await?;
+    let not_before: Option<String> =
+        sqlx::query_scalar("SELECT not_before FROM posts WHERE id = ? AND status = 'waiting'")
+            .bind(p.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    if not_before.is_some_and(|nb| local_day(app, parse_ts(&nb)) != today) {
+        if cap_is_full(&mut tx, app, me, p.thread_id, &s, today).await? {
+            return invalid(format!(
+                "This forum takes it slow: {} post(s) per thread per day. This one goes out on the day you chose.",
+                s.posts_per_thread_per_day
+            ));
+        }
+        sqlx::query("UPDATE posts SET not_before = ? WHERE id = ? AND status = 'waiting'")
+            .bind(ts(now))
+            .bind(p.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    deliver_in(&mut tx, &[(p.id, p.thread_id)], now).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- reading
@@ -1383,7 +1456,9 @@ pub async fn admin_update_thread(
         thread: Some(thread_id),
         post: None,
     };
-    if old.title != title {
+    // The form sends the title along; an old one may have letters in two
+    // pieces.
+    if text::composed(&old.title) != title {
         let what = moderation::action::RENAME;
         moderation::record(&mut tx, now, me, what, target, &old.title).await?;
     }

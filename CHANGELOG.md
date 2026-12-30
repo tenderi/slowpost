@@ -22,7 +22,7 @@ Slowpost follows [semantic versioning](https://semver.org/). Upgrading runs any 
 
 ### Changed
 
-- Someone who left can come back with a new invite, used with the same address: they get their old account back. If an admin removed them, or they left before this version, an admin has to let them back in. Adds migration 0020.
+- Someone who left can come back with a new invite, used with the same address: they get their old account back. If an admin removed them, or they left before this version, an admin has to let them back in. Admin → Members shows who left and who was removed, and Remove stops an invite from bringing back someone who left. Adds migration 0020.
 - Pages stay quick when a forum has very many posts, and large pictures use less memory on the server.
 - A single letter in a search finds only that letter as a word, not every word that begins with it.
 - When an admin suspends or removes a member, posts the member had waiting for delivery go back to being drafts instead of being delivered. Someone who leaves on their own still has their waiting posts delivered, unless they delete all their posts.

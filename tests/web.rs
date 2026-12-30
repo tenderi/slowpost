@@ -7076,3 +7076,47 @@ async fn everyone_sees_that_a_member_is_suspended() {
         }
     }
 }
+
+/// Both are gone, but an invite brings back only the one who left, unless an
+/// admin removes them too.
+#[tokio::test]
+async fn admins_see_who_left_and_can_still_remove_them() {
+    for layout in ["cards", "classic"] {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let c = sign_in(&h, &admin).await;
+        everyone_uses(&h, layout).await;
+        let status = format!("/admin/members/{}/status", anna.id);
+        // The badge, and the changes on offer.
+        let shown = async || {
+            let page = send(&h, get("/admin/members", Some(&c))).await.body;
+            let row = &page[page.find("anna@example.org").unwrap()..];
+            let row = row.split("/role\"").next().unwrap();
+            let before = &page[..page.find("anna@example.org").unwrap()];
+            let name = &before[before.rfind("<b>Anna</b>").unwrap()..];
+            let badge = ["left", "removed", "suspended"]
+                .into_iter()
+                .find(|b| name.contains(&format!(">{b}<")));
+            let offers: Vec<&str> = ["active", "suspended", "removed"]
+                .into_iter()
+                .filter(|s| row.contains(&format!("value=\"{s}\"")))
+                .collect();
+            (badge, offers)
+        };
+        assert_eq!(shown().await, (None, vec!["suspended", "removed"]));
+        slowpost::service::members::leave(&h.app, &anna, false)
+            .await
+            .unwrap();
+        let all = vec!["active", "suspended", "removed"];
+        assert_eq!(shown().await, (Some("left"), all), "{layout}");
+        let r = send(&h, form(&status, Some(&c), "value=removed")).await;
+        assert!(r.status.is_redirection(), "{layout}");
+        assert_eq!(
+            shown().await,
+            (Some("removed"), vec!["active", "suspended"]),
+            "{layout}"
+        );
+        assert_eq!(h.reload(&anna).await.left_at, None);
+    }
+}

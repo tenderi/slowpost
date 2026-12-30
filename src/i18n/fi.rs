@@ -1821,4 +1821,5 @@ pub static TABLE: &[(&str, &str)] = &[
         "Welcome back. Digests are off until you turn them on here.",
         "Tervetuloa takaisin. Koosteita ei lähetetä, ennen kuin otat ne tästä käyttöön.",
     ),
+    ("left", "lähtenyt"),
 ];

@@ -384,7 +384,8 @@ async fn members_page(
                         div.grow {
                             b { (m.display_name) }
                             @if m.is_admin() { " " span.badge { (t("admin")) } }
-                            @if !m.is_active() { " " span.badge { (status_label(&m.status)) } }
+                            @if members::may_come_back(m) { " " span.badge { (t("left")) } }
+                            @else if !m.is_active() { " " span.badge { (status_label(&m.status)) } }
                             br;
                             span.small.muted { (m.email) " · " (tf("joined {}", &[&layout::when(parse_ts(&m.created_at), cx.now, cx.tz())])) }
                             @if let Some(s) = stopped(m) {
@@ -418,7 +419,8 @@ async fn members_page(
                                         }
                                     }
                                     @for (st, label) in [("active", t("Reactivate")), ("suspended", t("Suspend")), ("removed", t("Remove"))] {
-                                        @if m.status != st {
+                                        // Remove also for those who left, whom an invite would bring back.
+                                        @if m.status != st || members::may_come_back(m) {
                                             form method="post" action={"/admin/members/" (m.id) "/status"} {
                                                 input type="hidden" name="value" value=(st);
                                                 button type="submit" { (label) }

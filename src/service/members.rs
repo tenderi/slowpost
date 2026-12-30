@@ -240,12 +240,19 @@ pub async fn set_language(app: &App, me: &Member, language: &str) -> Result<()> 
 }
 
 pub async fn set_avatar(app: &App, me: &Member, upload_id: Option<i64>) -> Result<()> {
-    let old = me.avatar_upload_id;
+    // The picture it replaces is the one there now, which may have come from
+    // another tab since `me` was read.
+    let mut tx = crate::db::begin(&app.db).await?;
+    let old: Option<i64> = sqlx::query_scalar("SELECT avatar_upload_id FROM members WHERE id = ?")
+        .bind(me.id)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("UPDATE members SET avatar_upload_id = ? WHERE id = ?")
         .bind(upload_id)
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     if let Some(old) = old.filter(|o| Some(*o) != upload_id) {
         super::uploads::delete(app, old).await?;
     }

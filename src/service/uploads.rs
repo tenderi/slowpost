@@ -235,9 +235,15 @@ async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().expect("upload path has a parent");
     tokio::fs::create_dir_all(dir).await?;
     let tmp = dir.join(format!(".{}.tmp", random_token()));
-    tokio::fs::write(&tmp, bytes).await?;
-    tokio::fs::rename(&tmp, path).await?;
-    Ok(())
+    let written = match tokio::fs::write(&tmp, bytes).await {
+        Ok(()) => tokio::fs::rename(&tmp, path).await,
+        Err(e) => Err(e),
+    };
+    if written.is_err() {
+        // Half a file on a full disk is in the way of everything else.
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    Ok(written?)
 }
 
 /// Stores an image for a post of the member's own (or, with `post_id` None
@@ -290,16 +296,11 @@ pub async fn store(
     }
     let stem = format!("{}/{}", now.format("%Y-%m"), &random_token()[..24]);
     let path = format!("{stem}.{}", processed.full_format.ext());
-    write_atomic(&abs(app, &path), &processed.full).await?;
     let (thumb_path, thumb_mime) = match &processed.thumb {
-        Some((b, f)) => {
-            let p = format!("{stem}.thumb.{}", f.ext());
-            write_atomic(&abs(app, &p), b).await?;
-            (p, f.mime())
-        }
+        Some((_, f)) => (format!("{stem}.thumb.{}", f.ext()), f.mime()),
         None => (path.clone(), processed.full_format.mime()),
     };
-    let id: i64 = sqlx::query_scalar(
+    let row = sqlx::query_scalar::<_, i64>(
         // Not the number SQLite would choose: that can be a deleted image's.
         "INSERT INTO uploads (id, owner_id, post_id, path, thumb_path, mime, thumb_mime, width, height, bytes, full_quality, created_at)
          VALUES ((SELECT value + 1 FROM counters WHERE name = 'uploads'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -314,11 +315,28 @@ pub async fn store(
     .bind(i64::from(processed.height))
     .bind(total as i64)
     .bind(matches!(kind, Kind::Post { full_quality: true }))
-    .bind(ts(now))
-    .fetch_all(&app.db)
-    .await
-    .and_then(returned)?;
-    get(app, id).await
+    .bind(ts(now));
+    let stored: Result<i64> = async {
+        write_atomic(&abs(app, &path), &processed.full).await?;
+        if let Some((bytes, _)) = &processed.thumb {
+            write_atomic(&abs(app, &thumb_path), bytes).await?;
+        }
+        Ok(row.fetch_all(&app.db).await.and_then(returned)?)
+    }
+    .await;
+    match stored {
+        Ok(id) => get(app, id).await,
+        Err(e) => {
+            remove_file(app, &path).await;
+            remove_file(app, &thumb_path).await;
+            Err(match e {
+                AppError::Db(sqlx::Error::Database(d)) if d.is_foreign_key_violation() => {
+                    AppError::Invalid("That post was deleted.".into())
+                }
+                e => e,
+            })
+        }
+    }
 }
 
 /// Whether a member may see an upload: their own, one in a delivered post,
@@ -422,14 +440,17 @@ pub async fn open(app: &App, u: &Upload, thumb: bool) -> Result<(tokio::fs::File
     Ok((file, len, mime.clone()))
 }
 
-async fn remove_files(app: &App, u: &Upload) {
-    for rel in [&u.path, &u.thumb_path] {
-        if let Err(e) = tokio::fs::remove_file(abs(app, rel)).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("couldn't delete {rel}: {e}");
-        }
+async fn remove_file(app: &App, rel: &str) {
+    if let Err(e) = tokio::fs::remove_file(abs(app, rel)).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("couldn't delete {rel}: {e}");
     }
+}
+
+async fn remove_files(app: &App, u: &Upload) {
+    remove_file(app, &u.path).await;
+    remove_file(app, &u.thumb_path).await;
 }
 
 pub async fn delete(app: &App, id: i64) -> Result<()> {
@@ -466,11 +487,14 @@ pub async fn taken_out(app: &App, post_id: i64, before: &str, after: &str) -> Re
 
 /// Deletes images that their post doesn't show, except in drafts. One added
 /// in the last day is left alone: the text it is meant for may still be open
-/// on somebody's page. Until then `can_view` hides it.
+/// on somebody's page. Until then `can_view` hides it. The same goes for
+/// images of no post that are nobody's picture.
 pub async fn prune(app: &App) -> Result<usize> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT u.id, p.body_md FROM uploads u JOIN posts p ON p.id = u.post_id
-         WHERE p.status IN ('waiting', 'delivered', 'deleted') AND u.created_at < ?",
+        "SELECT u.id, COALESCE(p.body_md, '') FROM uploads u LEFT JOIN posts p ON p.id = u.post_id
+         WHERE u.created_at < ? AND CASE WHEN p.id IS NULL
+           THEN NOT EXISTS (SELECT 1 FROM members WHERE avatar_upload_id = u.id)
+           ELSE p.status IN ('waiting', 'delivered', 'deleted') END",
     )
     .bind(ts(app.now() - chrono::Duration::days(1)))
     .fetch_all(&app.db)
@@ -487,7 +511,6 @@ pub async fn prune(app: &App) -> Result<usize> {
     Ok(n)
 }
 
-/// `prune`, once a day.
 /// Takes the metadata out of the full-quality images stored before
 /// `imagemeta` learned to find all of it. Once: the images added since then
 /// are clean.
@@ -532,6 +555,7 @@ pub async fn clean_stored_once(app: &App) -> Result<()> {
     Ok(())
 }
 
+/// `prune`, once a day.
 pub async fn prune_if_due(app: &App, now: DateTime<Utc>) -> Result<usize> {
     const KEY: &str = "images_pruned";
     let last = settings::get_state(app, KEY).await?;

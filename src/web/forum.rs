@@ -1316,6 +1316,16 @@ fn image_notice(f: &MultiForm, usual: &'static str) -> &'static str {
     }
 }
 
+/// Whether a post isn't there any more: its author can have discarded it on
+/// another page while its image was worked on.
+async fn is_gone(app: &App, post_id: i64) -> Result<bool, AppError> {
+    match posts::get_post(app, post_id).await {
+        Ok(p) => Ok(p.status == "deleted"),
+        Err(AppError::NotFound) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// Stores the form's image for a post and returns the Markdown that shows it.
 async fn store_image(
     app: &App,
@@ -1765,6 +1775,7 @@ async fn new_thread(
                 &format!("{edit_url}#compose"),
                 Some(image_notice(&f, "Image added. Your draft is saved.")),
             ),
+            Err(AppError::Invalid(m)) if is_gone(&app, post.id).await? => go_error("/mine", &m),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &format!("{m} Your draft is saved.")),
             Err(e) => return Err(e.into()),
         },
@@ -1889,6 +1900,9 @@ async fn reply(
                 &back_to("#reply"),
                 Some(image_notice(&f, "Image added. Your draft is saved.")),
             ),
+            Err(AppError::Invalid(m)) if is_gone(&app, draft.id).await? => {
+                go_error(&back_to("#reply"), &m)
+            }
             Err(AppError::Invalid(m)) => {
                 go_error(&back_to("#reply"), &format!("{m} Your draft is saved."))
             }
@@ -2131,6 +2145,7 @@ async fn edit(
                 &with_v(&format!("/p/{id}/edit#compose"), round),
                 Some(image_notice(&f, "Image added.")),
             ),
+            Err(AppError::Invalid(m)) if is_gone(&app, p.id).await? => go_error("/mine", &m),
             Err(AppError::Invalid(m)) => go_error(&edit_url, &m),
             Err(e) => return Err(e.into()),
         },

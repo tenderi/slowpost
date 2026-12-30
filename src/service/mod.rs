@@ -54,6 +54,8 @@ pub struct App {
     pub jobs: Arc<health::Jobs>,
     /// Emails on their way, and how far the follow emails and digests are.
     pub outbox: outbox::Outbox,
+    /// Requests on their way that may change something.
+    pub changes: outbox::Outbox,
     pub follows: Arc<outbox::Run>,
     pub digests: Arc<outbox::Run>,
 }
@@ -74,6 +76,7 @@ impl App {
             clock,
             jobs: Arc::default(),
             outbox: Default::default(),
+            changes: Default::default(),
             follows: Arc::default(),
             digests: Arc::default(),
         }

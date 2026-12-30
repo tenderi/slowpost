@@ -183,7 +183,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Export", "Vienti"),
     ("Follow", "Seuraa"),
     ("following", "seuraat"),
-    ("for keyboard shortcuts.", "näyttää pikanäppäimet."),
+    ("for keyboard shortcuts.", "nähdäksesi pikanäppäimet."),
     (
         "For practical announcements only",
         "Vain käytännön ilmoituksille",
@@ -200,7 +200,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("General", "Yleinen"),
     ("Give the passkey a name.", "Anna pääsyavaimelle nimi."),
     ("Goodbye", "Näkemiin"),
-    ("Go to Boards", "Siirry alueisiin"),
+    ("Go to Boards", "Siirry alueille"),
     ("Go to Home", "Siirry etusivulle"),
     ("Go to the forum", "Siirry foorumille"),
     ("Go to Yours", "Siirry omiin"),
@@ -651,7 +651,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Unknown language.", "Tuntematon kieli."),
     ("Unknown role.", "Tuntematon rooli."),
     ("Unknown status.", "Tuntematon tila."),
-    ("{} unread thread(s)", "{} lukematonta ketjua"),
+    ("{} unread threads", "{} lukematonta ketjua"),
     ("Unsubscribe", "Peru tilaus"),
     (
         "Until it's delivered, you can edit or withdraw what you sent.",
@@ -1106,7 +1106,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ),
     (
         "Sent. Others will see it at {}; until then you can edit or withdraw it.",
-        "Lähetetty. Muut näkevät sen klo {}; siihen asti voit muokata tai perua sen.",
+        "Lähetetty. Muut näkevät sen {}; siihen asti voit muokata tai perua sen.",
     ),
     ("Post now", "Julkaise heti"),
     ("Hold my posts", "Pidätä viestejäni"),
@@ -1804,5 +1804,13 @@ pub static TABLE: &[(&str, &str)] = &[
     (
         "Hello {},\n\nSomeone used an invite to {} with this address. You're a member there already, so nothing changed.\n\nIf it was you, sign in here:\n{}\n\nIf it wasn't, you can ignore this email.\n",
         "Hei {}!\n\nJoku käytti kutsua tällä osoitteella. Foorumi: {}. Olet jo sen jäsen, joten mikään ei muuttunut.\n\nJos se olit sinä, kirjaudu sisään täällä:\n{}\n\nJos et, voit jättää tämän viestin huomiotta.\n",
+    ),
+    ("image", "kuva"),
+    ("1 unread thread", "1 lukematon ketju"),
+    ("1 new", "1 uusi"),
+    ("And 1 more thread below.", "Ja 1 ketju lisää alla."),
+    (
+        "This board looks empty, but someone has started a thread on it that isn't out yet, so it can't be deleted.",
+        "Alue näyttää tyhjältä, mutta joku on aloittanut sille ketjun, jota ei ole vielä julkaistu, joten sitä ei voi poistaa.",
     ),
 ];

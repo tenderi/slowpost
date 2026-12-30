@@ -153,13 +153,16 @@ pub async fn update_profile(
     if !matches!(digest, "daily" | "weekly" | "off") {
         return invalid("Choose daily, weekly or no digest.");
     }
+    let mut tx = crate::db::begin(&app.db).await?;
+    skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query("UPDATE members SET display_name = ?, bio = ?, digest = ? WHERE id = ?")
         .bind(name)
         .bind(bio)
         .bind(digest)
         .bind(me.id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     get(app, me.id).await
 }
 
@@ -236,6 +239,8 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
         s if TEXT_SIZES.contains(&s) => s,
         _ => return invalid("Choose a text size."),
     };
+    let mut tx = crate::db::begin(&app.db).await?;
+    skip_the_backlog(&mut tx, me.id, true).await?;
     sqlx::query(
         "UPDATE members SET display_name = ?, bio = ?, signature = ?, digest = ?, language = ?, hold_minutes = ?, auto_follow = ?, layout = ?, text_size = ? WHERE id = ?",
     )
@@ -249,8 +254,9 @@ pub async fn save_profile(app: &App, me: &Member, f: &ProfileForm<'_>) -> Result
     .bind(layout)
     .bind(text_size)
     .bind(me.id)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     get(app, me.id).await
 }
 
@@ -397,7 +403,9 @@ async fn apply_status(
         .bind(target_id)
         .execute(&mut *conn)
         .await?;
-    if status != "active" {
+    if status == "active" {
+        skip_the_backlog(&mut *conn, target_id, false).await?;
+    } else {
         sqlx::query("DELETE FROM sessions WHERE member_id = ?")
             .bind(target_id)
             .execute(&mut *conn)
@@ -424,6 +432,25 @@ async fn apply_status(
         .execute(&mut *conn)
         .await?;
     }
+    Ok(())
+}
+
+/// Digests start from here: what was posted until now stays unread on Home,
+/// but doesn't come by email as if it were new. `if_off` leaves a member
+/// alone who gets digests already.
+async fn skip_the_backlog(
+    conn: &mut sqlx::SqliteConnection,
+    member_id: i64,
+    if_off: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE members SET last_digest_seq = MAX(last_digest_seq, COALESCE((SELECT MAX(seq) FROM posts), 0))
+         WHERE id = ? AND (digest = 'off' OR NOT ?)",
+    )
+    .bind(member_id)
+    .bind(if_off)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

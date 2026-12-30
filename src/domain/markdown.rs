@@ -4,7 +4,7 @@
 //! reader's browser fetch anything from elsewhere.
 
 use super::spoiler::{self, Piece};
-use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{Alignment, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -17,15 +17,24 @@ type Label = unicase::UniCase<String>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
     /// A forum page: images show as thumbnails linking to the full image.
-    /// `spoiler` is the word on a closed spoiler.
-    Web { spoiler: &'a str },
+    /// `spoiler` is the word on a closed spoiler, and `image` the one for an
+    /// image that isn't shown.
+    Web { spoiler: &'a str, image: &'a str },
     /// An email: links become absolute, and images become links (a mail
     /// client can't pass the login check to load them). Spoilers are left
     /// out: nothing in an email can be opened later.
     Email {
         base_url: &'a str,
         spoiler: Hidden<'a>,
+        image: &'a str,
     },
+}
+
+/// The words for what an excerpt doesn't show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Words<'a> {
+    pub spoiler: &'a str,
+    pub image: &'a str,
 }
 
 /// What an email says in place of a spoiler.
@@ -236,6 +245,8 @@ fn transform<'a>(
     let mut depth = 0; // open quotes and lists, flattened ones included
     let mut image: Option<(String, String)> = None; // (dest, alt so far)
     let mut linked = false; // inside a link
+    let mut columns = Vec::new(); // the open table's, by alignment
+    let (mut column, mut cell) = (0, "td");
     for (ev, at) in Parser::new_ext(md, options()).into_offset_iter() {
         let out = match in_def.as_mut() {
             Some((_, events)) => events,
@@ -294,6 +305,32 @@ fn transform<'a>(
                 Some((n, true)) => Event::Html(CowStr::from(format!("<li value=\"{n}\">"))),
                 _ => ev,
             }),
+            Event::Start(Tag::Table(alignments)) => {
+                columns.clone_from(&alignments);
+                out.push(Event::Start(Tag::Table(alignments)));
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                column = 0;
+                cell = match ev {
+                    Event::Start(Tag::TableHead) => "th",
+                    _ => "td",
+                };
+                out.push(ev);
+            }
+            // An attribute, since the cleaner drops styles.
+            Event::Start(Tag::TableCell) => {
+                let align = match columns.get(column) {
+                    Some(Alignment::Left) => "left",
+                    Some(Alignment::Center) => "center",
+                    Some(Alignment::Right) => "right",
+                    Some(Alignment::None) | None => "",
+                };
+                column += 1;
+                out.push(match align {
+                    "" => ev,
+                    a => Event::Html(CowStr::from(format!("<{cell} align=\"{a}\">"))),
+                });
+            }
             // The cleaner drops form fields from emails.
             Event::TaskListMarker(done) if matches!(target, Target::Email { .. }) => {
                 out.push(Event::Text(if done { "☑ " } else { "☐ " }.into()));
@@ -394,6 +431,7 @@ fn transform<'a>(
 /// can't nest, and that one is the writer's.
 fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>, linked: bool) -> Event<'a> {
     let alt_e = escape(alt);
+    let (Target::Web { image: word, .. } | Target::Email { image: word, .. }) = target;
     let html = match (upload_id(dest), target) {
         (Some(id), Target::Web { .. }) => {
             let img = format!("<img src=\"/uploads/{id}/thumb\" alt=\"{alt_e}\" loading=\"lazy\">");
@@ -405,7 +443,7 @@ fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>, linked: bool) -> Ev
         }
         (Some(id), Target::Email { base_url, .. }) => {
             let label = if alt.trim().is_empty() {
-                "image".to_string()
+                escape(word)
             } else {
                 alt_e
             };
@@ -419,7 +457,8 @@ fn image_html<'a>(dest: &str, alt: &str, target: Target<'_>, linked: bool) -> Ev
             }
         }
         (None, _) => format!(
-            "[image: {}]",
+            "[{}: {}]",
+            escape(word),
             escape(if alt.is_empty() { dest } else { alt })
         ),
     };
@@ -462,7 +501,7 @@ fn unsafe_html(md: &str, target: Target<'_>, scope: &str, spoilers: &[String]) -
 /// post's own: they stay inside, since they may give it away.
 fn spoiler_html(s: &spoiler::Spoiler, target: Target<'_>, scope: &str) -> String {
     match target {
-        Target::Web { spoiler } => {
+        Target::Web { spoiler, .. } => {
             // `app.js` reads the title from the <b> when it quotes a part.
             let title = match s.title.as_str() {
                 "" => String::new(),
@@ -654,7 +693,7 @@ pub fn without_spoilers(md: &str, word: &str) -> Option<String> {
 
 /// How many words there are to read, spoilers included.
 pub fn word_count(md: &str) -> usize {
-    let count = |md: &str| parsed_text(md, &[]).split_whitespace().count();
+    let count = |md: &str| parsed_text(md, &[], "image").split_whitespace().count();
     match spoiler::split(md) {
         None => count(md),
         Some(split) => {
@@ -710,23 +749,24 @@ pub fn render_in(md: &str, target: Target<'_>, scope: &str) -> String {
 }
 
 /// Plain text of a post, for excerpts. A spoiler is only its name in
-/// brackets, after the word `spoiler`.
-pub fn plain_text(md: &str, spoiler: &str) -> String {
+/// brackets, after the word for one.
+pub fn plain_text(md: &str, words: Words<'_>) -> String {
     match spoiler::split(md) {
-        None => parsed_text(md, &[]),
+        None => parsed_text(md, &[], words.image),
         Some(split) => {
             let names: Vec<String> = split
                 .spoilers
                 .iter()
-                .map(|s| format!("[{}] ", spoiler_label(spoiler, &s.title)))
+                .map(|s| format!("[{}] ", spoiler_label(words.spoiler, &s.title)))
                 .collect();
-            parsed_text(&split.outer, &names)
+            parsed_text(&split.outer, &names, words.image)
         }
     }
 }
 
-/// The plain text of `md`, with `names` for its spoilers' placeholders.
-fn parsed_text(md: &str, names: &[String]) -> String {
+/// The plain text of `md`, with `names` for its spoilers' placeholders and
+/// `image` for its images.
+fn parsed_text(md: &str, names: &[String], image: &str) -> String {
     let numbers = item_numbers(md);
     // The body's text, then each note's, with the references in each, so
     // that only the notes the page would show are kept.
@@ -775,7 +815,9 @@ fn parsed_text(md: &str, names: &[String]) -> String {
                 | TagEnd::CodeBlock
                 | TagEnd::TableCell,
             ) => out.push(' '),
-            Event::Start(Tag::Image { .. }) => out.push_str("[image] "),
+            Event::Start(Tag::Image { .. }) => {
+                out.push_str(&format!("[{image}] "));
+            }
             Event::Start(Tag::Item) => {
                 if let Some((n, _)) = numbers.get(&at.start) {
                     out.push_str(&format!("{n}. "));
@@ -811,8 +853,8 @@ fn parsed_text(md: &str, names: &[String]) -> String {
 }
 
 /// The first `max` characters of a post's plain text, cut at a word.
-pub fn excerpt(md: &str, max: usize, spoiler: &str) -> String {
-    let text = plain_text(md, spoiler);
+pub fn excerpt(md: &str, max: usize, words: Words<'_>) -> String {
+    let text = plain_text(md, words);
     if text.chars().count() <= max {
         return text;
     }
@@ -919,7 +961,14 @@ pub fn quote_gap(reply: &str) -> &'static str {
 mod tests {
     use super::*;
 
-    const WEB: Target<'static> = Target::Web { spoiler: "Spoiler" };
+    const WEB: Target<'static> = Target::Web {
+        spoiler: "Spoiler",
+        image: "image",
+    };
+    const WORDS: Words<'static> = Words {
+        spoiler: "Spoiler",
+        image: "image",
+    };
     const HIDDEN: Hidden<'static> = Hidden {
         label: "Spoiler",
         read: "Read it on the forum",
@@ -930,6 +979,7 @@ mod tests {
         Target::Email {
             base_url,
             spoiler: HIDDEN,
+            image: "image",
         }
     }
 
@@ -964,13 +1014,13 @@ mod tests {
             text.contains("[Spoiler: The <end>. Read it on the forum: https://forum.test/t/1#p-2]"),
             "{text}"
         );
-        let plain = plain_text(md, "Spoiler");
+        let plain = plain_text(md, WORDS);
         assert_eq!(plain, "Seen it?[o] [Spoiler: The <end>] Bye. Open.");
         for (what, out) in [
             ("email", mail),
             ("email text", text),
             ("plain", plain),
-            ("excerpt", excerpt(md, 200, "Spoiler")),
+            ("excerpt", excerpt(md, 200, WORDS)),
             ("search", without_spoilers(md, "Spoiler").unwrap()),
         ] {
             for s in secrets {
@@ -1046,7 +1096,7 @@ mod tests {
             ),
             ("1. a\n1. b\n- c", "1. a 2. b c"),
         ] {
-            assert_eq!(excerpt(md, 160, "Spoiler"), text);
+            assert_eq!(excerpt(md, 160, WORDS), text);
         }
     }
 
@@ -1070,7 +1120,7 @@ mod tests {
         }
         // Excerpts show the label its writer gave.
         assert_eq!(
-            plain_text(&reply, "Spoiler"),
+            plain_text(&reply, WORDS),
             "Anna wrote: Sauna[1], [^1] and[Hot]. Lake[1]. Warm. Hot. Four degrees."
         );
         assert_eq!(typed_label("p-1"), "p-1");
@@ -1109,7 +1159,7 @@ mod tests {
         // The note of a quoted spoiler stays in it.
         let post = ":::spoiler The end\nThe killer[^1] is found.\n:::\n\n[^1]: Butler.\n";
         let reply = format!("{}Good book[^1]!\n\n[^1]: In Finnish.\n", quoted(post, 4));
-        assert!(!plain_text(&reply, "Spoiler").contains("Butler"), "{reply}");
+        assert!(!plain_text(&reply, WORDS).contains("Butler"), "{reply}");
         let h = web(&reply);
         assert!(
             h[..h.find("</details>").unwrap()].contains("Butler."),
@@ -1125,7 +1175,7 @@ mod tests {
     #[test]
     fn a_marker_in_hidden_text_does_not_end_it() {
         let q = quote("Anna", "{} wrote:", &hide("T", "a\n  :::\nThe butler"), 1);
-        assert!(!plain_text(&q, "Spoiler").contains("butler"), "{q}");
+        assert!(!plain_text(&q, WORDS).contains("butler"), "{q}");
         let h = web(&q);
         assert!(h.contains(":::\nThe butler"), "{h}");
         assert_eq!(h.matches("<details").count(), 1);
@@ -1145,7 +1195,7 @@ mod tests {
             h.find("<details").unwrap() < h.find("butler").unwrap(),
             "{h}"
         );
-        assert!(!plain_text(&q, "Spoiler").contains("butler"));
+        assert!(!plain_text(&q, WORDS).contains("butler"));
     }
 
     fn web(md: &str) -> String {
@@ -1193,7 +1243,7 @@ mod tests {
         assert!(mail.contains("Cold."));
         assert!(!mail.contains("#fn"), "{mail}");
         assert!(!mail.contains("id="), "{mail}");
-        assert_eq!(plain_text(md, "Spoiler"), "Lake[c]. Cold.");
+        assert_eq!(plain_text(md, WORDS), "Lake[c]. Cold.");
     }
 
     #[test]
@@ -1259,13 +1309,13 @@ mod tests {
     #[test]
     fn excerpts_leave_out_notes_the_post_does_not_show() {
         let md = "Hello.\n\n[^unused]: Hidden[^also].\n[^also]: Also hidden.\n";
-        assert_eq!(plain_text(md, "Spoiler"), "Hello.");
-        assert_eq!(excerpt(md, 100, "Spoiler"), "Hello.");
+        assert_eq!(plain_text(md, WORDS), "Hello.");
+        assert_eq!(excerpt(md, 100, WORDS), "Hello.");
         // A note the text refers to is kept once, after the text, even when
         // referred to twice and defined first.
         let md = "[^n]: The note.\n\nOne[^n] two[^n].\n";
-        assert_eq!(plain_text(md, "Spoiler"), "One[n] two[n]. The note.");
-        assert_eq!(excerpt(md, 100, "Spoiler"), "One[n] two[n]. The note.");
+        assert_eq!(plain_text(md, WORDS), "One[n] two[n]. The note.");
+        assert_eq!(excerpt(md, 100, WORDS), "One[n] two[n]. The note.");
     }
 
     #[test]
@@ -1399,7 +1449,7 @@ mod tests {
     fn plain_text_keeps_words_apart() {
         let md = "- Shopping\n  - milk\n  - bread\n- Clean\n\n| Name | Points |\n| --- | --- |\n| Anna | 5 |\n| Bo | 7 |\n";
         let want = "Shopping milk bread Clean Name Points Anna 5 Bo 7";
-        assert_eq!(plain_text(md, "Spoiler"), want);
+        assert_eq!(plain_text(md, WORDS), want);
         assert_eq!(word_count(md), 10);
     }
 
@@ -1438,17 +1488,14 @@ mod tests {
     #[test]
     fn plain_text_and_excerpts() {
         assert_eq!(
-            plain_text(
-                "# Title\n\nOne *two*\nthree.\n\n![x](/uploads/1)",
-                "Spoiler"
-            ),
+            plain_text("# Title\n\nOne *two*\nthree.\n\n![x](/uploads/1)", WORDS),
             "Title One two three. [image] x"
         );
         let long = "word ".repeat(100);
-        let e = excerpt(&long, 40, "Spoiler");
+        let e = excerpt(&long, 40, WORDS);
         assert!(e.ends_with('…'));
         assert!(e.chars().count() <= 41);
-        assert_eq!(excerpt("short", 40, "Spoiler"), "short");
+        assert_eq!(excerpt("short", 40, WORDS), "short");
     }
 
     #[test]
@@ -1512,7 +1559,7 @@ mod tests {
                 "{md}\n{html}"
             );
             assert!(!html.contains("&lt;!--"), "{md}\n{html}");
-            let plain = plain_text(md, "Spoiler");
+            let plain = plain_text(md, WORDS);
             assert!(
                 !plain.contains("butler") && plain.contains("After."),
                 "{md}\n{plain}"
@@ -1544,7 +1591,7 @@ mod tests {
         // What only the spoiler refers to, after the inner note.
         let md = "Open.\n\n:::spoiler T\nx[^a]\n:::\n\n[^a]: > [^b]: y\n\n    more[^s]\n\n[^s]: The butler.\n";
         assert!(!without_spoilers(md, "Spoiler").unwrap().contains("butler"));
-        assert!(!plain_text(md, "Spoiler").contains("butler"));
+        assert!(!plain_text(md, WORDS).contains("butler"));
         // Taken out of a list, it leaves the end of the quotation.
         let md = "> :::spoiler T\n> x\n> :::\n> y\n> 1. [^a]: z\n\nMine.";
         let html = web(md);
@@ -1563,7 +1610,7 @@ mod tests {
         assert!(after.contains("Really?"));
         assert_eq!(hide("T", "a\r:::\rb"), ":::spoiler T\na\n\\:::\nb\n:::\n");
         let sneaky = ":::spoiler T\rThe butler.\r:::\rAfter.";
-        assert_eq!(plain_text(sneaky, "Spoiler"), "[Spoiler: T] After.");
+        assert_eq!(plain_text(sneaky, WORDS), "[Spoiler: T] After.");
     }
 
     #[test]
@@ -1703,5 +1750,43 @@ mod tests {
             }
         }
         assert!(links > 1000 && changed > 1000, "{links} {changed}");
+    }
+
+    #[test]
+    fn table_columns_keep_their_alignment() {
+        let md = "| a | b | c | d |\n|:--|:-:|--:|---|\n| 1 | 2 | 3 | 4 |\n\n| x |\n|---|\n| y |";
+        for h in [render(md, WEB), render(md, email("https://forum.test"))] {
+            for want in [
+                "<th align=\"left\">a</th>",
+                "<th align=\"center\">b</th>",
+                "<th align=\"right\">c</th>",
+                "<th>d</th>",
+                "<td align=\"left\">1</td>",
+                "<td align=\"center\">2</td>",
+                "<td align=\"right\">3</td>",
+                "<td>4</td>",
+                "<th>x</th>",
+                "<td>y</td>",
+            ] {
+                assert!(h.contains(want), "{want}: {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_that_isnt_shown_is_named_in_the_readers_words() {
+        let md = "![](/uploads/3) ![x](https://x.test/a.png)";
+        let words = Words {
+            spoiler: "Spoileri",
+            image: "kuva",
+        };
+        assert_eq!(plain_text(md, words), "[kuva] [kuva] x");
+        let mail = Target::Email {
+            base_url: "https://forum.test",
+            spoiler: HIDDEN,
+            image: "kuva",
+        };
+        let h = render(md, mail);
+        assert!(h.contains(">[kuva]</a>") && h.contains("[kuva: x]"), "{h}");
     }
 }

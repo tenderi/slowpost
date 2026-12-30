@@ -42,8 +42,9 @@ async fn send(h: &H, req: Request<Body>) -> Res {
     }
 }
 
+/// A page opened from another one of the forum's, or by its redirect.
 fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
-    let mut b = Request::get(path);
+    let mut b = Request::get(path).header("sec-fetch-site", "same-origin");
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, format!("slowpost_session={c}"));
     }
@@ -6213,10 +6214,29 @@ async fn a_link_cant_speak_as_the_forum() {
                     let body = open(&url, Some(site)).await;
                     assert!(!body.contains("Write to Bob"), "{layout} {site} {url}");
                 }
-                // The forum's own redirects, and browsers that don't say.
-                for site in [Some("same-origin"), None] {
-                    let body = open(&url, site).await;
-                    assert!(body.contains("Write to Bob"), "{layout} {site:?} {url}");
+                // The forum's own redirects.
+                let body = open(&url, Some("same-origin")).await;
+                assert!(body.contains("Write to Bob"), "{layout} {url}");
+                // A browser that doesn't say still names the page before.
+                for (from, own) in [
+                    (None, false),
+                    (Some("https://mail.example.org/inbox"), false),
+                    (Some("http://forum.test.example.org/"), false),
+                    (Some("http://mail.example.org/http://forum.test/"), false),
+                    (Some("http://forum.test/t/1"), true),
+                    (Some("http://forum.test"), true),
+                ] {
+                    let mut req = get(&url, Some(&c));
+                    req.headers_mut().remove("sec-fetch-site");
+                    req.headers_mut()
+                        .insert(header::HOST, "forum.test".parse().unwrap());
+                    if let Some(from) = from {
+                        req.headers_mut()
+                            .insert(header::REFERER, from.parse().unwrap());
+                    }
+                    let body = send(&h, req).await.body;
+                    let shown = body.contains("Write to Bob");
+                    assert_eq!(shown, own, "{layout} {from:?} {url}");
                 }
             }
         }

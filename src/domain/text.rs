@@ -102,7 +102,9 @@ pub fn same_name(a: &str, b: &str) -> bool {
     use unicode_normalization::UnicodeNormalization;
     let looks = |s: &str| {
         let s: String = one_line(s).chars().filter(|c| !joins(*c)).collect();
-        s.nfkc().collect::<String>().to_lowercase()
+        // Both ways: only then is "Groß" the same as "GROSS".
+        let s = s.nfkc().collect::<String>();
+        s.to_lowercase().to_uppercase()
     };
     looks(a) == looks(b)
 }
@@ -255,6 +257,10 @@ mod tests {
             ("Väinö S", false),
         ] {
             assert_eq!(same_name("Väinö Salo", other), same, "{other:?}");
+        }
+        // Capitals that are two letters, or that two small letters share.
+        for (a, b) in [("Groß", "GROSS"), ("Groß", "GROẞ"), ("Νίκος", "ΝΊΚΟΣ")] {
+            assert!(same_name(a, b) && same_name(b, a), "{a} {b}");
         }
         assert_eq!(title("A\n title").unwrap(), "A title");
         assert!(title("").is_err());

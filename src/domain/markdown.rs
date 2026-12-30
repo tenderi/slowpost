@@ -785,13 +785,7 @@ pub fn hide(title: &str, text: &str) -> String {
     let title = super::text::one_line(title);
     let mut out = format!(":::spoiler {title}\n");
     for line in super::text::lines(text.trim()).lines() {
-        let rest = line.trim_start();
-        if rest.starts_with(":::") {
-            out.push('\\');
-            out.push_str(rest);
-        } else {
-            out.push_str(line);
-        }
+        out.push_str(&super::spoiler::escaped(line));
         out.push('\n');
     }
     out + ":::\n"

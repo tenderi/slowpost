@@ -107,35 +107,93 @@ impl Split {
     }
 }
 
-/// Takes up to `max` quote marks off a line: how many there were, the rest.
-/// One may have three spaces before it, and one in a list also the spaces
-/// that put it there: `margins` has them, by the number of the mark.
-fn unquote<'a>(line: &'a str, max: usize, margins: &[usize]) -> (usize, &'a str) {
-    let mut rest = line;
-    let mut n = 0;
-    while n < max {
-        let margin = margins.get(n).copied().unwrap_or(0);
-        let t = unindent(rest, margin).trim_start_matches(' ');
-        if rest.len() - t.len() > margin + 3 {
-            break;
-        }
-        let Some(t) = t.strip_prefix('>') else { break };
-        rest = t.strip_prefix(' ').unwrap_or(t);
-        n += 1;
-    }
-    (n, rest)
+/// Goes through what stands before a line's text, column by column. A tab
+/// goes on to the next fourth one, and may do so past what is taken off.
+#[derive(Clone, Copy)]
+struct Cursor<'a> {
+    rest: &'a str,
+    column: usize,
+    /// Columns left of a tab that was begun.
+    pad: usize,
 }
 
-/// The line without up to `max` columns of space at its start. A tab goes on
-/// to the next fourth column.
-fn unindent(line: &str, max: usize) -> &str {
-    let mut n = 0;
-    let end = line.find(|c| {
-        let more = n < max && matches!(c, ' ' | '\t');
-        n += if c == '\t' { 4 - n % 4 } else { 1 };
-        !more
-    });
-    &line[end.unwrap_or(line.len())..]
+impl<'a> Cursor<'a> {
+    fn new(rest: &'a str) -> Self {
+        Self {
+            rest,
+            column: 0,
+            pad: 0,
+        }
+    }
+
+    /// Takes up to `max` columns of space; how many there were.
+    fn spaces(&mut self, max: usize) -> usize {
+        let mut n = 0;
+        while n < max {
+            if self.pad > 0 {
+                self.pad -= 1;
+            } else if let Some(rest) = self.rest.strip_prefix(' ') {
+                self.rest = rest;
+            } else if let Some(rest) = self.rest.strip_prefix('\t') {
+                self.rest = rest;
+                self.pad = 3 - self.column % 4;
+            } else {
+                break;
+            }
+            self.column += 1;
+            n += 1;
+        }
+        n
+    }
+
+    /// Takes up to `max` quote marks off; how many there were. One may have
+    /// three spaces before it, and one in a list also the spaces that put it
+    /// there: `margins` has them, by the number of the mark.
+    fn quotes(&mut self, max: usize, margins: &[usize]) -> usize {
+        for n in 0..max {
+            let before = *self;
+            let most = margins.get(n).copied().unwrap_or(0) + 3;
+            if self.spaces(most + 1) > most || !self.rest.starts_with('>') {
+                *self = before;
+                return n;
+            }
+            self.rest = &self.rest[1..];
+            self.column += 1;
+            self.spaces(1);
+        }
+        max
+    }
+
+    /// What is left, as a line of its own. A tab in front that would be
+    /// wider or narrower there becomes spaces.
+    fn line(mut self) -> Rest<'a> {
+        let space = self.rest.len() - self.rest.trim_start_matches([' ', '\t']).len();
+        let moved = !self.column.is_multiple_of(4) && self.rest[..space].contains('\t');
+        let pad = match self.pad > 0 || moved {
+            true => self.spaces(usize::MAX),
+            false => 0,
+        };
+        Rest {
+            pad,
+            text: self.rest,
+        }
+    }
+}
+
+/// A line without what puts it in its place: `pad` spaces, then `text`.
+#[derive(Clone, Copy)]
+struct Rest<'a> {
+    pad: usize,
+    text: &'a str,
+}
+
+impl<'a> Rest<'a> {
+    fn padded(self) -> Cow<'a, str> {
+        match self.pad {
+            0 => self.text.into(),
+            n => (" ".repeat(n) + self.text).into(),
+        }
+    }
 }
 
 /// Where a line's text stands: in how many quotations, and how far in.
@@ -149,9 +207,11 @@ struct Place {
 
 impl Place {
     /// A line without what puts it here, and whether it was in the quotation.
-    fn inside<'a>(&self, line: &'a str) -> (bool, &'a str) {
-        let (quotes, rest) = unquote(line, self.margins.len(), &self.margins);
-        (quotes == self.margins.len(), unindent(rest, self.indent))
+    fn inside<'a>(&self, line: &'a str) -> (bool, Rest<'a>) {
+        let mut line = Cursor::new(line);
+        let quotes = line.quotes(self.margins.len(), &self.margins);
+        line.spaces(self.indent);
+        (quotes == self.margins.len(), line.line())
     }
 
     /// What a later line begins with to stand here too.
@@ -177,6 +237,7 @@ fn lead(line: &str) -> Lead {
     let mut lead = Lead::default();
     let mut column = 0;
     let mut item = false; // since the last quote mark
+    let mut taken = 0; // of the next tab's columns, by the quote mark
     loop {
         let rest = &line[lead.len..];
         let next = rest.bytes().next();
@@ -193,13 +254,14 @@ fn lead(line: &str) -> Lead {
             } else {
                 1
             };
-            lead.place.indent += columns;
+            lead.place.indent += columns - std::mem::take(&mut taken);
             (1, columns)
         } else if next == Some(b'>') {
             let indent = std::mem::take(&mut lead.place.indent);
             lead.place.margins.push(indent);
             lead.quoted = lead.len + 1;
             item = false;
+            taken = usize::from(rest[1..].starts_with('\t'));
             let len = 1 + usize::from(rest[1..].starts_with(' '));
             (len, len)
         } else if marker > 0 && space(marker) {
@@ -231,6 +293,20 @@ fn note_label(line: &str) -> Option<usize> {
     let spaces = text.len() - text.trim_start_matches([' ', '\t']).len();
     (!label.is_empty() && !label.contains(odd))
         .then_some("[^".len() + label.len() + "]:".len() + spaces)
+}
+
+/// `line` with a marker in it escaped, so that it's only text. One further in
+/// than the text around it moves out: in code the backslash would show.
+pub(super) fn escaped(line: &str) -> Cow<'_, str> {
+    let (before, rest) = line.split_at(lead(line).len);
+    if !rest.starts_with(":::") {
+        return line.into();
+    }
+    match before.trim() {
+        "" => format!("\\{rest}"),
+        _ => format!("{before}\\{rest}"),
+    }
+    .into()
 }
 
 enum Marker<'a> {
@@ -304,9 +380,12 @@ struct Open {
 }
 
 impl Open {
-    /// Adds a line of the post, which begins there at `from`.
-    fn push(&mut self, line: &str, from: usize) {
-        self.push_part(line, from);
+    /// Adds a line of the post, whose text begins there at `from`.
+    fn push(&mut self, line: Rest, from: usize) {
+        if line.pad > 0 {
+            self.push_own(&" ".repeat(line.pad));
+        }
+        self.push_part(line.text, from);
         self.md.push('\n');
     }
 
@@ -326,11 +405,20 @@ impl Open {
     }
 
     /// A spoiler that begins inside this one: its title alone in its place.
-    fn push_inner(&mut self, line: &str, from: usize, lead: Lead, title: (&str, usize)) {
+    /// `line` is `rest`, padded, and its text begins in the post at `from`.
+    fn push_inner(
+        &mut self,
+        line: &str,
+        rest: Rest,
+        from: usize,
+        lead: Lead,
+        title: (&str, usize),
+    ) {
         let quotes = &line[..lead.quoted];
         self.push_own(quotes);
         self.push_own("\n");
-        self.push_part(&line[..lead.len], from);
+        self.push_own(&line[..rest.pad]);
+        self.push_part(&line[rest.pad..lead.len], from);
         if title.0.is_empty() && lead.begins {
             self.push_own("\u{a0}");
         }
@@ -351,10 +439,10 @@ impl Open {
         let mut md = format!("{}{line}\n", self.md);
         for l in after.lines() {
             let l = self.place.inside(l).1;
-            if l.trim().is_empty() {
+            if l.text.trim().is_empty() {
                 break;
             }
-            md.push_str(l);
+            md.push_str(&l.padded());
             md.push('\n');
         }
         *looks += md.len();
@@ -428,10 +516,12 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
 
         if let Some(o) = open.as_mut() {
             if spoilers.len() + 1 >= MAX {
-                o.push(line, start);
+                o.push(Rest { pad: 0, text: line }, start);
                 continue;
             }
-            let (inside, rest) = o.place.inside(line);
+            let (inside, left) = o.place.inside(line);
+            let from = origin(left.text);
+            let rest = &*left.padded();
             // Whether something is a marker is judged in the hidden text, as
             // that is rendered: what comes before the spoiler doesn't matter.
             let begins = lead(rest);
@@ -448,17 +538,20 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
             // the quotation, or another spoiler beginning outside it.
             let over = |place: &Place| {
                 let (inside, rest) = place.inside(rest);
-                !inside && (title.is_some() || rest.trim().is_empty())
+                !inside && (title.is_some() || rest.text.trim().is_empty())
             };
             while o.inner.last().is_some_and(over) {
                 o.inner.pop();
             }
             // An end stands where the last spoiler began, or further out.
-            let near = o.inner.last().map_or(rest, |place| place.inside(rest).1);
-            let from = near.trim_start_matches(' ');
-            let closes = near.len() - from.len() <= 3
-                && matches!(marker(from), Some(Marker::Close))
-                && !o.code_at(rest, rest.len() - from.len(), &md[at..], &mut looks);
+            let near = match o.inner.last() {
+                Some(place) => place.inside(rest).1,
+                None => Rest { pad: 0, text: rest },
+            };
+            let end = near.text.trim_start_matches(' ');
+            let closes = near.pad + near.text.len() - end.len() <= 3
+                && matches!(marker(end), Some(Marker::Close))
+                && !o.code_at(rest, rest.len() - end.len(), &md[at..], &mut looks);
             let ends = if closes {
                 o.inner.is_empty()
             } else if title.is_some() && !inside {
@@ -475,11 +568,15 @@ fn cut(md: &str) -> Option<(Split, Vec<Vec<Line>>)> {
             };
             if !ends {
                 if let Some(title) = title {
-                    o.push_inner(rest, origin(rest), begins, (title, origin(title)));
+                    let at = match title {
+                        "" => 0,
+                        _ => from + (title.as_ptr() as usize - rest.as_ptr() as usize) - left.pad,
+                    };
+                    o.push_inner(rest, left, from, begins, (title, at));
                 } else if closes {
                     o.inner.pop();
                 } else {
-                    o.push(rest, origin(rest));
+                    o.push(left, from);
                 }
                 continue;
             }
@@ -611,6 +708,7 @@ fn move_definitions(split: &mut Split) {
     let used: HashSet<UniCase<String>> = used.into_iter().collect();
 
     let mut all = String::new();
+    let room = MAX_COPIED / split.spoilers.len();
     let mut drop: Vec<Range<usize>> = Vec::new();
     for (range, keep) in notes
         .iter()
@@ -619,14 +717,22 @@ fn move_definitions(split: &mut Split) {
     {
         // In a quotation, its later lines carry quote marks.
         let line = outer[..range.start].rfind('\n').map_or(0, |i| i + 1);
-        let (quotes, _) = unquote(&outer[line..range.start], usize::MAX, &[]);
+        let quotes = Cursor::new(&outer[line..range.start]).quotes(usize::MAX, &[]);
         all.push_str("\n\n");
         for (i, l) in outer[range.clone()].lines().enumerate() {
-            let l = if i == 0 { l } else { unquote(l, quotes, &[]).1 };
+            if all.len() > room {
+                break;
+            }
+            let mut l = Cursor::new(l);
+            if i > 0 {
+                l.quotes(quotes, &[]);
+            }
+            let l = &*l.line().padded();
             match pieces(l).as_deref() {
                 // A spoiler in it hides with the one that the copy is in.
                 Some([.., Piece::Spoiler(i)]) if let Some(s) = split.spoilers.get(*i) => {
                     let first = lead(l);
+                    // It's put before every line, and may be a long one.
                     let before = first.place.before();
                     all.push_str(&l[..first.len]);
                     all.push_str(if s.title.is_empty() {
@@ -636,6 +742,9 @@ fn move_definitions(split: &mut Split) {
                     });
                     all.push_str(&format!("\n{}\n", before.trim_end()));
                     for l in s.md.lines() {
+                        if all.len() > room {
+                            break;
+                        }
                         let before = if l.is_empty() {
                             before.trim_end()
                         } else {
@@ -654,7 +763,7 @@ fn move_definitions(split: &mut Split) {
             drop.push(range.clone());
         }
     }
-    if all.len() * split.spoilers.len() <= MAX_COPIED {
+    if all.len() <= room {
         for s in &mut split.spoilers {
             s.md.push_str(&all);
         }

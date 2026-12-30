@@ -1,6 +1,7 @@
 //! What a reader who opens nothing can see of posts with spoilers.
 
 use slowpost::domain::markdown::{self, Hidden, Target};
+use slowpost::domain::spoiler::split;
 use std::collections::BTreeSet;
 
 const WEB: Target<'static> = Target::Web { spoiler: "Spoiler" };
@@ -204,6 +205,33 @@ impl Posts {
     }
 }
 
+/// The text with the spaces and quote marks before each line's text written
+/// with tabs, as far as they reach the same columns.
+fn tabbed(md: &str) -> String {
+    let mut out = String::new();
+    for line in md.lines() {
+        let text = line.trim_start_matches([' ', '>']);
+        let before = &line[..line.len() - text.len()];
+        let mut spaces = 0;
+        for (column, c) in (1..).zip(before.chars()) {
+            if c == '>' {
+                out.push_str(&" ".repeat(spaces));
+                out.push('>');
+                spaces = 0;
+            } else if column % 4 == 0 {
+                out.push('\t');
+                spaces = 0;
+            } else {
+                spaces += 1;
+            }
+        }
+        out.push_str(&" ".repeat(spaces));
+        out.push_str(text);
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn whatever_is_in_what_hidden_text_is_hidden_and_the_rest_is_not() {
     let mut posts = Posts {
@@ -212,7 +240,7 @@ fn whatever_is_in_what_hidden_text_is_hidden_and_the_rest_is_not() {
         hidden: BTreeSet::new(),
         open: BTreeSet::new(),
     };
-    let mut nested = 0;
+    let (mut nested, mut with_tabs) = (0, 0);
     for _ in 0..1000 {
         (posts.words, posts.hidden, posts.open) = Default::default();
         let md = posts.blocks(0, false).join("\n") + "\n";
@@ -225,6 +253,96 @@ fn whatever_is_in_what_hidden_text_is_hidden_and_the_rest_is_not() {
         for w in &posts.open {
             assert!(page.0.contains(w), "{w} is hidden\n{md}\n{}", page.0);
         }
+        // The same with tabs, which Markdown takes for that many spaces.
+        let tabs = tabbed(&md);
+        let page = parts(&tabs);
+        for w in &posts.hidden {
+            assert!(!page.0.contains(w), "{w} shows\n{tabs}\n{}", page.0);
+            assert!(page.1.contains(w), "{w} is lost\n{tabs}\n{}", page.1);
+        }
+        for w in &posts.open {
+            assert!(page.0.contains(w), "{w} is hidden\n{tabs}\n{}", page.0);
+        }
+        with_tabs += usize::from(tabs != md);
     }
     assert!(nested > 200, "{nested}");
+    assert!(with_tabs > 200, "{with_tabs}");
+}
+
+/// A footnote's copy can't grow past its limit on the way there either: a
+/// small server doesn't have the memory.
+#[test]
+fn a_spoiler_far_in_in_a_note_takes_little_memory() {
+    let md = format!(
+        "[^a]: text\n{}:::spoiler T\n{}:::\n",
+        " ".repeat(40_000),
+        "x\n".repeat(20_000)
+    );
+    let s = split(&md).expect("a spoiler");
+    assert!(!s.outer.contains('x'), "it's hidden");
+    // The most this process has ever held, in kB. Linux only.
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        let peak: u64 = peak.parse().unwrap();
+        assert!(peak < 200_000, "{peak} kB");
+    }
+}
+
+/// A tab may reach past the indent of the list it is in. What is left of it
+/// can make a line code.
+#[test]
+fn a_tab_counts_by_its_columns() {
+    let hidden = |md: &str| {
+        let s = split(md).expect("a spoiler");
+        assert!(!s.outer.contains("butler"), "{md:?}: {}", s.outer);
+        s.spoilers[0].md.clone()
+    };
+    // The first ::: is in code: two columns of the tab, and two spaces.
+    let md = hidden("- item\n  :::spoiler T\n\t  :::\n\t  The butler.\n  :::\nb\n");
+    assert_eq!(md, "    :::\n    The butler.\n");
+    let md = hidden("- item\n  :::spoiler T\n  \t  :::\n  \t  The butler.\n  :::\nb\n");
+    assert_eq!(md, "    :::\n    The butler.\n");
+    let md = hidden("> - :::spoiler T\n> \t\t:::\n> \t\tThe butler.\n>   :::\n\nb\n");
+    assert!(md.contains("The butler."), "{md:?}");
+    // One that only reaches the item's text, or little further, ends it.
+    for md in [
+        "- :::spoiler T\n\tThe butler.\n\t:::\nb\n",
+        "- :::spoiler T\n  The butler.\n  \t:::\nb\n",
+        "1. :::spoiler T\n\tThe butler.\n\t:::\nb\n",
+        ">\t:::spoiler T\n>\tThe butler.\n>\t:::\nb\n",
+        "> - :::spoiler T\n> \tThe butler.\n> \t:::\nb\n",
+    ] {
+        hidden(md);
+        let s = split(md).unwrap();
+        assert!(s.outer.ends_with("b\n"), "{md:?}: {:?}", s.outer);
+    }
+    // Tabs in code at the edge stay tabs.
+    let md = hidden(":::spoiler\n```\n\tThe butler\n```\n:::\n");
+    assert_eq!(md, "```\n\tThe butler\n```\n");
+}
+
+/// A quotation from a spoiler holds what was selected, examples of spoilers
+/// too, wherever they stand.
+#[test]
+fn a_quoted_example_stays_an_example() {
+    use slowpost::domain::markdown::hide;
+    for line in [
+        ":::spoiler X",
+        "  :::",
+        "- :::spoiler X",
+        "1. :::spoiler X",
+        "- [ ] :::spoiler X",
+        "> :::spoiler X",
+        "> - :::",
+        "[^a]: :::spoiler X",
+    ] {
+        let md = hide("T", &format!("before\n\n{line}\nafter the butler\n"));
+        let s = split(&md).expect("a spoiler");
+        assert_eq!(s.spoilers.len(), 1, "{line}");
+        assert!(!s.outer.contains("butler"), "{line}: {}", s.outer);
+        let kept = s.spoilers[0].md.replace('\\', "");
+        assert!(kept.contains(line.trim_start()), "{line}: {kept}");
+        assert!(kept.contains("after the butler"), "{line}: {kept}");
+    }
 }

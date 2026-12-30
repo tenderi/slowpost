@@ -112,7 +112,7 @@ pub async fn set_locked(app: &App, admin: &Member, thread_id: i64, locked: bool)
         return Ok(());
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("UPDATE threads SET locked_at = ? WHERE id = ?")
         .bind(locked.then(|| ts(now)))
         .bind(thread_id)

@@ -197,7 +197,7 @@ pub async fn create(
 ) -> Result<ThemeRow> {
     let name = check(name, source)?;
     // One statement, so two saves at once can't both pass the limit.
-    let id: Option<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO themes (owner_id, name, source, shared, created_at, updated_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?5
          WHERE (SELECT count(*) FROM themes WHERE owner_id = ?1) < ?6
@@ -209,9 +209,9 @@ pub async fn create(
     .bind(shared)
     .bind(ts(now))
     .bind(MAX_PER_MEMBER)
-    .fetch_optional(&app.db)
+    .fetch_all(&app.db)
     .await?;
-    let Some(id) = id else {
+    let [id] = ids[..] else {
         return invalid("You can have at most 20 themes. Delete one first.");
     };
     own(app, me, id).await

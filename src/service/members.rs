@@ -292,7 +292,7 @@ pub async fn set_status(app: &App, admin: &Member, target_id: i64, status: &str)
         return Ok(());
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     apply_status(&mut tx, now, target_id, status).await?;
     keep_an_admin(&mut tx).await?;
     if status != "active" {
@@ -323,7 +323,7 @@ pub async fn leave(app: &App, me: &Member, erase: bool) -> Result<()> {
         }
     }
     // One transaction: whoever may not leave after all keeps everything.
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     apply_status(&mut tx, app.now(), me.id, "removed").await?;
     keep_an_admin(&mut tx).await?;
     if erase {
@@ -404,7 +404,7 @@ pub async fn set_role(app: &App, admin: &Member, target_id: i64, role: &str) -> 
         return Ok(());
     }
     let now = app.now();
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     sqlx::query("UPDATE members SET role = ? WHERE id = ?")
         .bind(role)
         .bind(target_id)

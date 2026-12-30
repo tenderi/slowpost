@@ -3,7 +3,7 @@
 mod common;
 
 use chrono::Duration;
-use common::{h, hel};
+use common::{h, h_instant, hel};
 use slowpost::service::settings::{self, Settings};
 use slowpost::service::uploads::{self, Kind};
 use slowpost::service::{AppError, auth, boards, digest, members, posts};
@@ -1193,4 +1193,105 @@ async fn upload_limits_and_avatars() {
         .await
         .unwrap();
     assert!(!uploads::can_view(&h.app, &admin, &orphan).await.unwrap());
+}
+
+/// Lets `n` statements of another future go first. The pool is a fair queue
+/// with one connection, so the statements of two futures take turns.
+async fn later<T>(h: &common::H, n: usize, f: impl Future<Output = T>) -> T {
+    for _ in 0..n {
+        sqlx::query("SELECT 1").execute(&h.app.db).await.unwrap();
+    }
+    f.await
+}
+
+#[tokio::test]
+async fn a_draft_is_sent_or_discarded_never_both() {
+    for n in 0..14 {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let board = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let draft = async || {
+            posts::save_reply(&h.app, &admin, t.id, "Me too", h.now())
+                .await
+                .unwrap()
+                .id
+        };
+        // Sent and discarded.
+        let d = draft().await;
+        let (sent, gone) = tokio::join!(
+            posts::send(&h.app, &admin, d, h.now()),
+            later(&h, n, posts::discard_draft(&h.app, &admin, d)),
+        );
+        let there = posts::get_post(&h.app, d).await.is_ok();
+        assert_eq!((sent.is_ok(), gone.is_ok()), (there, !there), "{n}");
+        // Sent twice: one of them does it, and its place in the thread stays.
+        let d = draft().await;
+        let (a, b) = tokio::join!(
+            posts::send(&h.app, &admin, d, h.now()),
+            later(&h, n, posts::send(&h.app, &admin, d, h.now())),
+        );
+        assert!(a.is_ok() != b.is_ok(), "{n}: {a:?} {b:?}");
+        let newest: i64 = sqlx::query_scalar("SELECT max(seq) FROM posts")
+            .fetch_one(&h.app.db)
+            .await
+            .unwrap();
+        assert_eq!(newest, if there { 3 } else { 2 }, "{n}");
+        // Saved as it's sent: only a text that was checked goes out. The other
+        // page's text may be empty, which a draft can be and a post can't.
+        for typed in ["Me", ""] {
+            let d = draft().await;
+            let (saved, sent) = tokio::join!(
+                later(&h, n, posts::edit(&h.app, &admin, d, None, typed, h.now())),
+                posts::send(&h.app, &admin, d, h.now()),
+            );
+            let p = posts::get_post(&h.app, d).await.unwrap();
+            let expected = match (saved.is_ok(), sent.is_ok()) {
+                (true, true) => ("delivered", "Me"),
+                (true, false) => ("draft", typed),
+                (false, _) => ("delivered", "Me too"),
+            };
+            assert_eq!((p.status.as_str(), p.body_md.as_str()), expected, "{n}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_post_stays_empty_whoever_saves_it() {
+    for n in 0..8 {
+        let h = h_instant().await;
+        let admin = h.admin().await;
+        let anna = h.join(Some(&admin), "Anna", "member").await;
+        let board = h.board(&admin, "General").await;
+        let (t, _) = posts::new_thread(&h.app, &admin, board.id, "T", "Hi", true, h.now())
+            .await
+            .unwrap();
+        let (p, _) = posts::reply_now(&h.app, &anna, t.id, "Secret", h.now())
+            .await
+            .unwrap();
+        let (deleted, _) = tokio::join!(
+            later(&h, n, posts::delete(&h.app, &admin, p.id)),
+            posts::edit(&h.app, &anna, p.id, None, "Secret, edited", h.now()),
+        );
+        deleted.unwrap();
+        let p = posts::get_post(&h.app, p.id).await.unwrap();
+        assert_eq!(
+            (p.status.as_str(), p.body_md.as_str()),
+            ("deleted", ""),
+            "{n}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_address_asked_for_twice_at_once_is_one_address() {
+    use slowpost::service::email_tokens::{Kind, get_or_create};
+    let h = h().await;
+    let admin = h.admin().await;
+    let board = h.board(&admin, "General").await;
+    let ask = || get_or_create(&h.app, &admin, Kind::New(board.id));
+    let (a, b) = tokio::join!(ask(), ask());
+    assert_eq!(a.unwrap(), b.unwrap());
 }

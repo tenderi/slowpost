@@ -217,7 +217,7 @@ pub async fn load(app: &App) -> Result<Settings> {
 }
 
 pub async fn save(app: &App, s: &Settings) -> Result<()> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = crate::db::begin(&app.db).await?;
     for (k, v) in s.to_pairs() {
         sqlx::query(
             "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

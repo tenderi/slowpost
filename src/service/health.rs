@@ -3,7 +3,7 @@
 //! It's about the machine, not about what members do.
 
 use super::{App, Result, settings};
-use crate::db::{parse_ts, ts};
+use crate::db::{parse_ts, returned, ts};
 use crate::domain::health::{self, Backups, State};
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
@@ -106,8 +106,9 @@ pub async fn sent(app: &App, result: &anyhow::Result<()>) -> Result<()> {
         sqlx::query_scalar("INSERT INTO mail_failures (at, error) VALUES (?, ?) RETURNING id")
             .bind(now)
             .bind(health::without_addresses(&format!("{e:#}")))
-            .fetch_one(&app.db)
-            .await?;
+            .fetch_all(&app.db)
+            .await
+            .and_then(returned)?;
     sqlx::query("DELETE FROM mail_failures WHERE id <= ?")
         .bind(id - KEEP)
         .execute(&app.db)

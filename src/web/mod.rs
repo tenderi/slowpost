@@ -421,11 +421,28 @@ fn without_messages(path: &str) -> Option<String> {
     }
 }
 
+/// Whether the address in a header (`Origin`, `Referer`) is on the host that
+/// the request is for. None without one of the two.
+fn on_this_host(h: &HeaderMap, name: header::HeaderName) -> Option<bool> {
+    let (address, host) = (h.get(name)?, h.get(header::HOST)?);
+    let address = address.to_str().unwrap_or("").split_once("://");
+    Some(address.is_some_and(|(_, rest)| {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        rest.as_bytes()[..end] == *host.as_bytes()
+    }))
+}
+
 /// Shows a message in the address only when the forum itself sent the
 /// browser there. Otherwise any link in an email could speak as the forum.
+/// Old browsers, and most without HTTPS, don't say who did. They still name
+/// the page before, if it was one of the forum's.
 async fn own_messages(mut req: Request, next: Next) -> Response {
-    let site = req.headers().get("sec-fetch-site");
-    if site.is_some_and(|s| s != "same-origin")
+    let h = req.headers();
+    let own = match h.get("sec-fetch-site") {
+        Some(site) => site == "same-origin",
+        None => on_this_host(h, header::REFERER) == Some(true),
+    };
+    if !own
         && let Some(rest) = without_messages(&req.uri().to_string())
         && let Ok(uri) = rest.parse()
     {
@@ -473,17 +490,8 @@ async fn cross_origin(req: Request, next: Next) -> Response {
     let h = req.headers();
     let allowed = match h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         Some(site) => matches!(site, "same-origin" | "none"),
-        None => match (h.get(header::ORIGIN), h.get(header::HOST)) {
-            (Some(origin), Some(host)) => {
-                let origin = origin.to_str().unwrap_or("");
-                let host = host.to_str().unwrap_or("");
-                origin
-                    .split_once("://")
-                    .is_some_and(|(_, rest)| rest == host)
-            }
-            // Neither header: not a modern browser's cross-site request.
-            _ => true,
-        },
+        // Neither header: not a modern browser's cross-site request.
+        None => on_this_host(h, header::ORIGIN).unwrap_or(true),
     };
     if allowed {
         next.run(req).await

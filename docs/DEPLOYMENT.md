@@ -96,7 +96,7 @@ username = "forum@example.org"
 password = "..."        # or SLOWPOST_IMAP_PASSWORD in /etc/slowpost/env
 ```
 
-The forum checks the mailbox every minute over TLS, posts what members sent (only from their own address), answers each with a short confirmation, and deletes handled messages. Give it a mailbox of its own: everything in it is read. `slowpost check-config` shows whether replies are on.
+The forum checks the mailbox every minute over TLS, posts what members sent (only from their own address), answers each with a short confirmation, and deletes handled messages. Give it a mailbox of its own: everything in it is read. `slowpost check-config` shows whether replies are on, and where they go.
 
 ## 3. HTTPS with Caddy
 
@@ -148,8 +148,8 @@ Two tools, both from Debian/Ubuntu packages or their release pages:
 In the AWS console (or with the CLI), region `eu-north-1` (Stockholm):
 
 1. Create a bucket, e.g. `slowpost-backups-yourname`. Block all public access (the default).
-2. Turn on **versioning**. A compromised server can then only add new versions, never destroy old ones.
-3. Add the lifecycle rule from `deploy/s3-lifecycle.json`, which expires old versions after 30 days so costs stay at cents a month:
+2. Turn on **versioning**. The server's key has to be able to delete, because both tools remove what they no longer need. With versioning, whatever it deletes or overwrites stays as an old version that it can't touch.
+3. Add the lifecycle rule from `deploy/s3-lifecycle.json`, which expires old versions after 90 days so costs stay at cents a month. That is also how long you have to notice if someone takes over the server and deletes the backups:
    `aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://deploy/s3-lifecycle.json`
 4. Create an IAM user for the server with the policy in `deploy/iam-policy.json` (replace `YOUR-BUCKET`). It can read and write objects but can't delete old versions or change the bucket. Make an access key for it.
 
@@ -204,6 +204,25 @@ It saves `litestream.yml`, `/etc/default/litestream`, `restic.env`, `restic.pass
 
 A password manager works too, if you'd rather: copy the same files there by hand.
 
+### If the backups are deleted
+
+Someone who takes over the server can delete the backups, and can make the health page below say that all is well. So look at the bucket from another computer now and then, with your own login: `aws s3 ls s3://BUCKET --recursive | sort | tail -3` shows the newest files.
+
+What was deleted can be brought back for 90 days, with your own login and not the server's key:
+
+1. Deactivate the server's access key in IAM, so that nothing more is deleted.
+2. A deleted file is only hidden by a *delete marker*. Remove the markers made since the break-in (change the date):
+
+   ```sh
+   aws s3api list-object-versions --bucket BUCKET --output text \
+     --query "DeleteMarkers[?IsLatest && LastModified>='2027-01-31'].[Key,VersionId]" |
+   while IFS=$'\t' read -r key version; do
+     aws s3api delete-object --bucket BUCKET --key "$key" --version-id "$version"
+   done
+   ```
+3. A file that was overwritten has its earlier versions in the same listing, under `Versions`. Copy the last good one over it with `aws s3api copy-object`.
+4. Restore on a new server, with a new key.
+
 ### Show their age in the forum
 
 **Admin → Health** shows how old each backup is, but only if something tells it: the forum has no keys to the backups. This small job looks in S3 every hour and writes down the time of the newest copy of each:
@@ -240,12 +259,12 @@ Download the new release, check it as in step 1 (with the new tag), and run `./d
 
 If you run the forum from your own fork, GitHub Actions can deploy every change merged to `main` once CI passes on it (`.github/workflows/deploy.yml`). The workflow builds the static binary. If it is still `main`'s newest commit, `deploy/send.sh` pipes it over SSH to `deploy/receive.sh` on the server (an older CI run finishing late is skipped). The receiver:
 
-1. Checks the upload: a static x86-64 ELF of a plausible size. It never runs it: only the service does, as its own user.
+1. Checks the upload: the SHA-256 that `send.sh` sent with it, and that it's a static x86-64 ELF of a plausible size. It never runs it: only the service does, as its own user.
 2. Snapshots the database into `/var/backups/slowpost`, keeping the newest 5.
 3. Swaps the binary, keeping the old one as `slowpost.prev`, and restarts.
 4. Watches the service for 30 seconds. If the restart fails, or the service doesn't stay up and answer `/healthz`, it puts the snapshot and the old binary back and fails the workflow.
 
-The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. The log is `/var/log/slowpost-deploy.log`. `deploy/test-deploy.sh` (run by CI) checks both scripts with stubs.
+The database goes back as well because migrations run on start, and an older binary may refuse a newer database. Writes made in those 30 seconds are lost on a rollback. If the connection is lost or the workflow is cancelled, a complete upload is still deployed or rolled back to the end, and the log says which. The log is `/var/log/slowpost-deploy.log`. `deploy/test-deploy.sh` (run by CI) checks both scripts with stubs.
 
 On the server, as root:
 
@@ -256,7 +275,9 @@ ssh-keygen -t ed25519 -N '' -C slowpost-deploy -f /root/slowpost-deploy
 echo "restrict,command=\"/usr/local/lib/slowpost/receive\" $(cat /root/slowpost-deploy.pub)" >> /root/.ssh/authorized_keys
 ```
 
-The key can then only hand the server a Slowpost binary. In the repository's **Settings → Secrets and variables → Actions**:
+Merging a change to `deploy/receive.sh` doesn't install it: run the `install` line again when the changelog says so.
+
+The key can then only hand the server a Slowpost binary. The workflow builds in one job and sends from another, so the code that runs during a build (every dependency's) never has the key. In the repository's **Settings → Secrets and variables → Actions**:
 
 - Secret `DEPLOY_SSH_KEY`: the contents of `/root/slowpost-deploy`. Then delete that file from the server.
 - Secret `DEPLOY_HOST`: `root@forum.example.org`.

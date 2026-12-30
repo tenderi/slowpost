@@ -289,11 +289,15 @@ where
         }
     }
     if added {
-        sqlx::query("UPDATE posts SET body_md = ? WHERE id = ?")
-            .bind(&text)
-            .bind(p.id)
-            .execute(&app.db)
-            .await?;
+        // Unless it was edited or deleted while the images were worked on.
+        sqlx::query(
+            "UPDATE posts SET body_md = ? WHERE id = ? AND body_md = ? AND status != 'deleted'",
+        )
+        .bind(&text)
+        .bind(p.id)
+        .bind(&p.body_md)
+        .execute(&app.db)
+        .await?;
     }
     Ok((posts::get_post(app, p.id).await?, eta))
 }
@@ -382,11 +386,14 @@ pub async fn run(app: App) {
     }
     tracing::info!("checking for emailed posts every {} s", POLL.as_secs());
     loop {
-        let result = poll_once(&app).await;
-        app.jobs.inbox.record(&result, app.now());
-        if let Err(e) = result {
-            tracing::error!("checking the reply mailbox failed: {e:#}");
-        }
+        let round = app.clone();
+        let work = async move {
+            let result = poll_once(&round).await;
+            round.jobs.inbox.record(&result, round.now());
+            result.map(|_| ())
+        };
+        let what = "checking the reply mailbox";
+        crate::scheduler::guarded(&app, |j| &j.inbox, what, work).await;
         tokio::time::sleep(POLL).await;
     }
 }

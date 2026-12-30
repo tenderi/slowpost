@@ -31,9 +31,9 @@ pub fn parse_slots(s: &str) -> Result<Vec<NaiveTime>, String> {
     Ok(out)
 }
 
-/// `"7:00"` or `"07:00"`, whole minutes.
+/// `"7:00"`, `"07:00"` or, as in Finnish, `"7.00"`: whole minutes.
 pub fn parse_time(s: &str) -> Result<NaiveTime, String> {
-    NaiveTime::parse_from_str(s.trim(), "%H:%M")
+    NaiveTime::parse_from_str(&s.trim().replace('.', ":"), "%H:%M")
         .map_err(|_| format!("'{}' is not a time like 07:00.", s.trim()))
 }
 
@@ -59,6 +59,11 @@ fn instant(tz: Tz, date: NaiveDate, t: NaiveTime) -> DateTime<Utc> {
     }
 }
 
+/// When `day` begins in `tz`: at midnight, or later where the clocks skip it.
+pub fn start_of_day(tz: Tz, day: NaiveDate) -> DateTime<Utc> {
+    instant(tz, day, NaiveTime::MIN)
+}
+
 /// A local date and time as a browser's `datetime-local` field sends it
 /// (`2027-01-08T09:00`, seconds optional), as an instant in `tz`.
 pub fn parse_local(s: &str, tz: Tz) -> Result<DateTime<Utc>, String> {
@@ -66,7 +71,10 @@ pub fn parse_local(s: &str, tz: Tz) -> Result<DateTime<Utc>, String> {
     let local = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M"))
-        .map_err(|_| "That isn't a date and time.".to_string())?;
+        .ok()
+        // Timestamps are stored with four digits for the year.
+        .filter(|l| (2000..=9998).contains(&l.year()))
+        .ok_or("That isn't a date and time.")?;
     Ok(instant(tz, local.date(), local.time()))
 }
 
@@ -124,6 +132,19 @@ pub fn delivery_cutoff(
 /// Weekly digests go out on the Monday run.
 pub fn is_weekly_day(at: DateTime<Utc>, tz: Tz) -> bool {
     at.with_timezone(&tz).weekday() == chrono::Weekday::Mon
+}
+
+/// Whether the digest at `at` is the weekly one too: on Mondays, and when no
+/// digest has gone out since before a Monday, as after an outage.
+pub fn is_weekly_due(last: Option<DateTime<Utc>>, at: DateTime<Utc>, tz: Tz) -> bool {
+    let day = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
+    match last {
+        None => is_weekly_day(at, tz),
+        Some(last) => {
+            let since_monday = i64::from(day(at).weekday().num_days_from_monday());
+            day(last) < day(at) - Duration::days(since_monday)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -250,5 +271,54 @@ mod tests {
         // Monday 00:30 in Helsinki is still Sunday in UTC.
         assert!(is_weekly_day(hel(2026, 12, 21, 0, 30), Helsinki));
         assert!(!is_weekly_day(hel(2026, 12, 20, 23, 30), Helsinki));
+        // 21 December is a Monday.
+        let at = |d| hel(2026, 12, d, 7, 0);
+        for (last, now, weekly) in [
+            (Some(20), 21, true),
+            (Some(21), 22, false),
+            (Some(20), 22, true),
+            (Some(19), 20, false),
+            (Some(13), 20, true),
+            (Some(21), 28, true),
+            (None, 21, true),
+            (None, 22, false),
+        ] {
+            assert_eq!(
+                is_weekly_due(last.map(at), at(now), Helsinki),
+                weekly,
+                "{last:?} {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn times_and_dates_as_they_are_typed() {
+        for t in ["7:00", "07:00", "7.00", " 07.00 "] {
+            assert_eq!(
+                parse_time(t).unwrap(),
+                NaiveTime::from_hms_opt(7, 0, 0).unwrap()
+            );
+        }
+        for t in ["", "7", "24:00", "7:60", "7,00", "seven"] {
+            assert!(parse_time(t).is_err(), "{t}");
+        }
+        assert_eq!(parse_slots("7.00, 18.30").unwrap().len(), 2);
+        let day = |year: &str| parse_local(&format!("{year}-01-08T09:00"), Helsinki);
+        assert!(day("2027").is_ok() && day("9998").is_ok());
+        // These can't be stored as timestamps that sort and parse.
+        for year in ["0000", "-001", "+12026", "12026", "1999", "9999"] {
+            assert!(day(year).is_err(), "{year}");
+        }
+    }
+
+    #[test]
+    fn a_day_without_a_midnight_begins_when_the_clocks_have_moved() {
+        let tz = chrono_tz::America::Santiago;
+        for (day, hour) in [(4, 0), (5, 1), (6, 0)] {
+            let day = NaiveDate::from_ymd_opt(2027, 9, day).unwrap();
+            let start = start_of_day(tz, day).with_timezone(&tz);
+            assert_eq!(start.date_naive(), day);
+            assert_eq!(start.time(), NaiveTime::from_hms_opt(hour, 0, 0).unwrap());
+        }
     }
 }
